@@ -1,0 +1,296 @@
+import Foundation
+import WebKit
+
+@main
+struct DesktopTests {
+    // The parent can commit through the old path on either side of the syscall,
+    // while startup still holds the lock and before it opens the journal.
+    static func pausedSwap(_ old: URL, _ home: URL) throws {
+        FileHandle.standardOutput.write(Data("pending\n".utf8))
+        guard readLine() == "swap" else { throw POSIXError(.ENOTSUP) }
+        try DataFolder.swapFolders(old, home)
+        FileHandle.standardOutput.write(Data("swapped\n".utf8))
+        _ = readLine()
+    }
+
+    @MainActor
+    static func main() async throws {
+        // Exercise both folder selection and opening the store under a temporary HOME.
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--data-folder" {
+            var environment = ["HOME": args[2]]
+            environment["WORDS_HOME"] = ProcessInfo.processInfo.environment["WORDS_HOME"]
+            do {
+                let root = URL(filePath: args[2]).appending(component: "public")
+                let pause = ProcessInfo.processInfo.environment["PAUSE_SWAP"] == "1"
+                let journal = try DataFolder.open(environment: environment, publicRoot: root,
+                                                  swap: pause ? pausedSwap : DataFolder.swapFolders) { target, path in
+                    if ProcessInfo.processInfo.environment["RACE_LEGACY"] == "1" { _ = mkdir(path, 0o700) }
+                    return symlink(target, path)
+                }
+                let result: [Any] = try [journal.home.path, journal.settings(),
+                    journal.settings(includeNotice: true), journal.settings(includeNotice: true)]
+                print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+            return
+        }
+        let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        testQuit()
+        try testDownloads(in: folder)
+        testExternalLinks()
+        testNativeRequests()
+        testReminders()
+        try await testReminderCancellation()
+        try await testDictation()
+        testPrivacyLock()
+        let root = folder.appending(component: "public")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let home = folder.appending(component: "data")
+        let service = try WebService(home: home, publicRoot: root)
+        try testPrivacy(in: folder, root: root)
+        try testJournal(service.journal, home: home)
+        try testAssets(service)
+        try testRequests(service)
+        print("Desktop tests passed")
+    }
+
+    static func testExternalLinks() {
+        func opens(_ address: String, _ type: WKNavigationType = .linkActivated) -> Bool {
+            shouldOpenExternally(URL(string: address)!, navigationType: type)
+        }
+        precondition(opens("https://example.org") && opens("http://example.org"))
+        precondition(opens("mailto:me@example.org"))
+        precondition(opens("MAILTO:me+writing@example.org?subject=My%20draft"))
+        precondition(opens("mailto:me@example.org?body=Hi&cc=you@example.org"))
+        for type: WKNavigationType in [.other, .formSubmitted, .reload, .backForward] {
+            precondition(!opens("mailto:me@example.org", type))
+        }
+        for address in ["file:///etc/hosts", "javascript:alert(1)", "data:text/plain,hello",
+                        "custom:me@example.org", "mailto:", "mailto:?subject=test", "mailto:me",
+                        "mailto:me@-example.org", "mailto:me@invalid_domain.org", "mailto:me@example-.org",
+                        "mailto://me@example.org", "mailto:me%20here@example.org", "mailto:me@@example.org",
+                        "mailto:me@example.org?subject=test%0D%0Abcc:other@example.org",
+                        "mailto:me@example.org?attachment=file:///etc/hosts"] {
+            precondition(!opens(address), address)
+        }
+    }
+
+    @MainActor
+    static func testQuit() {
+        var replies = [Bool]()
+        var prompts = 0
+        var quitAnyway = false
+        func attempt() -> QuitRequest {
+            QuitRequest(confirm: { prompts += 1; return quitAnyway }, reply: { replies.append($0) })
+        }
+        let failed = attempt()
+        failed.finish(saved: false)
+        precondition(replies == [false] && prompts == 1)
+        let slow = attempt()
+        slow.timeout?.fire()
+        precondition(replies == [false, false] && prompts == 2)
+        let next = attempt()
+        slow.finish(saved: true) // A late reply cannot settle a subsequent attempt.
+        let timer = next.timeout
+        next.finish(saved: true)
+        timer?.fire()
+        precondition(replies == [false, false, true] && prompts == 2)
+        quitAnyway = true
+        attempt().finish(saved: false)
+        precondition(replies == [false, false, true, true] && prompts == 3)
+        let unopened = QuitRequest(canLeaveOnTimeout: { true }, confirm: { prompts += 1; return false },
+                                   reply: { replies.append($0) })
+        unopened.timeout?.fire()
+        precondition(replies == [false, false, true, true, true] && prompts == 3)
+    }
+
+    static func testDownloads(in folder: URL) throws {
+        let first = downloadDestination("Book.md", in: folder, reserved: [])
+        precondition(first.lastPathComponent == "Book.md")
+        try Data().write(to: first)
+        let second = downloadDestination("../Book.md", in: folder, reserved: [])
+        precondition(second == folder.appending(component: "Book (2).md"))
+        let third = downloadDestination("Book.md", in: folder, reserved: [second])
+        precondition(third.lastPathComponent == "Book (3).md")
+        let title = String(repeating: "Příběh", count: 80) + ".txt"
+        let long = downloadDestination(title, in: folder, reserved: [])
+        precondition(long.lastPathComponent.utf8.count <= 255 && long.pathExtension == "txt")
+        try Data().write(to: long)
+    }
+
+    static func testPrivacy(in folder: URL, root: URL) throws {
+        let files = FileManager.default
+        let shared = folder.appending(component: "shared")
+        try files.createDirectory(at: shared, withIntermediateDirectories: false)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
+        do {
+            _ = try Journal(home: shared, publicRoot: root)
+            preconditionFailure("Refuse a readable journal directory")
+        } catch JournalError.privateHome {}
+        let service = try WebService(home: shared, publicRoot: root, openImmediately: false)
+        let entries = Request(method: "GET", target: "/api/entries", headers: [])
+        precondition(service.respond(to: entries).status == 500)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shared.path)
+        precondition(service.respond(to: entries).status == 200)
+        let orphaned = folder.appending(component: "orphaned")
+        let backups = orphaned.appending(component: "backups")
+        try files.createDirectory(at: orphaned, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.createDirectory(at: backups, withIntermediateDirectories: false)
+        try Data().write(to: backups.appending(component: "2024-02-29.json"))
+        let recovery = try WebService(home: orphaned, publicRoot: root, openImmediately: false)
+        let failure = recovery.respond(to: entries)
+        precondition(failure.status == 500 && String(decoding: failure.body, as: UTF8.self).contains("backups/2024-02-29.json"))
+        let link = folder.appending(component: "alias")
+        try files.createSymbolicLink(at: link, withDestinationURL: root)
+        for home in [root, root.appending(component: "child"), link.appending(path: "new/home")] {
+            do {
+                _ = try Journal(home: home, publicRoot: root)
+                preconditionFailure("Refuse a journal inside the asset tree")
+            } catch JournalError.publicHome {}
+        }
+    }
+
+    static func testJournal(_ journal: Journal, home: URL) throws {
+        let day = "2024-02-29"
+        let initial = try journal.read()
+        precondition((initial["entries"] as? [Journal.Record])?.isEmpty == true)
+        let (status, first) = try journal.save(day, ["text": "Řeka 📝", "revision": 0])
+        precondition(status == 200 && first["revision"] as? Int == 1 && first["goal"] as? Int == 750)
+        let (conflict, data) = try journal.save(day, ["text": "collision", "revision": 0])
+        let current = data["entry"] as? Journal.Record
+        precondition(conflict == 409 && current?["text"] as? String == "Řeka 📝")
+
+        // A backup failure must leave both the content and the revision intact.
+        let folder = home.appending(component: "backups")
+        try Data().write(to: folder)
+        let change: Journal.Record = ["text": "Druhá", "revision": 1]
+        do {
+            _ = try journal.save(day, change)
+            preconditionFailure("Save succeeded without a snapshot")
+        } catch {}
+        try FileManager.default.removeItem(at: folder)
+        let (saved, second) = try journal.save(day, change)
+        precondition(saved == 200 && second["revision"] as? Int == 2)
+        let history = try journal.read(day)["entries"] as? [Journal.Record]
+        precondition(history?.count == 1 && history?.first?["text"] as? String == "Řeka 📝")
+        let imported = try journal.importEntries(["entries": [first, ["date": "2024-03-01", "text": "New"]]])
+        precondition(imported["imported"] as? Int == 1 && imported["skipped"] as? Int == 1)
+        let entries = try journal.read()["entries"] as? [Journal.Record]
+        precondition(entries?.count == 2 && entries?.last?["text"] as? String == "Druhá")
+    }
+
+    static func testAssets(_ service: WebService) throws {
+        let root = service.publicRoot
+        try Data("The desk".utf8).write(to: root.appending(component: "index.html"))
+        try Data("export default 1".utf8).write(to: root.appending(component: "main.mjs"))
+        try Data("private".utf8).write(to: root.appending(component: ".private"))
+        let sounds = root.appending(component: "sounds")
+        try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: false)
+        try Data(0...99).write(to: sounds.appending(component: "test.mp3"))
+        try FileManager.default.createSymbolicLink(at: root.appending(component: "link"),
+            withDestinationURL: root.deletingLastPathComponent().appending(path: "data/journal.sqlite3"))
+        try FileManager.default.createSymbolicLink(at: root.appending(component: "alias"),
+            withDestinationURL: root.appending(component: ".private"))
+        let loop = root.appending(component: "loop")
+        try FileManager.default.createSymbolicLink(at: loop, withDestinationURL: loop)
+
+        func get(_ path: String, _ range: String? = nil, method: String = "GET") -> Response {
+            let headers = range.map { [("Range", $0)] } ?? []
+            return service.respond(to: Request(method: method, target: path, headers: headers))
+        }
+        let index = get("/")
+        precondition(index.status == 200 && index.body == Data("The desk".utf8))
+        precondition(index.headers["Content-Type"] == "text/html")
+        precondition(index.headers["Date"]?.hasSuffix(" GMT") == true)
+        precondition(index.headers["Content-Security-Policy"]?.contains("worker-src 'self' blob:") == true)
+        precondition(index.headers["Cache-Control"] == "no-store" && index.headers["X-Frame-Options"] == "DENY")
+        let module = get("/main.mjs?v=1")
+        precondition(module.headers["Content-Type"] == "text/javascript; charset=utf-8")
+        precondition(module.headers["Accept-Ranges"] == "bytes")
+        precondition(get("/%FF").status == 400)
+        let audio = "/sounds/test.mp3"
+        let partial = get(audio, "bytes=12-20")
+        precondition(partial.status == 206 && partial.body == Data(12...20))
+        precondition(partial.headers["Content-Type"] == "audio/mpeg")
+        precondition(partial.headers["Content-Range"] == "bytes 12-20/100")
+        precondition(partial.headers["Content-Length"] == "9")
+        precondition(get(audio, "bytes=97-").body == Data(97...99))
+        precondition(get(audio, "bytes=97-400").body == Data(97...99))
+        precondition(get(audio, "bytes=-4").body == Data(96...99))
+        precondition(get(audio, "bytes=0-9,50-55").status == 200)
+        let head = get(audio, "bytes=-7", method: "HEAD")
+        precondition(head.status == 206 && head.body.isEmpty && head.headers["Content-Length"] == "7")
+        for range in ["bytes=100-", "bytes=31-15", "bytes=-0"] {
+            let reply = get(audio, range)
+            precondition(reply.status == 416 && reply.headers["Content-Range"] == "bytes */100")
+        }
+        for path in ["/../data/journal.sqlite3", "/%2e%2e%2fdata/journal.sqlite3", "/.%2E/data/journal.sqlite3",
+                     "/%2Fetc/passwd", "/.private", "/%2Eprivate", "/link", "/alias", "/loop", "/sounds", "/index.html%00.txt",
+                     "/sounds%2f..%2f.private", "/sounds/../index.html", "/api/other"] {
+            precondition(get(path).status == 404, "Exposed \(path)")
+        }
+    }
+
+    static func testRequests(_ service: WebService) throws {
+        let host = "127.0.0.1:\(Loopback.port)"
+        let session = HTTPSession(port: Loopback.port)
+        let launch = session.launchURL
+        let fragment = launch.fragment ?? ""
+        precondition(launch.query == nil && fragment.hasPrefix("key=") && fragment.count == 68)
+        precondition(NativeBridge.allows(launch, launch: launch))
+        precondition(NativeBridge.allows(Loopback.url, launch: launch))
+        precondition(!NativeBridge.allows(Loopback.url.appending(component: "other"), launch: launch))
+        precondition(!NativeBridge.allows(HTTPSession(port: Loopback.port).launchURL, launch: launch))
+        let key = String(fragment.dropFirst(4))
+        for target in ["/", "/?key=" + key] {
+            let initial = Request(method: "GET", target: target, headers: [("Host", host)])
+            precondition(session.check(initial) == nil && service.respond(to: initial).headers["Set-Cookie"] == nil)
+        }
+        for method in ["GET", "HEAD", "PUT", "POST", "OPTIONS"] {
+            for value in ["", "x" + key, key + "x", "other=" + key] {
+                var headers = [("Host", host), ("Cookie", "wordhoard-\(Loopback.port)=" + key)]
+                if !value.isEmpty { headers.append(("X-Wordhoard-Key", value)) }
+                let request = Request(method: method, target: "/api/entries", headers: headers)
+                precondition(session.check(request)?.status == 403)
+            }
+        }
+        let health = Request(method: "GET", target: "/api/health", headers: [("Host", host), ("X-Wordhoard-Key", key)])
+        precondition(HTTPSession(port: Loopback.port).check(health)?.status == 403)
+        let result = try JSONSerialization.jsonObject(with: service.respond(to: health).body) as? [String: String]
+        let identity = try service.journal.journalID
+        precondition(session.check(health) == nil && result == ["app": "wordhoard", "journalId": identity])
+        func trusted(_ headers: String, path: String = "/api/entries") throws -> Bool {
+            let fields = headers + "\r\nX-Wordhoard-Key: " + key
+            let request = try Request(httpHead: Data("GET \(path) HTTP/1.1\r\n\(fields)".utf8))
+            return session.check(request) == nil
+        }
+        let valid = try trusted("Host: \(host)\r\nOrigin: http://\(host)\r\nSec-Fetch-Site: same-origin")
+        let shell = try trusted("Host: \(host)\r\nSec-Fetch-Site: cross-site", path: "/?v=1")
+        precondition(valid && shell)
+        for headers in ["Host: other", "Host: \(host)\r\nHOST: \(host)", "Host: \(host)\r\nOrigin: null",
+                        "Host: \(host)\r\nx-wordhoard-key: \(key)", "Host: \(host)\r\nOrigin: http://127.0.0.1:8888",
+                        "Host: \(host)\r\nSec-Fetch-Site: same-site", "Host: \(host)\r\nOrigin: https://example.org",
+                        "Host: \(host)\r\nOrigin: http://\(host)\r\nOrigin: http://\(host)"] {
+            let allowed = try trusted(headers)
+            precondition(!allowed)
+        }
+        let duplicate = try Request(httpHead: Data(("PUT /api/settings HTTP/1.1\r\nHost: \(host)\r\n" +
+            "Content-Type: application/json\r\nContent-Length: 2\r\nContent-Length: 2").utf8))
+        precondition(service.respond(to: duplicate, body: Data("{}".utf8)).status == 400)
+
+        var put = URLRequest(url: URL(string: "wordhoard://app/api/settings")!)
+        put.httpMethod = "PUT"
+        put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        put.httpBodyStream = InputStream(data: Data(#"{"goal":900}"#.utf8))
+        precondition(service.respond(to: put).status == 200)
+        let goal = try service.journal.settings()["goal"] as? Int
+        precondition(goal == 900)
+        put.httpBody = Data(#"{"goal":2.0}"#.utf8)
+        precondition(service.respond(to: put).status == 400)
+    }
+}

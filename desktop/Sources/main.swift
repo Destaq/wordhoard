@@ -1,0 +1,201 @@
+import AppKit
+import WebKit
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let downloads = Downloads()
+    let native = NativeBridge()
+    private(set) var privacy: PrivacyLock?
+    private let loopback = Loopback()
+    private(set) var appURL = SchemeHandler.url
+    private(set) var webView: WKWebView!
+    private let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1120, height: 800),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        backing: .buffered, defer: false)
+    private var observations: [NSKeyValueObservation] = []
+    private var startup: Task<Void, Never>?
+    private var quitRequest: QuitRequest?
+    private var quitting = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        native.reminders.launch()
+        startup = Task {
+            do {
+                let service = try await Task.detached {
+                    try WebService(publicRoot: WebService.assets(), openImmediately: false)
+                }.value
+                try Task.checkCancellation()
+                appURL = try await loopback.selectTransport(for: service, selfTest: false).url
+                try Task.checkCancellation()
+                webView = makeWebView(service: service, url: appURL, offscreen: false)
+                installMenus()
+                configureWindow()
+                let lock = PrivacyLock(window: window, webView: webView,
+                                       stopCapture: native.stopDictation, onUnlock: native.uncovered)
+                privacy = lock
+                native.attach(to: webView, url: appURL, privacy: lock)
+                window.makeKeyAndOrderFront(nil)
+                if !lock.isCovered { window.makeFirstResponder(webView) }
+                NSApp.activate()
+                webView.load(URLRequest(url: appURL))
+            } catch {
+                loopback.stop()
+                guard !Task.isCancelled else { return }
+                let alert = NSAlert()
+                alert.messageText = "Wordhoard couldn’t start"
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: "Quit")
+                alert.runModal()
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func configureWindow() {
+        window.delegate = self
+        window.title = "Wordhoard"
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = .fullScreenPrimary
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden  // still named in the Window menu and Mission Control
+        window.titlebarSeparatorStyle = .none
+        window.toolbarStyle = .unified
+        window.contentMinSize = NSSize(width: 600, height: 500)
+        if !window.setFrameUsingName("Wordhoard") { window.center() }
+        window.setFrameAutosaveName("Wordhoard")
+
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        window.contentView = content
+        content.addSubview(webView)
+        let guide = content.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: guide.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: guide.trailingAnchor)
+        ])
+
+        // Keep CSS prefers-color-scheme tied to macOS even when the user picks
+        // a different paper in Wordhoard and the title needs contrasting text.
+        observations = [
+            NSApp.observe(\.effectiveAppearance, options: [.initial]) { [weak webView] app, _ in
+                MainActor.assumeIsolated { webView?.appearance = app.effectiveAppearance }
+            },
+            webView.observe(\.title) { [weak self] view, _ in
+                MainActor.assumeIsolated {
+                    if self?.privacy?.isCovered != true { self?.window.title = view.title ?? "Wordhoard" }
+                }
+            },
+            webView.observe(\.underPageBackgroundColor) { [weak window] view, _ in
+                MainActor.assumeIsolated {
+                    guard let paper = view.underPageBackgroundColor else { return }
+                    window?.backgroundColor = paper
+                    if let rgb = paper.usingColorSpace(.sRGB) {
+                        window?.appearance = NSAppearance(named: rgb.brightnessComponent < 0.5 ? .darkAqua : .aqua)
+                    }
+                }
+            }
+        ]
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Keep the page alive for the same save as Command-Q.
+        NSApp.terminate(nil)
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        startup?.cancel()
+        guard webView?.url != nil else { return .terminateNow }
+        quitting = true
+        finishWriting()
+        return .terminateLater
+    }
+
+    func finishWriting() {
+        // A quit during Reload joins the same in-flight dictation and save.
+        guard quitRequest == nil else { return }
+        let request = QuitRequest(canLeaveOnTimeout: { [native] in native.canLeave(nil) },
+                                  confirm: { [weak self] in self?.quitting == true && Self.confirmQuit() },
+                                  reply: { [weak self] saved in self?.didSave(saved) })
+        quitRequest = request
+        native.finishWriting { saved in request.finish(saved: saved) }
+    }
+
+    private func didSave(_ saved: Bool) {
+        quitRequest = nil
+        native.leaving = quitting && saved
+        if quitting {
+            quitting = false
+            NSApp.reply(toApplicationShouldTerminate: saved)
+        } else if saved, privacy?.isCovered != true {
+            webView.reload()
+        } else if !saved {
+            let alert = NSAlert()
+            alert.messageText = "Wordhoard couldn’t confirm the save"
+            alert.informativeText = "Your writing is still open. Review the save status and try again."
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    private static func confirmQuit() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Wordhoard couldn’t confirm the save."
+        alert.informativeText = "Quitting now could lose your latest changes. Cancel to keep your writing open and check the save status."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        loopback.stop()
+    }
+}
+
+// Handle the test modes before creating a window or opening the default journal.
+umask(0o077)
+let arguments = CommandLine.arguments
+if let mode = arguments.dropFirst().first, mode == "--serve-stdio" || mode == "--self-test" {
+    guard arguments.count == 3, !arguments[2].isEmpty else {
+        FileHandle.standardError.write(Data("Usage: Wordhoard \(mode) <folder>\n".utf8))
+        exit(2)
+    }
+    do {
+        let service = try WebService(home: URL(filePath: arguments[2]), publicRoot: WebService.assets())
+        if mode == "--serve-stdio" {
+            try service.serveStdio()
+            exit(EXIT_SUCCESS)
+        }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        Task {
+            let loopback = Loopback()
+            do {
+                let results = try await loopback.selectTransport(for: service, selfTest: true).checks
+                results.forEach { $0.report() }
+                loopback.stop()
+                exit(results.allSatisfy(\.ok) ? EXIT_SUCCESS : EXIT_FAILURE)
+            } catch {
+                Check.failure(error.localizedDescription).report()
+                exit(EXIT_FAILURE)
+            }
+        }
+        app.run()
+        exit(EXIT_FAILURE)
+    } catch {
+        if mode == "--self-test" { Check.failure(error.localizedDescription).report() }
+        else { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)) }
+        exit(EXIT_FAILURE)
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.setActivationPolicy(.regular)
+app.delegate = delegate
+app.run()

@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "moduleDetection": "legacy",
+    "rootDir": ".",
+    "outDir": "build"
+  },
+  "include": ["SelfTest.ts", "../src/window.d.ts"]
+}

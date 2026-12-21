@@ -1,0 +1,71 @@
+export function $<T extends Element = HTMLElement>(selector: string, root: ParentNode = document): T {
+  const element = root.querySelector<T>(selector);
+  if (!element) throw new Error('Missing element: '+selector);
+  return element;
+}
+export const escape = (s: unknown) => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c] ?? c);
+export const icon = (name: string) => '<svg class="icon" aria-hidden="true"><use href="/icons.svg#'+name+'"/></svg>';
+export const ib = (action: string, name: string, label: string, attrs='') => '<button type="button" class="ib" data-action="'+action+'" aria-label="'+escape(label)+'" title="'+escape(label)+'" '+attrs+'>'+icon(name)+'</button>';
+export const btn = (action: string,label: string,name='',style='btn',attrs='') => '<button type="button" class="'+style+'" data-action="'+action+'" '+attrs+'>'+(name?icon(name):'')+escape(label)+'</button>';
+export const modal = $<HTMLDialogElement>('#modal');
+export function recovery(title: string,reason: string,retry: string,detail: string,options=''){
+  const heading=retry==='reopen'||retry==='retry-badges'?'h1':'h2';
+  return `<div class="recovery">
+    <span class="emblem" aria-hidden="true"></span>
+    <${heading}>${escape(title)}</${heading}>
+    <p>${escape(reason)}</p>
+    ${btn(retry,'Try again','','btn primary')}
+    <p class="hint">${escape(detail)}</p>
+    ${options?'<div class="actions">'+options+'</div>':''}
+  </div>`;
+}
+export function showRecovery(content: string){
+  $('#change-status').innerHTML=content;
+  modal.scrollTop=0;
+  modal.querySelector<HTMLElement>('.recovery .primary')?.focus();
+}
+export let dialogId=0;
+export function popup(title: string,body: string,wide=false) {
+  if(modal.dataset.saving)return;
+  dialogId++;
+  modal.className=wide?'wide':'';
+  modal.innerHTML='<header><h2 id="modal-heading">'+escape(title)+'</h2>'+ib('close','x','Close')+'</header><div id="change-status" role="status"></div><div class="modal-body">'+body+'</div>';
+  if (!modal.open) modal.showModal();
+  modal.scrollTop=0;
+  modal.querySelector<HTMLElement>('[autofocus]')?.focus();
+}
+modal.addEventListener('cancel',e=>{if(modal.dataset.saving)e.preventDefault();});
+modal.addEventListener('click',e=>{
+  if(e.target!==modal || modal.dataset.saving) return;
+  const r=modal.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) modal.close();
+});
+let timeout: number | undefined;
+export function tell(message: string,delay=3300) {
+  const toast=$('#toast');
+  toast.textContent=message;
+  toast.classList.add('visible');
+  clearTimeout(timeout);
+  timeout=setTimeout(()=>toast.classList.remove('visible'),delay);
+}
+export function download(name: string,text: string) {
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([text],{type:name.endsWith('.json')?'application/json':'text/plain;charset=utf-8'}));
+  link.download=name.replace(/[\\/:*?"<>|]+/g,'-');
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+export const art = (index: number) => '<span aria-hidden="true" class="art '+(['','second','third','fourth'][Math.floor(index/16)]||'')+'" style="background-position:'+((index%4)*100/3)+'% '+(Math.floor(index%16/4)*100/3)+'%"></span>';
+export function read(key: string): unknown;
+export function read(key: string, fallback: string): string;
+export function read(key: string, fallback: number): number;
+export function read(key: string, fallback?: string | number): unknown {
+  try {
+    const raw=localStorage.getItem('ink:'+key);
+    if(raw===null)return fallback;
+    const value: unknown=JSON.parse(raw);
+    return fallback===undefined || typeof value===typeof fallback ? value : fallback;
+  } catch {return fallback}
+}
+export const remember=(key: string,value: unknown)=>{try {localStorage.setItem('ink:'+key,JSON.stringify(value));return true;}catch{return false;}};
+

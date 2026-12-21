@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Wordhoard: write every day, finish the book</title>
+  <meta name="description" content="Wordhoard is a free, open source writing app for the Mac that keeps your daily pages and your manuscript together on your computer.">
+  <link rel="canonical" href="https://wordhoard.simonilincev.com/">
+  <meta name="theme-color" content="#fffefa">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://wordhoard.simonilincev.com/">
+  <meta property="og:title" content="Wordhoard: write every day, finish the book">
+  <meta property="og:description" content="Wordhoard is a quiet writing app for the Mac. Write your daily pages, keep your manuscript beside them, and let the habit build one morning at a time.">
+  <meta property="og:image" content="https://wordhoard.simonilincev.com/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Wordhoard. Write every day. Finish the book. A daily page with sample writing.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wordhoard: write every day, finish the book">
+  <meta name="twitter:description" content="Wordhoard is a quiet writing app for the Mac. Write your daily pages, keep your manuscript beside them, and let the habit build one morning at a time.">
+  <meta name="twitter:image" content="https://wordhoard.simonilincev.com/og.png">
+  <meta name="twitter:image:alt" content="Wordhoard. Write every day. Finish the book. A daily page with sample writing.">
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="icon" href="favicon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/source-serif-4-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/dm-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap">
+      <a class="logo" href="./"><span class="emblem" aria-hidden="true"></span>Wordhoard</a>
+      <nav aria-label="Main">
+        <a href="https://github.com/Destaq/wordhoard">Source</a>
+        <a class="button" href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.zip">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero wrap">
+      <h1>Write every day. <em>Finish the book.</em></h1>
+      <p class="intro">Wordhoard is a quiet writing app for the Mac. Write your daily pages, keep your manuscript beside them, and let the habit build one morning at a time. Nothing leaves your computer.</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.zip">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+          Download for Mac
+        </a>
+        <a class="source" href="https://github.com/Destaq/wordhoard">Read the source
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M7 5h12v12"/></svg>
+        </a>
+      </div>
+      <p class="requirements">Free and open source · macOS 14 Sonoma or later<span><span class="separator"> · </span>Apple silicon and Intel</span></p>
+
+      <figure class="demo">
+        <img class="robin" src="assets/badges/robin.webp" alt="" width="240" height="240">
+        <div class="sheet frame">
+          <h2 id="date">Monday, December 21st</h2>
+          <div class="strip" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span><span></span><span></span><span class="today">21</span>
+          </div>
+          <div id="editor" class="blank" contenteditable="plaintext-only" role="textbox" aria-label="Writing demo"
+            aria-multiline="true" aria-placeholder="Write something here…" aria-describedby="caption"
+            spellcheck="false" autocorrect="off" translate="no"></div>
+          <div class="count-bar">
+            <span id="count">0 words</span>
+            <progress value="0" max="750" aria-label="Daily word goal of 750"></progress>
+            <span class="visually-hidden" id="announcement" aria-live="polite" aria-atomic="true"></span>
+          </div>
+        </div>
+        <figcaption id="caption">This page works. Try a sentence. Nothing you type here is sent anywhere.</figcaption>
+      </figure>
+    </section>
+
+    <section class="feature visual-first wrap">
+      <div class="copy">
+        <p class="eyebrow">Daily pages</p>
+        <h2>Three pages, most days.</h2>
+        <p>That is long enough to clear your head and short enough to fit before breakfast. Pick your own goal if that's wrong for you. Each day gets a square on the calendar, and words you add to your manuscript count toward it, so a good writing day counts wherever the words went.</p>
+        <ul class="details">
+          <li>Streaks and a monthly calendar</li>
+          <li>A sprint timer and writing prompts</li>
+          <li>Every past day one click away</li>
+        </ul>
+      </div>
+      <div class="calendar frame">
+        <p>June</p>
+        <div class="month" aria-hidden="true">
+          <small>M</small><small>T</small><small>W</small><small>T</small><small>F</small><small>S</small><small>S</small>
+          <span></span><span></span><span class="plain"></span><span></span>
+          <span></span><span></span><span class="plain"></span><span></span><span></span><span class="plain"></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          <span></span><span class="today"></span><span class="plain"></span><span class="plain"></span><span class="plain"></span>
+        </div>
+        <dl>
+          <div><dt>Current streak</dt><dd>16 days</dd></div>
+          <div><dt>Best streak</dt><dd>41 days</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="feature wrap">
+      <div class="copy">
+        <p class="eyebrow">Manuscripts</p>
+        <h2>Your book sits next to your pages.</h2>
+        <p>Keep novels as chapters and short stories as scenes. Type <em>italics</em> and <strong>bold</strong> the way you would in a plain text file; Wordhoard shows the formatting and hides the asterisks. Earlier versions are kept, so you can go back to Tuesday's draft of chapter nine without a second thought.</p>
+        <ul class="details">
+          <li>Search titles and text across everything</li>
+          <li>Version history for every page and chapter</li>
+          <li>Export any chapter as Markdown</li>
+        </ul>
+      </div>
+      <picture>
+        <img class="frame" src="assets/shots/book-660.webp" srcset="assets/shots/book-660.webp 660w, assets/shots/book-1320.webp 1320w"
+          sizes="(max-width: 54rem) min(90vw, 660px), min(48vw, 660px)" width="660" height="550" loading="lazy"
+          alt="Wordhoard’s manuscript editor showing the chapter selector, word count and opening paragraphs of a sample novel, The Glass Orchard.">
+      </picture>
+    </section>
+
+    <section class="feature visual-first wrap">
+      <div class="copy">
+        <p class="eyebrow">Stats</p>
+        <h2>Numbers about the writing, not just the word count.</h2>
+        <p>Open a chapter and see how long your sentences run, how much of it is dialogue, who appears most, where the tone dips, and which adverbs and phrases you lean on. It's a mirror, not a grade, and all of it is worked out on your Mac.</p>
+      </div>
+      <img class="frame" src="assets/shots/craft-520.webp" srcset="assets/shots/craft-520.webp 520w, assets/shots/craft-1040.webp 1040w"
+        sizes="(max-width: 54rem) min(90vw, 520px), min(48vw, 520px)" width="520" height="599" loading="lazy"
+        alt="Stats for a sample manuscript, with 706 words, 9% in quotes, a chart of emotional tone by chapter and sections on dialogue, sentence rhythm and word choice.">
+    </section>
+
+    <section class="feature wrap">
+      <div class="copy">
+        <p class="eyebrow">Badges</p>
+        <h2>A field guide to the habit.</h2>
+        <p>Fifty-nine painted plates to collect, from a robin for three days in a row to a quetzal for a thousand. You earn badges by writing in Wordhoard. Big pastes and imports into a manuscript don't count.</p>
+      </div>
+      <div class="guide">
+        <ul class="birds">
+          <li><img src="assets/badges/robin.webp" width="240" height="240" alt="" loading="lazy">Robin <small>3 days</small></li>
+          <li><img src="assets/badges/wren.webp" width="240" height="240" alt="" loading="lazy">Wren <small>5 days</small></li>
+          <li><img src="assets/badges/swallow.webp" width="240" height="240" alt="" loading="lazy">Swallow <small>7 days</small></li>
+          <li><img src="assets/badges/kingfisher.webp" width="240" height="240" alt="" loading="lazy">Kingfisher <small>14 days</small></li>
+          <li><img src="assets/badges/arctic-tern.webp" width="240" height="240" alt="" loading="lazy">Arctic tern <small>30 days</small></li>
+          <li><img src="assets/badges/heron.webp" width="240" height="240" alt="" loading="lazy">Heron <small>60 days</small></li>
+          <li><img src="assets/badges/peacock.webp" width="240" height="240" alt="" loading="lazy">Peacock <small>100 days</small></li>
+          <li><img src="assets/badges/crane.webp" width="240" height="240" alt="" loading="lazy">Crane <small>180 days</small></li>
+          <li><img src="assets/badges/condor.webp" width="240" height="240" alt="" loading="lazy">Condor <small>365 days</small></li>
+          <li><img src="assets/badges/golden-eagle.webp" width="240" height="240" alt="" loading="lazy">Golden eagle <small>500 days</small></li>
+          <li><img src="assets/badges/lyrebird.webp" width="240" height="240" alt="" loading="lazy">Lyrebird <small>750 days</small></li>
+          <li><img src="assets/badges/quetzal.webp" width="240" height="240" alt="" loading="lazy">Quetzal <small>1,000 days</small></li>
+        </ul>
+        <div class="example">When one arrives, you'll know. <button type="button" id="show">Show me</button></div>
+      </div>
+    </section>
+
+    <section class="feature visual-first wrap">
+      <div class="copy">
+        <p class="eyebrow">Sounds</p>
+        <h2>Something to write to.</h2>
+        <p>Rain, a fireplace, the ocean, a forest, a night outside, a café, brown noise. Or six-minute piano, ambient and lo-fi pieces that crossfade, so you never notice the loop.</p>
+      </div>
+      <div class="sounds">
+        <button type="button" data-sound="rain" aria-label="Play Rain preview">Rain</button>
+        <span>Fireplace</span>
+        <span>Ocean</span>
+        <span>Forest</span>
+        <span>Night</span>
+        <button type="button" data-sound="cafe" aria-label="Play Café preview">Café</button>
+        <span>Brown noise</span>
+        <button type="button" data-sound="piano" aria-label="Play Piano preview">Piano</button>
+        <span>Ambient music</span>
+        <button type="button" data-sound="lofi" aria-label="Play Lo-fi preview">Lo-fi</button>
+      </div>
+    </section>
+
+    <section class="night">
+      <div class="wrap">
+        <h2>White paper, parchment or night.</h2>
+        <p>Three themes, three typefaces, adjustable size and spacing, a focus mode, and typewriter scrolling that keeps the line you're writing in the middle of the screen.</p>
+        <img class="frame" src="assets/shots/write-night-1020.webp" srcset="assets/shots/write-night-1020.webp 1020w, assets/shots/write-night-2040.webp 2040w"
+          sizes="min(90vw, 1020px)" width="1020" height="680" loading="lazy"
+          alt="A sample daily page in Wordhoard’s night theme, with pale serif text, a December calendar strip and a count of 186 words.">
+      </div>
+    </section>
+
+    <section class="privacy wrap">
+      <div>
+        <p class="eyebrow">Private by default</p>
+        <h2>Your words stay on your Mac.</h2>
+      </div>
+      <p>Wordhoard keeps your writing in a SQLite database file in your Mac's Library folder, along with up to 14 automatic daily backups. The database and backups are unencrypted. Turn on FileVault to encrypt your disk.</p>
+    </section>
+
+    <section class="closing wrap">
+      <span class="emblem" aria-hidden="true"></span>
+      <h2>Unlock your word-hoard.</h2>
+      <p>In <em>Beowulf</em>, a speaker about to say something that matters <em>wordhord onleac</em>: unlocked his word-hoard. That's the whole idea.</p>
+      <div class="actions">
+        <a class="button" href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.zip">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+          Download for Mac
+        </a>
+        <a class="source" href="https://github.com/Destaq/wordhoard">Read the source
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M7 5h12v12"/></svg>
+        </a>
+      </div>
+      <p class="requirements">Free and open source · macOS 14 Sonoma or later.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>Made by <a href="https://simonilincev.com">Simon Ilincev</a></span> ·
+    <a href="https://github.com/Destaq/wordhoard">Source</a> ·
+    <a href="https://github.com/Destaq/wordhoard/blob/main/CREDITS.md">Credits</a>
+  </footer>
+
+  <div class="visually-hidden" id="badge-status" role="status"></div>
+  <template id="badge">
+    <div class="earned-card">
+      <div class="earned-text">
+        <p class="earned-eyebrow">Badge earned</p>
+        <h2></h2>
+        <p class="earned-description"></p>
+        <a href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.zip">Download Wordhoard</a>
+      </div>
+      <button type="button" aria-label="Dismiss badge">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+  </template>
+</body>
+</html>

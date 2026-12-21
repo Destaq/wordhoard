@@ -1,0 +1,239 @@
+import Foundation
+import UserNotifications
+
+// Keep the user's notification center and preferences out of these checks.
+private final class ReminderDefaults: UserDefaults {
+    var enabled = true
+    var nudge = false
+    var minutes = 1140
+    override func bool(forKey key: String) -> Bool {
+        key == "dailyReminder" ? enabled : key == "streakReminder" && nudge
+    }
+    override func set(_ value: Bool, forKey key: String) {
+        if key == "dailyReminder" { enabled = value }
+        if key == "streakReminder" { nudge = value }
+    }
+    override func integer(forKey key: String) -> Int { minutes }
+    override func set(_ value: Int, forKey key: String) { minutes = value }
+}
+
+@MainActor
+private final class TestCenter: ReminderCenter {
+    let defaults = ReminderDefaults()
+    weak var delegate: (any UNUserNotificationCenterDelegate)?
+    var pending: [String: UNNotificationRequest] = [:]
+    var removedDelivered = Set<String>()
+    var queries = 0
+    var cancellations: [Bool] = []
+    var cancelledStreak: (beforeSave: Bool, queries: Int)?
+    var duringAuthorization: (() async throws -> Void)?
+    var duringAdd: (() async throws -> Void)?
+    func removeAllPendingNotificationRequests() {
+        cancellations.append(defaults.enabled)
+        pending.removeAll()
+    }
+    func permitted() async -> Bool { queries += 1; return true }
+    func pendingNotificationRequests() async -> [UNNotificationRequest] { queries += 1; return Array(pending.values) }
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
+        try await duringAuthorization?()
+        return true
+    }
+    func add(_ request: UNNotificationRequest) async throws {
+        try await duringAdd?()
+        pending[request.identifier] = request
+    }
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        for id in identifiers {
+            if pending.removeValue(forKey: id) != nil, id.hasPrefix("reminder.streak.") {
+                cancelledStreak = (defaults.nudge, queries)
+            }
+        }
+    }
+    func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
+        removedDelivered.formUnion(identifiers)
+    }
+}
+
+@MainActor
+func testReminderCancellation() async throws {
+    let center = TestCenter()
+    let old = UNNotificationRequest(identifier: "old", content: UNMutableNotificationContent(), trigger: nil)
+    center.pending[old.identifier] = old
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    _ = try await reminders.configure(enabled: false, minutes: 1140, nudge: false)
+    // Quit may interrupt any await. Cancel before writing the preference.
+    precondition(center.cancellations == [true] && center.pending.isEmpty && center.queries == 0)
+    precondition(!center.defaults.enabled)
+    // A previous launch might have persisted 'off' but left requests behind.
+    center.pending[old.identifier] = old
+    let relaunched = Reminders(center: center, defaults: center.defaults) {}
+    relaunched.launch()
+    precondition(center.cancellations == [true, false] && center.pending.isEmpty && center.queries == 0)
+
+    // Turning off while the permission prompt is open must also win.
+    let disable = {
+        _ = try await relaunched.configure(enabled: false, minutes: 1140, nudge: false)
+    }
+    center.duringAuthorization = disable
+    _ = try await relaunched.configure(enabled: true, minutes: 1140, nudge: false)
+    center.duringAuthorization = nil
+    precondition(!center.defaults.enabled && center.queries == 0)
+
+    // An add already sent to the service may complete after disabling.
+    relaunched.update(words: 1, goal: 750, streak: 0, day: "2026-03-28", met: false, wrote: true)
+    center.duringAdd = disable
+    let settings = try await relaunched.configure(enabled: true, minutes: 1140, nudge: false)
+    center.duringAdd = nil
+    precondition(!center.defaults.enabled && center.pending.isEmpty)
+    precondition(settings["denied"] as? Bool == false)
+
+    // Keep today's evening reminders in the future, even when testing at night.
+    let zone = NSTimeZone.default
+    defer { NSTimeZone.default = zone }
+    let hourUTC = Int(Date.now.timeIntervalSince1970 / 3600) % 24
+    NSTimeZone.default = TimeZone(secondsFromGMT: (12 - hourUTC) * 3600)!
+    let day = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: NSTimeZone.default).year().month().day())
+    try await testLateAddition(day, words: 750)
+    try await testLateAddition(day, words: 748)
+    try await testDisableStreak(day, minutes: 1140)
+    try await testDisableStreak(day, minutes: 21 * 60 + 30)
+    try await testFirstWordAtLaunch(day, minutes: 1140)
+    try await testFirstWordAtLaunch(day, minutes: 21 * 60 + 30)
+}
+
+@MainActor
+private func testFirstWordAtLaunch(_ day: String, minutes: Int) async throws {
+    let center = TestCenter()
+    let streak = "reminder.streak.\(day)", daily = "reminder.daily.\(day)"
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    reminders.update(words: 0, goal: 750, streak: 3, day: day, met: false, wrote: false)
+    _ = try await reminders.configure(enabled: true, minutes: minutes, nudge: true)
+    let queries = center.queries, pending = center.pending
+    let combined = minutes == 21 * 60 + 30
+    precondition((pending[daily]?.content.title == "Your streak ends at midnight") == combined)
+
+    let relaunched = Reminders(center: center, defaults: center.defaults) {}
+    relaunched.launch()
+    relaunched.update(words: 0, goal: 750, streak: 3, day: day, met: false, wrote: false)
+    precondition(center.pending == pending && center.removedDelivered.isEmpty)
+    relaunched.update(words: 1, goal: 750, streak: 3, day: day, met: false, wrote: true)
+    // Quit can happen before the launch query or any replacement finishes.
+    precondition(center.queries == queries)
+    precondition(center.pending[streak] == nil && center.removedDelivered == (combined ? [streak, daily] : [streak]))
+    precondition(center.pending[daily]?.content.title != "Your streak ends at midnight")
+    if !combined { precondition(center.pending[daily] != nil, "First word cancelled the daily reminder") }
+    let bridge = NativeBridge()
+    bridge.reminders = relaunched
+    center.duringAdd = { await Task.yield() }
+    let saved = await withCheckedContinuation { reply in
+        bridge.finishWriting { reply.resume(returning: $0) }
+    }
+    precondition(saved && center.pending.count == 30)
+    precondition(center.pending[daily]?.content.body == "1 of 750 words so far.")
+    precondition(center.pending[daily]?.content.title != "Your streak ends at midnight")
+    relaunched.update(words: 750, goal: 750, streak: 3, day: day, met: true, wrote: true)
+    precondition(center.pending[daily] == nil && center.pending[streak] == nil)
+}
+
+@MainActor
+private func testLateAddition(_ day: String, words: Int) async throws {
+    let center = TestCenter()
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    reminders.update(words: 749, goal: 750, streak: 0, day: day, met: false, wrote: true)
+    center.duringAdd = {
+        center.duringAdd = nil
+        reminders.update(words: words, goal: 750, streak: 0, day: day, met: words == 750, wrote: true)
+        // Let a changed reminder finish replacing this one before this add returns.
+        if words < 750 { _ = try await reminders.configure(enabled: true, minutes: 1140, nudge: false) }
+    }
+    _ = try await reminders.configure(enabled: true, minutes: 1140, nudge: false)
+    let request = center.pending["reminder.daily.\(day)"]
+    if words == 750 { precondition(request == nil, "A late add restored today's reminder") }
+    else { precondition(request?.content.body == "748 of 750 words so far.", "A late add restored stale progress") }
+    precondition(!center.pending.isEmpty, "Future reminders must survive")
+}
+
+@MainActor
+private func testDisableStreak(_ day: String, minutes: Int) async throws {
+    let center = TestCenter()
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    reminders.update(words: 0, goal: 750, streak: 3, day: day, met: false, wrote: false)
+    // Also disable before a new instance has learned of the existing requests.
+    let relaunched = Reminders(center: center, defaults: center.defaults) {}
+    for app in [reminders, relaunched] {
+        _ = try await reminders.configure(enabled: true, minutes: minutes, nudge: true)
+        let queries = center.queries
+        center.cancelledStreak = nil
+        let combined = minutes == 21 * 60 + 30
+        let id = combined ? "reminder.daily.\(day)" : "reminder.streak.\(day)"
+        precondition(center.pending[id]?.content.title == "Your streak ends at midnight")
+        _ = try await app.configure(enabled: true, minutes: minutes, nudge: false)
+        if !combined {
+            precondition(center.cancelledStreak?.beforeSave == true && center.cancelledStreak?.queries == queries,
+                         "The streak nudge must be cancelled before saving or awaiting a query")
+        }
+        precondition(!center.defaults.nudge && center.pending["reminder.streak.\(day)"] == nil)
+        precondition(center.pending["reminder.daily.\(day)"] != nil)
+        precondition(center.pending["reminder.daily.\(day)"]?.content.title != "Your streak ends at midnight")
+    }
+}
+
+func testReminders() {
+    // Build requests without talking to notificationd or changing defaults.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Europe/Prague")!
+    func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour, minute: minute))!
+    }
+    func progress(_ words: Int, streak: Int = 3, met: Bool = false, wrote: Bool = false) -> ReminderProgress {
+        ReminderProgress(words: words, goal: 750, streak: streak, day: "2026-03-28", met: met, wrote: wrote)
+    }
+    func schedule(_ p: ReminderProgress, _ now: Date, nudge: Bool = true, time: Int = 19 * 60) -> [UNNotificationRequest] {
+        p.requests(minutes: time, nudge: nudge, now: now, calendar: calendar)
+    }
+    func parts(_ request: UNNotificationRequest) -> DateComponents {
+        let trigger = request.trigger as! UNCalendarNotificationTrigger
+        precondition(!trigger.repeats)
+        return trigger.dateComponents
+    }
+    let morning = date(28, 8)
+    let writing = schedule(progress(312), morning)
+    precondition(writing.count == 30 && Set(writing.map(\.identifier)).count == 30)
+    precondition(Set(writing.map { $0.content.title }).count > 1)
+    precondition(writing[0].content.body.contains("312 of 750"))
+    precondition(writing.dropFirst().allSatisfy { $0.content.body.contains("Nothing yet") })
+    precondition(writing.allSatisfy { parts($0).hour == 19 && parts($0).minute == 0 })
+    // Crossing into daylight saving keeps the reminder at the same local hour.
+    precondition(calendar.date(from: parts(writing[1])) == date(29, 19))
+    let more = schedule(progress(313), morning)
+    precondition(writing[0] != more[0] && writing.dropFirst() == more.dropFirst())
+    precondition(progress(313).refreshing(writing[0]) == more[0])
+
+    let empty = schedule(progress(0), morning)
+    precondition(empty.count == 31 && empty[30].identifier == "reminder.streak.2026-03-28")
+    precondition(parts(empty[30]).hour == 21 && parts(empty[30]).minute == 30)
+    precondition(schedule(progress(0, streak: 2), morning).count == 30)
+    let started = schedule(progress(0, wrote: true), morning)
+    precondition(started.count == 30 && started[0].content.body == "0 of 750 words so far.")
+    precondition(schedule(progress(0), morning, nudge: false).count == 30)
+    let sameTime = schedule(progress(0), morning, time: 21 * 60 + 30)
+    precondition(sameTime.count == 30 && sameTime[0].identifier == empty[0].identifier)
+    precondition(sameTime[0].content == empty[30].content && parts(sameTime[0]) == parts(empty[30]))
+    let dailyOnly = schedule(progress(0), morning, nudge: false, time: 21 * 60 + 30)
+    precondition(dailyOnly.count == 30 && dailyOnly[0].identifier == sameTime[0].identifier)
+    precondition(dailyOnly[0].content == empty[0].content && parts(dailyOnly[0]) == parts(sameTime[0]))
+    let evening = schedule(progress(0), date(28, 19))
+    precondition(evening.count == 31 && evening[0].identifier == "reminder.daily.2026-03-29")
+    precondition(schedule(progress(0), date(28, 21, 30)).count == 30)
+
+    let third = progress(750, streak: 2)
+    let finished = schedule(third, morning)
+    precondition(finished.count == 31 && finished[30].identifier == "reminder.streak.2026-03-29")
+    precondition(!finished.contains { $0.identifier.hasSuffix("2026-03-28") })
+    precondition(schedule(progress(42, streak: 2, met: true), morning) == finished)
+    precondition(schedule(progress(750, streak: 1), morning).count == 30)
+    // A stale progress message can justify a nudge the next day only.
+    precondition(schedule(third, date(29, 0)) == finished)
+    precondition(schedule(third, date(30, 0)).count == 30)
+    precondition(schedule(progress(312), date(29, 0))[0].content.body.contains("Nothing yet"))
+}

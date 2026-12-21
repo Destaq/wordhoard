@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>Wordhoard</string>
+    <key>CFBundleIdentifier</key>
+    <string>local.wordhoard.desktop</string>
+    <key>CFBundleName</key>
+    <string>Wordhoard</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Wordhoard saves the drafts, manuscripts, and backups you export to Downloads.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Wordhoard uses your microphone when you dictate into your writing. Audio stays on this Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Wordhoard turns your speech into text on this Mac while you dictate.</string>
+</dict>
+</plist>

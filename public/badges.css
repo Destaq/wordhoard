@@ -1,0 +1,79 @@
+.art.third{background-image:url('/collection3.png')}
+.art.fourth{background-image:url('/collection4.png')}
+
+.badge-title{display:flex;align-items:baseline;gap:.9rem}
+.badges .tab:focus-visible{outline-offset:-2px}
+.award-group h2{display:flex;align-items:center;gap:1rem}
+.award-group h2::after{content:"";flex:1;border-bottom:1px solid var(--line)}
+.award-group .collection{grid-template-columns:repeat(4,minmax(0,1fr));gap:2.35rem 1.5rem}
+.badge{display:flex;flex-direction:column;align-items:center;overflow-wrap:anywhere}
+.badge>div{margin:0 auto}
+.badge>span{margin-bottom:auto;text-wrap:balance}
+.badge small{margin-top:.65rem;font-size:.82rem;font-variant-numeric:tabular-nums}
+.badge:not(.earned) small{color:var(--muted);font-weight:500}
+.badge time{white-space:nowrap}
+.badge progress{appearance:none;width:min(80%,8.5rem);height:3px;border:none;border-radius:2px;background:var(--line);color:var(--accent);margin-top:.45rem;overflow:hidden}
+.badge progress::-webkit-progress-bar{background:var(--line)}
+.badge progress::-webkit-progress-value{background:var(--accent)}
+.badge progress::-moz-progress-bar{background:var(--accent)}
+
+@media(max-width:49rem){
+ .award-group .collection{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:37rem){
+ .badge-title{display:block}
+ .badge-title .muted{font-size:.9rem}
+ .badges .page-top{gap:.6rem}
+ .award-group .collection{grid-template-columns:repeat(2,minmax(0,1fr));gap:2rem 1rem}
+ .award-group{margin:1.75rem 0 2.5rem}
+ .badge .art{width:4.7rem}
+}
+@media(max-width:20rem){
+ .award-group .collection{grid-template-columns:1fr}
+}
+
+.profile fieldset{border:0;min-width:0;margin:1.35rem 0 0;padding:0}
+.profile legend{padding:0 0 .4rem;font-weight:650}
+.profile fieldset label,.profile-year{display:flex;align-items:center;gap:.75rem}
+.profile fieldset label{cursor:pointer;padding:.75rem 0;min-height:2.85rem;flex:1}
+.profile fieldset>label,.profile-year{border-bottom:1px solid var(--line)}
+.profile small{display:block;margin-top:.1rem}
+.profile-year select{padding:.4rem 2rem .4rem .65rem;font-size:.9rem;min-height:2.2rem}
+.profile-year select:disabled{opacity:.55}
+.profile input[type=checkbox]{height:1.15rem;width:1.15rem;cursor:pointer;flex:none}
+.profile .hint{display:flex;align-items:baseline;gap:.5rem}
+.profile .hint .icon{align-self:start;margin-top:.12rem}
+.profile-actions{display:grid;grid-template-columns:repeat(2,1fr);gap:.65rem}
+.profile-actions .text-btn{grid-column:1/-1;min-height:2.35rem}
+.profile [role=status]{font-size:.9rem;text-align:center;color:var(--accent)}
+.profile textarea{width:100%;margin-top:.75rem;border:1px solid var(--line);padding:.5rem;font-size:.9rem}
+@media(max-width:29rem){
+ .profile-actions{grid-template-columns:1fr}
+ .profile-year{gap:.4rem}
+}
+
+/* First-earn celebration */
+.earned-card{position:fixed;left:50%;bottom:calc(var(--dock) + 1rem);z-index:11;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.35rem 1rem;align-items:center;width:min(27rem,calc(100vw - 2rem));padding:1rem .75rem 1rem 1.1rem;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:.9rem;box-shadow:0 22px 50px -20px rgb(0 0 0/.38),0 2px 6px rgb(0 0 0/.06);transform:translateX(-50%);animation:earned-in .5s cubic-bezier(.2,.9,.25,1.15) both}
+.earned-card.leaving{animation:earned-out .26s ease-in both}
+.earned-art{display:flex;align-items:center}
+.earned-art .art{width:4.4rem;animation:earned-pop .75s .1s cubic-bezier(.2,.9,.3,1.35) both}
+.earned-art.many .art{width:3.1rem}
+.earned-art.many .art+.art{margin-left:-.9rem}
+.earned-art .art:nth-child(2){animation-delay:.2s}
+.earned-art .art:nth-child(3){animation-delay:.3s}
+.earned-eyebrow{margin:0;font-size:.72rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.earned-text h2{margin:.1rem 0 .2rem;font:600 1.22rem/1.25 var(--serif);text-wrap:balance}
+.earned-text p:not(.earned-eyebrow){margin:0 0 .35rem;color:var(--muted);font-size:.88rem;line-height:1.4}
+.earned-text .text-btn{font-size:.88rem;font-weight:500}
+.earned-close{align-self:start;margin:-.35rem 0 0}
+.confetti{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:10}
+@keyframes earned-in{from{opacity:0;transform:translate(-50%,1.25rem) scale(.96)}}
+@keyframes earned-out{to{opacity:0;transform:translate(-50%,.75rem) scale(.98)}}
+@keyframes earned-pop{0%{opacity:0;transform:scale(.4) rotate(-12deg)}60%{opacity:1;transform:scale(1.12) rotate(3deg)}to{transform:none}}
+@keyframes earned-fade{from{opacity:0}}
+@keyframes earned-fade-out{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){
+ .earned-card,.earned-art .art{animation:earned-fade .2s ease-out both}
+ .earned-card.leaving{animation:earned-fade-out .2s ease-in both}
+}
+@media print{.earned-card,.confetti{display:none}}

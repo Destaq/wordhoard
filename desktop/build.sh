@@ -1,0 +1,130 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+usage() {
+    echo "Usage: desktop/build.sh [--test] [--universal] [--sign <identity>] [--notarize <keychain-profile>]" >&2
+    exit 2
+}
+
+test_build=false
+universal=false
+identity=
+profile=
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --test) test_build=true ;;
+        --universal) universal=true ;;
+        --sign|--notarize)
+            [[ $# -gt 1 && -n "$2" && "$2" != -* ]] || usage
+            if [[ "$1" == --sign ]]; then identity="$2"; else profile="$2"; fi
+            shift ;;
+        *) usage ;;
+    esac
+    shift
+done
+
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+export PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$DEVELOPER_DIR/usr/bin:$PATH"
+export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+export TMPDIR="$PWD/build/tmp"
+mkdir -p "$TMPDIR" build/ModuleCache
+
+app=build/Wordhoard.app
+contents="$app/Contents"
+resources="$contents/Resources"
+executable="$contents/MacOS/Wordhoard"
+notarize() {
+    # Exclude local ad-hoc builds before anything is submitted to Apple.
+    codesign --verify --strict -R='anchor apple generic' "$app"
+    # Only publish the archive rebuilt after stapling the ticket.
+    archive="$TMPDIR/Wordhoard.zip"
+    rm -f "$archive"
+    ditto -c -k --keepParent "$app" "$archive"
+    xcrun notarytool submit "$archive" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    rm "$archive"
+    ditto -c -k --keepParent "$app" "$archive"
+    mv "$archive" build/Wordhoard.zip
+    echo "Ready to upload $PWD/build/Wordhoard.zip"
+}
+
+# Allow a separate submission after testing an existing Developer ID build.
+if [[ -n "$profile" && -z "$identity" ]]; then
+    if $universal || $test_build; then
+        echo "To rebuild and notarize together, include --sign." >&2
+        usage
+    fi
+    notarize
+    exit 0
+fi
+
+if ! (cd .. && npm run build); then
+    echo "Wordhoard's TypeScript build failed. Check Node.js 24, npm and the installed dependencies." >&2
+    exit 1
+fi
+
+rm -rf "$app"
+mkdir -p "$contents/MacOS" "$resources"
+cp Info.plist "$contents/"
+# Development builds can pick up web edits on reload. Distributed builds
+# always use signed resources and don't disclose the build machine's path.
+if [[ -z "$identity" ]]; then
+    plutil -insert WordhoardSource -string "$(cd .. && pwd)" "$contents/Info.plist"
+fi
+cp README.md build/SelfTest.js "$resources/"
+cp -R ../public "$resources/"
+
+if [[ -f icon-1024.png ]]; then
+    icons=build/Wordhoard.iconset
+    mkdir -p "$icons"
+    for size in 16 32 128 256 512; do
+        file="$icons/icon_${size}x${size}"
+        sips -z "$size" "$size" icon-1024.png --out "$file.png" >/dev/null
+        sips -z "$((size*2))" "$((size*2))" icon-1024.png --out "$file@2x.png" >/dev/null
+    done
+    icon="$resources/Wordhoard.icns"
+    if ! iconutil -c icns -o "$icon" "$icons" 2>build/iconutil.log; then
+        # Some sandboxes prevent iconutil from encoding even its own iconsets.
+        echo "Packaging icon PNGs directly (see build/iconutil.log)"
+        swift -module-cache-path "$PWD/build/ModuleCache" PackIcon.swift "$icons" "$icon"
+    fi
+    plutil -insert CFBundleIconFile -string Wordhoard.icns "$contents/Info.plist"
+fi
+
+flags=(-swift-version 6 -warnings-as-errors -module-cache-path "$PWD/build/ModuleCache")
+compile_app() {
+    swiftc "${flags[@]}" -target "$1-apple-macosx14.0" -O -framework AppKit -framework WebKit Sources/*.swift -o "$2"
+}
+if $universal; then
+    compile_app arm64 build/Wordhoard-arm64
+    compile_app x86_64 build/Wordhoard-x86_64
+    lipo -create build/Wordhoard-arm64 build/Wordhoard-x86_64 -output "$executable"
+else
+    compile_app "$(uname -m)" "$executable"
+fi
+
+if [[ -n "$identity" ]]; then
+    codesign --force --sign "$identity" --options runtime --entitlements Wordhoard.entitlements --timestamp "$app"
+else
+    codesign --force --sign - "$app"
+fi
+codesign --verify --strict "$app"
+echo "Built $PWD/$app"
+
+if $test_build; then
+    test_sources=()
+    for source in Sources/*.swift; do
+        case "$source" in
+            Sources/main.swift|Sources/Menus.swift|Sources/WebView.swift|Sources/SelfTest.swift) continue ;;
+        esac
+        test_sources+=("$source")
+    done
+    swiftc "${flags[@]}" -target "$(uname -m)-apple-macosx14.0" "${test_sources[@]}" Tests/*.swift -o build/tests
+    build/tests
+fi
+
+if [[ -n "$profile" ]]; then
+    notarize
+fi

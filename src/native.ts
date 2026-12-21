@@ -1,0 +1,296 @@
+import type { Editor } from './editor.ts'
+import { dailyCount, done, iso, pad, shift } from './journal.ts'
+import { entries, flush, goal, projects } from './store.ts'
+import { isRecord } from './types.ts'
+import { $, icon, modal, tell } from './ui.ts'
+
+interface Bridge {
+  postMessage(message: Record<string, unknown>): Promise<unknown>
+}
+declare global {
+  interface Window {
+    webkit?: { messageHandlers?: { wordhoard?: Bridge } }
+  }
+}
+
+const handler = window.webkit?.messageHandlers?.wordhoard
+const bridge = typeof handler?.postMessage === 'function' ? handler : undefined
+const shortcut = '⌘ ⇧ D'
+let lastProgress = ''
+
+// Never send the writing or titles. Three completed days through yesterday
+// are enough to decide both today's and tomorrow's streak reminder.
+export function nativeProgress(day = iso(), dailyCredit?: number) {
+  if (!bridge) return
+  const entry = entries.get(day), words = dailyCredit ?? dailyCount(entry)
+  let streak = 0
+  while (streak < 3 && done(entries.get(shift(day, -streak - 1)))) streak++
+  // The daily count and peak include journal and manuscript credit. A
+  // manuscript can also have credit for today without a matching day total.
+  const wrote = words > 0 || (entry?.peakWords ?? 0) > 0 ||
+    [...projects.values()].some(p => p.credit?.date === day && p.credit.words > 0)
+  const message = {action: 'progress', day, words, goal: entry?.goal ?? goal, streak, met: done(entry), wrote}
+  const key = JSON.stringify(message)
+  if (lastProgress === key) return
+  lastProgress = key
+  bridge.postMessage(message).catch(() => { lastProgress = '' })
+}
+
+interface Settings {
+  reminder: boolean
+  minutes: number
+  nudge: boolean
+  denied: boolean
+  lock: boolean
+  delay: number
+  dictation: boolean
+}
+function validSettings(value: unknown): value is Settings {
+  return isRecord(value) && typeof value.reminder === 'boolean' && typeof value.nudge === 'boolean' &&
+    typeof value.lock === 'boolean' && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
+    typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 0 && value.minutes < 1440 &&
+    typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay)
+}
+async function settings(message: Record<string, unknown> = {action: 'settings'}) {
+  const result = await bridge?.postMessage(message)
+  if (!validSettings(result)) throw Error('Couldn’t read Mac settings.')
+  return result
+}
+
+let refreshSettings: (() => void) | undefined
+export function showNativeSettings(main: HTMLElement) {
+  if (!bridge) return
+  const section = document.createElement('section')
+  section.innerHTML = `<h2>On this Mac</h2>
+    <label class="pref"><span>Daily reminder<small>Only on days you haven’t reached your goal.</small></span>
+      <input type="checkbox" id="reminder"></label>
+    <div id="reminder-options" hidden>
+      <label class="pref"><span>Remind me at</span><input id="reminder-time" type="time" required></label>
+      <label class="pref"><span>Streak reminder at 9:30 pm<small>Only if you haven’t written today and your streak is at least three days.</small></span>
+        <input type="checkbox" id="streak-reminder"></label>
+    </div>
+    <p id="permission" role="status" hidden>Allow notifications in System Settings → Notifications → Wordhoard.</p>
+    <label class="pref"><span>Lock Wordhoard with Touch ID<small>You can also unlock with your Mac password. Files and backups stay unencrypted.</small></span>
+      <input type="checkbox" id="lock"></label>
+    <label class="pref" id="lock-options" hidden><span>Lock after</span><select id="lock-delay">
+      <option value="0">Immediately</option><option value="1">1 minute</option>
+      <option value="5">5 minutes</option><option value="15">15 minutes</option><option value="60">1 hour</option>
+    </select></label>`
+  $('section', main).after(section)
+  const input = (id: string) => $<HTMLInputElement>(id, section)
+  const reminder = input('#reminder'), time = input('#reminder-time'), nudge = input('#streak-reminder')
+  const lock = input('#lock'), delay = $<HTMLSelectElement>('#lock-delay', section)
+  const controls = [reminder, time, nudge, lock, delay]
+  let last: Settings | undefined, busy = false
+  function render(prefs: Settings) {
+    reminder.checked = prefs.reminder
+    time.value = pad(Math.floor(prefs.minutes / 60)) + ':' + pad(prefs.minutes % 60)
+    nudge.checked = prefs.nudge
+    $('#reminder-options', section).hidden = !prefs.reminder
+    $('#permission', section).hidden = !prefs.denied
+    lock.checked = prefs.lock
+    delay.value = String(prefs.delay)
+    $('#lock-options', section).hidden = !prefs.lock
+    if (!last && prefs.dictation) {
+      $('section:last-child', main).insertAdjacentHTML('beforeend',
+        `<p class="pref">Start or stop dictation<kbd>${shortcut}</kbd></p>`)
+    }
+    last = prefs
+  }
+  async function refresh(message?: Record<string, unknown>) {
+    if (busy || !section.isConnected) return
+    busy = true
+    const focused = controls.find(control => control === document.activeElement)
+    for (const control of controls) control.disabled = true
+    try {
+      const result = await settings(message)
+      if (section.isConnected) render(result)
+    } catch (error) {
+      if (!section.isConnected) return
+      if (last) render(last)
+      tell(error instanceof Error ? error.message : 'Couldn’t save Mac settings.', 6000)
+    } finally {
+      busy = false
+      for (const control of controls) control.disabled = !last
+      if (document.activeElement === document.body) focused?.focus({preventScroll: true})
+    }
+  }
+  section.onchange = event => {
+    if (event.target === delay || event.target === lock) {
+      return refresh({action: 'lock', lock: lock.checked, delay: Number(delay.value)})
+    }
+    if (!time.validity.valid) {
+      if (last) render(last)
+      return
+    }
+    return refresh({action: 'reminders', reminder: reminder.checked,
+      minutes: time.valueAsNumber / 60000, nudge: nudge.checked})
+  }
+  refreshSettings = () => refresh()
+  refreshSettings()
+}
+
+// The app captures the actual document and editor together. The closure
+// can still apply an edit to the original store object if the view goes away.
+interface SpeechTarget {
+  editor: Editor
+  insert(phrase: string, start: number, end: number): number
+}
+type GetTarget = () => SpeechTarget | undefined
+interface Session {
+  id: string
+  editor: Editor
+  start: number
+  end: number
+  ended: boolean
+  stop(): Promise<boolean>
+  stopping(): void
+  insert(phrase: string): void
+  finish(warning?: string): void
+}
+let current: Session | undefined
+
+export function stopDictation() {
+  return current?.stop()
+}
+
+function installDictation(host: Bridge, getTarget: GetTarget) {
+  const mic = document.createElement('button')
+  mic.type = 'button'
+  mic.className = 'ib'
+  mic.id = 'dictate'
+  mic.setAttribute('aria-keyshortcuts', 'Meta+Shift+D')
+  const symbol = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg>`
+  const status = document.createElement('span')
+  status.id = 'dictation-status'
+  status.setAttribute('role', 'status')
+  const preview = document.createElement('div')
+  preview.id = 'dictation-preview'
+  preview.setAttribute('aria-hidden', 'true')
+  document.body.append(preview)
+  $('#tools').prepend(mic, status)
+
+  function button(recording: boolean) {
+    mic.title = (recording ? 'Stop' : 'Start') + ' dictation (' + shortcut + ')'
+    mic.setAttribute('aria-label', mic.title)
+    mic.classList.toggle('tool-active', recording)
+    mic.innerHTML = recording ? icon('square') : symbol
+  }
+  button(false)
+
+  // The preview is outside the editor, never part of its DOM, word
+  // count, clipboard, undo stack or autosave. Anchor it to the phrase.
+  function place() {
+    if (!current || !preview.textContent) return
+    const rect = current.editor.caretRect(current.end)
+    const bottom = Math.min(innerHeight, $('#dock').getBoundingClientRect().top)
+    const limit = status.textContent ? Math.min(bottom, status.getBoundingClientRect().top) : bottom
+    const above = rect.top - 3, below = limit - rect.bottom - 3
+    const room = Math.floor(Math.max(above, below))
+    preview.hidden = rect.bottom <= 0 || rect.top >= bottom || room <= 0
+    if (preview.hidden) return
+    // Prefer below the caret. If neither side fits, show the latest words
+    // on the roomier side, measuring afresh after scrolling or zooming.
+    preview.style.height = ''
+    const height = preview.offsetHeight
+    if (height > room) preview.style.height = room + 'px'
+    preview.style.left = Math.max(8, Math.min(rect.left, innerWidth - preview.offsetWidth - 8)) + 'px'
+    preview.style.top = (height <= below || below >= above ? rect.bottom + 3 : above - Math.min(height, room)) + 'px'
+    preview.scrollTop = preview.scrollHeight
+  }
+  document.addEventListener('selectionchange', place)
+  window.addEventListener('scroll', place)
+  window.addEventListener('resize', place)
+
+  function toggle() {
+    if (current) return current.stop()
+    if (modal.open || document.hidden) return
+    const target = getTarget()
+    if (!target) return
+    const {editor} = target
+    editor.focus({preventScroll: true})
+    const id = crypto.randomUUID()
+    const {promise: finished, resolve} = Promise.withResolvers<boolean>()
+    let timeout: number | undefined
+    const session: Session = {
+      id, editor, ended: false, start: editor.selectionStart, end: editor.selectionEnd,
+      insert(phrase) {
+        if (!/[^ \t]/.test(phrase)) return
+        session.start = session.end = target.insert(phrase, session.start, session.end)
+      },
+      stopping() {
+        if (session.ended || timeout !== undefined) return
+        status.textContent = 'Finishing dictation…'
+        place()
+        timeout = setTimeout(() => session.finish('Dictation timed out. Check the last phrase.'), 3000)
+      },
+      stop() {
+        if (!session.ended && timeout === undefined) {
+          session.stopping()
+          host.postMessage({action: 'stop', session: id}).catch(() =>
+            session.finish('Couldn’t finish dictation. Check the last phrase.'))
+        }
+        return finished
+      },
+      finish(warning) {
+        if (session.ended) return
+        session.ended = true
+        clearTimeout(timeout)
+        // Final events remove their own preview. On failure or timeout,
+        // commit exactly the remaining draft before acknowledging a save.
+        session.insert(preview.textContent || '')
+        status.textContent = preview.textContent = ''
+        editor.setReadOnly(false)
+        button(false)
+        if (warning) tell(warning, 8000)
+        resolve(flush())
+        finished.then(() => { if (current === session) current = undefined })
+      },
+    }
+    current = session
+    editor.setReadOnly(true)
+    button(true)
+    status.textContent = 'Preparing dictation…'
+    host.postMessage({action: 'start', session: id}).catch(error => {
+      session.finish(error instanceof Error ? error.message : 'Couldn’t start dictation.')
+    })
+  }
+  mic.onmousedown = event => event.preventDefault()
+  mic.onclick = toggle
+  document.addEventListener('keydown', event => {
+    if (event.metaKey && event.shiftKey && !event.ctrlKey && !event.altKey && !event.isComposing &&
+        event.key.toLowerCase() === 'd' && !modal.open && document.querySelector('#editor')) {
+      event.preventDefault()
+      if (!event.repeat) toggle()
+    }
+  })
+  window.addEventListener('wordhoard-native', event => {
+    const detail: unknown = event instanceof CustomEvent ? event.detail : null
+    if (!current || current.ended || !isRecord(detail) || detail.session !== current.id || typeof detail.text !== 'string') return
+    switch (detail.kind) {
+      case 'status': status.textContent = detail.text; place(); break
+      case 'preview': preview.textContent = detail.text; place(); break
+      case 'final':
+        current.insert(detail.text)
+        preview.textContent = typeof detail.preview === 'string' ? detail.preview : ''
+        place()
+        break
+      case 'stopping': current.stopping(); break
+      case 'error': current.finish(detail.text); break
+      case 'stopped': current.finish(); break
+    }
+  })
+}
+
+export function setupNative(openToday: () => void, getTarget: GetTarget) {
+  if (!bridge) return
+  const host = bridge
+  window.addEventListener('focus', () => refreshSettings?.())
+  window.addEventListener('wordhoard-native', event => {
+    const detail: unknown = event instanceof CustomEvent ? event.detail : null
+    if (isRecord(detail) && detail.kind === 'today') openToday()
+  })
+  settings().then(prefs => { if (prefs.dictation) installDictation(host, getTarget) })
+    .catch(() => tell('Couldn’t load Mac settings.'))
+}
