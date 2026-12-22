@@ -1,8 +1,9 @@
 import type { Chapter, Project } from './types.ts'
 import type { Editor } from './editor.ts'
-import { chapterName, scenes, type Scene } from './scenes.ts'
-import { $, ib, btn, tell } from './ui.ts'
-import { number, plural } from './journal.ts'
+import { bookDefinitions } from './references.ts'
+import { chapterName, scenes, unitTitle, type Scene } from './scenes.ts'
+import { $, escape, ib, tell } from './ui.ts'
+import { chapterSize, number, plural } from './journal.ts'
 
 // Only pin the panel when it fits in the margin of the full writing column.
 let pinned = false
@@ -29,11 +30,16 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, nam
     const row = button.getBoundingClientRect(), box = panel.getBoundingClientRect()
     if (row.bottom > box.bottom || row.top < box.top) panel.scrollTop += row.top - box.top - box.height / 3
   }
+  function count() {
+    const row = panel?.querySelector('.outline-chapters [aria-current] small')
+    if (row) row.textContent = number(chapterSize({...chapter, text:source ?? ''}, ed.definitions))
+  }
   function refresh() {
     if (source === ed.value) return
     source = ed.value
     const previous = list
-    list = scenes(source, ed.definitions)
+    list = scenes(source, ed.definitions, project.kind === 'script')
+    if (project.kind === 'story') return count()
     if (!panel?.open) return
     // An edit can finish updating after the writer has tabbed into the
     // outline. Keep the buttons and their focus as counts change.
@@ -64,7 +70,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, nam
     if (shownName === name) return
     shownName = name
     nameChanged()
-    if (panel?.open) $('.outline-chapters [aria-current]', panel).textContent = name
+    if (panel?.open) $('.outline-chapters [aria-current] span', panel).textContent = name
   }
   function edited() {
     clearTimeout(timer)
@@ -99,14 +105,16 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, nam
   }
   function show(keyboard = false) {
     panel = document.createElement('dialog')
+    const definitions = bookDefinitions(project.chapters)
     panel.className = 'outline'
     panel.id = 'manuscript-outline'
     panel.setAttribute('aria-labelledby', 'outline-title')
-    const book = project.kind === 'book'
+    const story = project.kind === 'story'
     panel.innerHTML = `<header><h2 id="outline-title">Outline</h2>${ib('outline', 'x', 'Close outline')}</header>
-      <h3>${book ? 'Scenes' : 'In this scene'} <span>Words</span></h3><div class="scene-list"></div>
-      <h3>${book ? 'Chapters' : 'Scenes'}</h3><div class="outline-chapters">${project.chapters.map(c =>
-        btn('open', chapterName(project, c), '', '', `data-id="${project.id}" data-chapter="${c.id}" ${c === chapter ? 'aria-current="page"' : ''}`)).join('')}</div>`
+      ${story ? '' : '<h3>Scenes <span>Words</span></h3><div class="scene-list"></div>'}
+      <h3>${unitTitle(project)}s${story ? ' <span>Words</span>' : ''}</h3><div class="outline-chapters">${project.chapters.map(c =>
+        `<button type="button" data-action="open" data-id="${project.id}" data-chapter="${c.id}" ${c === chapter ? 'aria-current="page"' : ''}>
+          <span>${escape(chapterName(project, c))}</span>${story ? `<small>${number(chapterSize(c, definitions))}</small>` : ''}</button>`).join('')}</div>`
     panel.addEventListener('click', ev => {
       const button = ev.target instanceof Element && ev.target.closest('button')
       if (button && button.dataset.scene !== undefined) {
@@ -136,7 +144,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, nam
     else panel.showModal()
     source = undefined
     refresh()
-    if (keyboard || !wide.matches || trigger.matches(':focus-visible')) marked?.focus()
+    if (keyboard || !wide.matches || trigger.matches(':focus-visible')) (marked ?? panel.querySelector<HTMLElement>('[aria-current]'))?.focus()
     document.addEventListener('selectionchange', follow)
     wide.addEventListener('change', resize)
   }

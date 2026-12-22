@@ -21,7 +21,7 @@ Wordhoard is a free Mac app for writing fiction and keeping a journal. New words
 
 The goal starts at 750 words. Change it in Settings and use the calendar to see your streak. If you’re stuck, try a writing prompt or set a sprint timer.
 
-Each manuscript is one scrolling page. Click anywhere to write, or use the outline to jump to a chapter or scene. Wordhoard shows italics and bold as you type and hides the asterisks. You can read earlier versions of both manuscripts and journal entries.
+Write a short story, a book or a script. Each manuscript is one scrolling page. Click anywhere to write, or use the outline to jump to a chapter or scene. Wordhoard shows italics and bold as you type and hides the asterisks. You can read earlier versions of both manuscripts and journal entries.
 
 Open **Stats → Craft** to compare chapters. See how long your sentences run, which names come up most and how much of the text is in quotes. The report also shows repeated phrases, adverbs and estimates of tone and tense. Wordhoard does the counting on your Mac.
 
@@ -39,21 +39,6 @@ For background sound, choose rain, fire, ocean, forest, night, café or brown no
 Wordhoard saves your writing in a SQLite database in your Mac’s Library folder. Export journal entries as text or download Markdown, HTML or a Word manuscript. You can import Markdown files, a plain-text journal with `ENTRY` separators or a Wordhoard backup.
 
 **Settings → Full backup** saves a JSON file with your entries, manuscripts, dated drafts, earlier versions, badges and daily goal. The backup is unencrypted. Earlier versions can contain text you’ve deleted.
-
-## Optional Spotify controls
-
-Spotify needs an internet connection. To control playback you also need Spotify Premium.
-
-1. In Wordhoard, open **Settings → Spotify → Set up Spotify**. Copy the redirect URI.
-2. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), choose **Create app**. Name the app, select **Web API** and paste the redirect URI into the app settings.
-3. Save the app. Copy its **Client ID** into Wordhoard and choose **Connect**. Finish signing in through your browser.
-4. Open Spotify on the device you want to listen on. In Wordhoard, go to **Write → Ambient sounds**. Pick one of your playlists, search Spotify, or paste a link to a playlist, album or artist. Daily pages and each manuscript can have their own.
-
-The Mac app needs port 43821 during sign-in. The browser version uses the port Wordhoard runs on (7500 by default).
-
-In Settings you can play your music when you start typing and pause it when you leave Write or reach your goal.
-
-Spotify plays the audio on your device. Wordhoard sends your playback requests and music searches to Spotify and keeps your writing local. The Mac app saves the refresh token in Keychain. The browser version saves it in the local, unencrypted SQLite database. Wordhoard leaves tokens out of exports and daily backups. Disconnect in Settings to remove the saved token.
 
 ## Run from source
 

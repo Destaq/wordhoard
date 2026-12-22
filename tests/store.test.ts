@@ -140,24 +140,6 @@ test('the launch key leaves the address bar and survives reload only in session 
   assert.equal((await tab(t)).goal, 300)
 })
 
-test('a clean return from Spotify rechecks health with the saved key before reading status', async t => {
-  const store = await fixture(t)
-  sessionStorage.removeItem('ink:launch')
-  assert.ok(store.persistLaunchKey())
-  assert.equal(location.hash, '')
-  const send = fetch
-  const calls: string[] = []
-  globalThis.fetch = (path,init) => {
-    calls.push(String(path))
-    if (path==='/api/spotify/status') assert.ok(new Headers(init?.headers).has('X-Wordhoard-Journal'))
-    return send(path,init)
-  }
-  const returned = await tab(t)
-  const {data} = await returned.localRequest('spotify/status','GET')
-  assert.equal(calls[0],'/api/health')
-  assert.deepEqual(data,{connected:false,pending:false})
-})
-
 test('a new launch fragment reauthenticates a live tab without losing its pending edit', async t => {
   const store = await fixture(t)
   const entry = store.entryFor()

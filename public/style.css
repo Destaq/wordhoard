@@ -91,7 +91,9 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 #editor:focus-visible{outline:none;box-shadow:-.55rem 0 0 -.5rem var(--soft)}
 #editor.blank::before{content:attr(data-placeholder);position:absolute;left:.06rem;top:0;pointer-events:none;color:var(--muted)}
 ::placeholder{color:var(--muted);opacity:1}
-.write:has(#editor:not(.blank),.book){padding-bottom:52vh}
+/* Room to keep the last line near the middle. As part of the editor's minimum height, it adds no scrolling to a short page. */
+.write{--below:calc(52vh - var(--dock) - 2rem)}
+.write>#editor:not(.blank),.book>section:last-of-type :is(#editor,.chapter-copy){padding-bottom:var(--below)}
 .pin{font:italic 1.13rem/1.55 var(--serif);color:var(--muted);gap:.8rem;margin-bottom:1.6rem}
 .pin>span{min-width:0;overflow-wrap:anywhere}
 .pin .ib{margin-left:auto}
@@ -354,6 +356,17 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
 :is(#editor,.chapter-copy) .quote{color:var(--muted);font-style:italic;border-left:2px solid var(--mid);padding-left:.9em}
 :is(#editor,.chapter-copy) .bullet{color:var(--accent)}
 :is(#editor,.chapter-copy) .break{text-align:center;color:var(--muted);letter-spacing:.4em}
+/* Screenplay layout. Indents follow the usual page proportions. */
+:is(#editor,.chapter-copy,.prose).script{font-family:"Courier Prime",Courier,"Courier New",monospace}
+.script :is(.slug,.cue){text-transform:uppercase}
+.script .slug{font-weight:700}
+.script .cue{padding-left:36%}
+.script .paren{padding:0 28% 0 26%}
+.script .speech{padding:0 22% 0 16%}
+.script .shift{text-align:right;text-transform:uppercase}
+.prose.script p{margin:0}
+.prose.script :is(.slug,.action,.cue,.shift){margin-top:1.1em}
+@media(max-width:600px){.script .cue{padding-left:28%}.script .paren{padding:0 12% 0 16%}.script .speech{padding:0 6% 0 8%}.choose{flex-direction:column}}
 
 /* Manuscript submission details */
 .export-title{overflow-wrap:anywhere;font:600 1.2rem/1.4 var(--serif)}
@@ -509,7 +522,8 @@ html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
 .book.single>section>h2{display:none}
 .chapter-copy{padding:0 .06rem;white-space:pre-wrap;cursor:text}
 .chapter-copy.blank::before{content:'Write something here…';float:left;height:0;color:var(--muted)}
-.new-chapter{margin-top:2.5rem;color:var(--muted)}
+/* Sits just after the prose, inside the room left below the last chapter. */
+.new-chapter{display:flex;position:relative;width:fit-content;height:2.4rem;margin-block:calc(2.5rem - var(--below)) calc(var(--below) - 4.9rem);color:var(--muted)}
 .focusing .new-chapter{visibility:hidden}
 @media(max-width:620px){
  .project-top{flex-wrap:nowrap}

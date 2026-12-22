@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {threadCpuUsage} from 'node:process'
 import type { Entry, Project } from '../src/types.ts'
 import { blankEntry } from '../src/journal.ts'
-import { inspectProse, summarize, timelineSamples, compactAnalysis, analyzeParts, writingSources, daily, writtenToday, takeaway } from '../src/insights.ts'
+import { inspectProse, summarize, timelineSamples, compactAnalysis, analyzeParts, writingSources, shortenPauses, daily, writtenToday, takeaway } from '../src/insights.ts'
 
 const today = '2026-12-20'
 const entry = (date: string, overrides: Partial<Entry>): Entry => ({...blankEntry(date),...overrides})
@@ -68,18 +68,20 @@ test('goal and streak calculations reuse worker counts even below a custom goal'
   assert.deepEqual(data.streak,{current:2,longest:2,total:2})
 })
 
-test('Daily reuses the displayed count and previously measured days when scoring below-goal pages',()=>{
+test('Daily reuses the displayed count and previously measured days for below-goal pages',()=>{
   const yesterday=entry('2026-12-19',{goal:1000}), current=entry(today,{goal:1000})
   const entries=records(yesterday,current)
   let reads=0
   for (const e of entries.values()) Object.defineProperty(e,'text',{get:()=>{reads++; return 'word '.repeat(750)}})
   const state: Parameters<typeof daily>[0]={entries,projects:new Map(),today,day:today,month:today.slice(0,7),
     sources:[],source:'day',chapter:'',tab:'daily',reports:new Map(),summaries:new Map(),request:null}
-  assert.match(daily(state),/2 points/)
-  assert.equal(reads,3,'one count per day plus the selected page’s tag scan')
+  const page=daily(state)
+  assert.match(page,/<dd>750<\/dd>/)
+  assert.doesNotMatch(page,/point|scoring/i)
+  assert.equal(reads,2,'one count plus the selected page’s tag scan')
   state.data=summarize(entries,today,new Map([[today,750],[yesterday.date,750]]))
   reads=0
-  assert.match(daily(state),/2 points/)
+  assert.match(daily(state),/<dd>750<\/dd>/)
   assert.equal(reads,1,'only the tag scan needs the text after visiting Habit')
 })
 
@@ -483,4 +485,19 @@ test('Stats counts journal days with visible words after the worker parses Markd
   const analysis=compactAnalysis(journal.parts,false)
   assert.equal(analysis.journalDays,2)
   assert.equal(analysis.total,3)
+})
+
+test('long pauses between sessions shrink to a labeled strip',()=>{
+  const at=(minutes:number)=>Date.UTC(2026,11,20,9)+minutes*60000
+  const one=[[at(0),0],[at(10),200],[at(29),300]] as [number,number][]
+  assert.deepEqual(shortenPauses(one),{points:[[0,0],[600000,200],[1740000,300]],gaps:[]})
+  const {points,gaps}=shortenPauses([...one,[at(329),300],[at(340),500]])
+  assert.equal(gaps.length,1)
+  assert.equal(gaps[0]?.label,'5 hr 0 min break')
+  const width=(points[3]?.[0] ?? 0)-(points[2]?.[0] ?? 0)
+  assert.equal(width,40*60000*.05)
+  assert.deepEqual(points.map(([,words])=>words),[0,200,300,300,500])
+  // Many short sessions still leave most of the chart to the writing.
+  const many=shortenPauses(Array.from({length:20},(_,i)=>[at(i*60+i%2),i]))
+  assert.ok(many.points.every(([x],i,all)=>Number.isFinite(x) && x>=(all[i-1]?.[0] ?? 0)))
 })

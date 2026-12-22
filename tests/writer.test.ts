@@ -68,10 +68,9 @@ const modal=new Control(), formBody=new Control()
 const journalId=crypto.randomUUID()
 const opening='Opening words.\n\n'
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
-async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotifyStatus?:Promise<void>){
+async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
   modal.onclose=undefined
   modal.close()
-  // Each writer installs its own Spotify listener on the shared dialog.
   modal.addEventListener=(type,listener,options)=>{
     EventTarget.prototype.addEventListener.call(modal,type,listener,options)
     if(type==='close')t.after(()=>modal.removeEventListener(type,listener,options))
@@ -89,7 +88,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
     storageFull:false, rejectImport:false, commit:undefined as (()=>void)|undefined, lateCommitted:false,
     backup:undefined as Blob|undefined,writes:[] as string[], drafts:new Map<string,string>(), imports:0, failRefresh:false, delayCommit:false,
   }
-  const title=new Control(), goal=new Control(), doc=new Control(), status=new Control()
+  const title=new Control(), goal=new Control(), doc=new Control(), status=new Control(), saved=new Control()
   modal.status=status
   const mast=Object.assign(new Control(),{hidden:true})
   formBody.inert=false
@@ -110,6 +109,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
     querySelector(selector:string){
       if(selector==='[data-action="reopen"]' && !main.innerHTML.includes('data-action="reopen"'))return null
       if(selector==='#mast')return mast
+      if(selector==='#save')return saved
       if(selector==='#toast')return toast
       if(selector==='#tool-prompt-list')return prompts
       if(selector==='#source')return source
@@ -130,7 +130,6 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
   const location=new URL(startup==='link'?'http://127.0.0.1:7590/':'wordhoard://app/')
   let key=crypto.randomUUID().replaceAll('-','').repeat(2)
   const replies:object[]=[]
-  const playback:string[]=[]
   class Channel {
     onmessage?:(event:MessageEvent)=>void
     constructor(name:string){if(name==='wordhoard-launch')channel=this}
@@ -153,12 +152,8 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
     document,window,FormData:class {get(){return 'book'}},InputEvent:EditEvent,Element:Control,HTMLFormElement:Control,location,
     history:{replaceState(){location.hash=''}},
     URL:{createObjectURL(blob:Blob){state.backup=blob;return 'blob:backup'},revokeObjectURL(){}},
-    scrollY:0,innerHeight:800,matchMedia:()=>({matches:false}),requestAnimationFrame(){},setInterval(){},
+    scrollY:0,innerHeight:800,matchMedia:()=>({matches:false}),getComputedStyle:()=>({paddingBottom:'0'}),requestAnimationFrame(){},setInterval(){},
     async fetch(path:string,init:RequestInit){
-      if(path.startsWith('https://api.spotify.com/v1/me/player')){
-        if(init.method==='PUT')playback.push(path.split('/').at(-1)??'')
-        return new Response(null,{status:204})
-      }
       if(startup==='link' && new Headers(init.headers).get('X-Wordhoard-Key')!==key)
         return Response.json({error:'Launch link required'},{status:403})
       if(state.offline)throw Error('Offline')
@@ -166,11 +161,6 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
       const expected=new Headers(init.headers).get('X-Wordhoard-Journal')
       if(expected && expected!==state.journalId)
         return Response.json({error:'This is a different journal',differentJournal:true},{status:403})
-      if(path==='/api/spotify/status'){
-        await spotifyStatus
-        return Response.json({connected:true,pending:false})
-      }
-      if(path==='/api/spotify/token')return Response.json({accessToken:'temporary',expiresIn:90})
       if(path.endsWith('/badges')){
         await state.badgePause
         if(state.badgeOffline)throw Error('Badge save failed')
@@ -310,12 +300,6 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
   }
   // No browser HTML parser is present in Node. Only exercise preview navigation.
   Object.assign(purify,{sanitize:()=>''})
-  if(spotifyStatus){
-    localStorage.setItem('ink:spotify-linked','true')
-    localStorage.setItem('ink:spotify',JSON.stringify({
-      options:{typing:true,goal:true},choices:{daily:{id:'sun',name:'Early light'}},
-    }))
-  }
   await import('../src/app.ts?instance='+crypto.randomUUID())
   const store=await import('../src/store.ts')
   t.after(store.discardLocal)
@@ -363,7 +347,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotif
   }
   assert.equal(mast.hidden,false)
   assert.equal(editor.value,startup==='replacement'?'':day.text,main.innerHTML)
-  return {restart(){key=crypto.randomUUID().replaceAll('-','').repeat(2);return ()=>sendKey(key)},playback,store,book,chapter,day,old,days,books,state,file,source,main,click,submit,type,title,goal,status,progress,results,toast,pop,routes,get editor(){return editor}}
+  return {restart(){key=crypto.randomUUID().replaceAll('-','').repeat(2);return ()=>sendKey(key)},store,book,chapter,day,old,days,books,state,file,source,main,click,submit,type,title,goal,status,saved,progress,results,toast,pop,routes,get editor(){return editor}}
 }
 
 test('a damaged backup warns once and leaves the saved writing clean',async t=>{
@@ -1241,68 +1225,24 @@ test('a split saves both dated drafts before the next edit',async t=>{
   assert.equal('activity' in (store.projects.get(book.id)??{}),false)
 })
 
-test('a Spotify token request can detect a different journal before the first autosave',async t=>{
-  const w=await writer(t,undefined,Promise.resolve())
-  w.state.journalId=crypto.randomUUID()
-  w.type(w.editor,' Private draft.')
-  await tick()
-  assert.match(w.status.innerHTML,/This is a different journal/)
-  assert.equal(w.store.unsaved()?.entry?.text,w.editor.value)
-  assert.deepEqual(w.playback,[])
-  assert.deepEqual(w.state.writes,[])
-  w.state.journalId=journalId
-  await w.click('retry')
-  assert.equal(w.days.get(w.day.date)?.text,w.editor.value)
-})
-
-test('a manuscript restore never pauses Spotify, and the next typed word does',async t=>{
-  const w=await writer(t,undefined,Promise.resolve())
-  w.type(w.editor,' word'.repeat(747))
-  await w.click('open',{id:w.book.id})
-  const earlier=w.old.chapters[0]
-  assert.ok(earlier)
-  earlier.text=w.chapter.text+' Restored.'
-  await w.click('versions')
-  await w.click('version',{i:'1'})
-  await w.click('restore')
-  // Restored words were written before, so the goal stays one word away.
-  assert.equal(dailyCount(w.store.entryFor()),749)
-  assert.deepEqual(w.playback,['play'])
-  w.type(w.editor,' More.')
+test('the save label stays still while typing and only mentions a slow save',async t=>{
+  const w=await writer(t)
+  const save=Promise.withResolvers<void>()
   await w.click('save')
-  assert.equal(dailyCount(w.store.entryFor()),750)
-  assert.deepEqual(w.playback,['play','pause'])
-})
-
-test('a goal reached during Spotify startup pauses once before the next keystroke',async t=>{
-  const status=Promise.withResolvers<void>()
-  const w=await writer(t,undefined,status.promise)
-  w.type(w.editor,' word'.repeat(748))
-  assert.equal(dailyCount(w.store.entryFor()),750)
-  assert.deepEqual(w.playback,[])
-  status.resolve()
-  await tick()
-  w.type(w.editor,' More.')
-  await w.click('save')
-  assert.deepEqual(w.playback,['pause'])
-})
-
-test('Spotify pauses once when the first save adopts a goal already reached in this tab',async t=>{
-  const w=await writer(t,undefined,Promise.resolve())
-  w.days.clear()
-  w.store.entries.clear()
-  await w.click('today')
-  assert.equal(w.store.entryFor().goal,750)
-  w.state.goal=50
-  w.type(w.editor,'word '.repeat(50))
-  await w.click('save')
-  const saved=w.days.get(w.day.date)
-  assert.equal(saved?.goal,50)
-  assert.equal(dailyCount(saved),50)
-  assert.deepEqual(w.playback,['play','pause'])
-  w.type(w.editor,'More.')
-  await w.click('save')
-  assert.deepEqual(w.playback,['play','pause'])
+  const settled=w.saved.innerHTML
+  assert.match(settled,/Saved locally/)
+  w.state.pause=save.promise
+  t.mock.timers.enable({apis:['setTimeout']})
+  w.type(w.editor,' More')
+  assert.equal(w.saved.innerHTML,settled)
+  t.mock.timers.tick(3900)
+  assert.equal(w.saved.innerHTML,settled)
+  t.mock.timers.tick(200)
+  assert.match(w.saved.innerHTML,/Saving…/)
+  t.mock.timers.reset()
+  save.resolve()
+  for(let i=0;i<5;i++)await tick()
+  assert.equal(w.saved.innerHTML,settled)
 })
 
 test('restoring a version with identical text also updates the dated draft’s origins',async t=>{
@@ -1327,8 +1267,8 @@ test('restoring a version with identical text also updates the dated draft’s o
 })
 
 for(const reply of ['success','rejection','lost reply','delayed verification']){
-  test('Spotify pauses once when a lower goal is confirmed in Settings ('+reply+')',async t=>{
-    const w=await writer(t,undefined,Promise.resolve())
+  test('a lower goal is confirmed in Settings ('+reply+')',async t=>{
+    const w=await writer(t)
     w.type(w.editor,' word'.repeat(48))
     await w.click('settings')
     assert.equal(dailyCount(w.store.entryFor()),50)
@@ -1338,27 +1278,22 @@ for(const reply of ['success','rejection','lost reply','delayed verification']){
     w.state.loseReply=reply==='lost reply' || reply==='delayed verification'
     w.goal.value='50'
     await w.submit('goal-form')
-    assert.deepEqual(w.playback,['play'])
     w.state.offline=reply==='delayed verification'
     save.resolve()
     await tick()
     if(w.state.failGoal){
       assert.match(w.status.innerHTML,/retry-change/)
-      assert.deepEqual(w.playback,['play'])
       w.state.failGoal=false
       await w.click('retry-change')
     }else if(w.state.offline){
       assert.match(w.status.innerHTML,/check-goal/)
-      assert.deepEqual(w.playback,['play'])
       w.state.offline=false
       await w.click('check-goal')
     }
     assert.equal(w.store.entryFor().goal,50)
-    assert.deepEqual(w.playback,['play','pause'])
     w.goal.value='49'
     await w.submit('goal-form')
     assert.equal(w.store.entryFor().goal,49)
-    assert.deepEqual(w.playback,['play','pause'])
   })
 }
 

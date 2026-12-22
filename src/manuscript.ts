@@ -1,7 +1,7 @@
 import { blocks } from './blocks.ts'
 import { exportMarkdown, headingTitle } from './markdown.ts'
 import { combineChapters } from './references.ts'
-import { exportChapters } from './scenes.ts'
+import { exportChapters, unitTitle } from './scenes.ts'
 import type { Chapter, Project } from './types.ts'
 
 export interface Manuscript {
@@ -17,7 +17,7 @@ export { chapterName } from './scenes.ts'
 export function chapterTexts(book: Manuscript, submission = false) {
   const chapters = book.chapters.map(({title, text}) => ({title:headingTitle(title), text}))
   if (!submission) return exportChapters({...book, chapters}, false)
-  const unit = book.kind === 'book' ? 'Chapter ' : 'Scene '
+  const unit = unitTitle(book) + ' '
   return chapters.map((c, i) => '## ' + (c.title || unit + (i + 1)) + '\n\n' + c.text)
 }
 

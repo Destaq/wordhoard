@@ -1,9 +1,9 @@
-import { prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
+import { prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
 import { $, btn, download, escape as esc, icon, modal, popup, read, remember, tell } from './ui.ts'
 
-type Submission = ReturnType<typeof prepareSubmission>
+type Submission = Pick<ReturnType<typeof prepareSubmission>, 'title' | 'docx'>
 
 const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
@@ -84,13 +84,25 @@ export function submissionDetails(work?: Submission) {
 }
 
 export function exportMenu(source: Manuscript, only?: number) {
+  if (source.kind === 'script') {
+    const work = prepareScript(source, only)
+    return menu(work, 'Screenplay (.docx)', 'Fountain (.fountain)', () => {
+      const d = savedDetails()
+      download(work.title + '.fountain', work.fountain(d.byline || d.legalName))
+    }, 'Other screenwriting apps can open Fountain files. The Word file’s title page includes your contact details, which you can edit in Settings.')
+  }
   const work = prepareSubmission(source, only)
+  menu(work, 'Standard Word manuscript (.docx)', 'Markdown (.md)', () => download(work.markdownName + '.md', work.markdown),
+    'The Word file includes your contact details. You can edit them in Settings.')
+}
+
+function menu(work: Submission, word: string, text: string, saveText: () => void, hint: string) {
   popup('Export', `<p class="export-title">${esc(work.title)}</p>
     <div class="menu-list">
-      <button type="button" id="export-docx" class="menu-btn" autofocus>${icon('file-text')}Standard Word manuscript (.docx)</button>
-      <button type="button" id="export-md" class="menu-btn">${icon('download')}Markdown (.md)</button>
+      <button type="button" id="export-docx" class="menu-btn" autofocus>${icon('file-text')}${word}</button>
+      <button type="button" id="export-md" class="menu-btn">${icon('download')}${text}</button>
     </div>
-    <p class="hint">The Word file includes your contact details. You can edit them in Settings.</p>
+    <p class="hint">${hint}</p>
     <p class="export-error" role="alert"></p>`)
   $('#export-docx').onclick = () => {
     const d = savedDetails()
@@ -99,11 +111,11 @@ export function exportMenu(source: Manuscript, only?: number) {
   }
   $('#export-md').onclick = () => {
     try {
-      download(work.markdownName + '.md', work.markdown)
+      saveText()
       modal.close()
     } catch (error) {
       $('.export-error', modal).textContent = error instanceof ChapterExportError ? error.message :
-        'Couldn’t create the Markdown file.'
+        'Couldn’t create the ' + text.replace(/ \(.*/, '') + ' file.'
     }
   }
 }

@@ -15,7 +15,8 @@ import { mountSearch,type SearchState } from './library-search.ts';
 import { searchText } from './search-text.ts';
 import { readerRange,paintMatch } from './highlight.ts';
 import { setupOutline } from './outline.ts';
-import { firstHeading,markedChapters,splitScenes } from './scenes.ts';
+import { breakAt,firstHeading,formatNames,markedChapters,scenes,splitScenes,startScene,unitOf,unitTitle } from './scenes.ts';
+import { readFountain,scriptHtml } from './script.ts';
 import { quickSwitch,rememberDocument } from './switcher.ts';
 import { appleKeyboard,shortcutModifier } from './shortcuts.ts';
 import { browseJournal,cacheHistory,entryRows,onThisDay,progress } from './browse.ts';
@@ -24,7 +25,6 @@ import { collectionStats,renderBadges } from './badges.ts';
 import { watchBadges } from './celebrate.ts';
 import { earlierBadges,claimBadges } from './badge-records.ts';
 import { promptsPending,setupTools } from './tools.ts';
-import { setupSpotify } from './spotify-ui.ts';
 import { nativeProgress,printPage,setupNative,showNativeSettings,stopDictation } from './native.ts';
 import { createEditor,installClipboard,selectEcho,speechEdit,splitMarkdown,formattingHelp,type History } from './editor.ts';
 import { markdown,readingPage,safeLink,exportMarkdown,headingTitle } from './markdown.ts';
@@ -75,7 +75,6 @@ let active: Manuscript | null=null, managed: Project | undefined;
 let writer: Writer | undefined, finishing: Promise<boolean> | undefined;
 let flushBadges: ReturnType<typeof watchBadges> | undefined;
 let tool: ReturnType<typeof setupTools>;
-let spotify: ReturnType<typeof setupSpotify>;
 let unplaced='';
 let shelf='projects', journalMonth='', rowLimit=60;
 let search: SearchState | undefined;
@@ -154,10 +153,24 @@ function applyStyle(){
   if(ed)ed.spellcheck=prefs.spell;
   $('#wordcount').hidden=!prefs.count;
 }
+// Autosave runs at least every 2.8 seconds. Mention it only when a save is
+// taking longer, or the label would change back and forth while typing.
+const slowSave=4000;
+let slowTimer: ReturnType<typeof setTimeout> | undefined, slow=false, statusShown='';
+function settled(){
+  clearTimeout(slowTimer);
+  slowTimer=undefined;
+  slow=false;
+}
 function status(){
   const issue=problem(),pending=dirty();
+  if(!pending || issue)settled();
+  else slowTimer??=setTimeout(()=>{slow=true;status();},slowSave);
+  const shown=issue?icon('history')+'Save failed · Review':slow?icon('clock-3')+'Saving…':icon('lock-keyhole')+(active?.project.revision||entries.get(date)?.revision?'Saved locally':'Private');
+  if(shown===statusShown)return;
+  statusShown=shown;
   $('#save').classList.toggle('error',!!issue);
-  $('#save').innerHTML=issue?icon('history')+'Save failed · Review':pending?icon('clock-3')+'Saving…':icon('lock-keyhole')+(active?.project.revision||entries.get(date)?.revision?'Saved locally':'Private');
+  $('#save').innerHTML=shown;
 }
 function updateCount(){
   const e=entries.get(date),count=dailyCount(e);
@@ -171,6 +184,8 @@ function updateCount(){
   status();
 }
 window.addEventListener('savestate',status);
+// Typing during a save leaves newer words pending, but this one still finished.
+window.addEventListener('savedrevision',()=>{settled();status();});
 window.addEventListener('backupwarning',event=>{
   if(!(event instanceof CustomEvent) || typeof event.detail!=='string')return;
   // Let the save finish its normal confirmation before showing the warning.
@@ -183,8 +198,7 @@ window.addEventListener('backupwarning',event=>{
 window.addEventListener('creditsettled',()=>{
   if(writing()){calendar();updateDays();updateCount();}
 });
-window.addEventListener('goalupdated',event=>{
-  if(event instanceof CustomEvent && event.detail===today)spotify.goalReached();
+window.addEventListener('goalupdated',()=>{
   if(writing()){calendar();updateDays();updateCount();}
 });
 const changeStatus=()=>$('#change-status');
@@ -267,11 +281,12 @@ function holdKey(ev: KeyboardEvent){
   else if(ev.key==='Backspace')typed=typed.slice(0,-1);
   else if([...ev.key].length===1)typed+=ev.key;
 }
-async function moveTo(place: Options){
+const moveTo=(place: Options)=>holdKeys(()=>go('project',place));
+async function holdKeys(run: ()=>Promise<unknown> | undefined){
   if(!moving++)window.addEventListener('keydown',holdKey,true);
   const from=writer;
   try{
-    const move=go('project',place);
+    const move=run();
     if(document.activeElement===from?.editor)from?.editor.blur();
     await move;
   }finally{
@@ -347,8 +362,6 @@ function showPage(where: Destination,options: Options={},pop?: string){
   main.className=page;
   if(!stay)main.innerHTML='';
   // Past pages are read-only, but browsing them doesn't leave Write.
-  const writingKey=writing()?active?.project.id??'daily':'';
-  spotify.view(page==='write'?writingKey:undefined,today);
   if(page==='write'){
     showWriter(cursor,options.end,options.echo,options);
     // Saving a title rebuilds the same document. Explicit search results,
@@ -446,7 +459,7 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near}: 
         return tell('The manuscript changed. Reopen Craft to refresh this echo.');
       }
       startWriting(ed);
-    },definitions,()=>currentWriter(source)?target():undefined);
+    },definitions,()=>currentWriter(source)?target():undefined,active?.project.kind==='script');
     const source={editor:ed,manuscript:active,entry:e};
     writer=source;
     ed.id='editor';ed.setAttribute('aria-label',active?chapterName(active.project,active.chapter)+' manuscript':'Daily writing');
@@ -470,14 +483,24 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near}: 
     }else main.append(pin,ed);
     ed.addEventListener('input',ev=>{
       echo=undefined;
-      if(currentWriter(source) && !locked())onInput(source,ed.value,ev.inputType,ev.data,ed.selectionBeforeInput);
+      if(!currentWriter(source) || locked())return;
+      onInput(source,ed.value,ev.inputType,ev.data,ed.selectionBeforeInput);
+      if(ev.inputType==='insertParagraph' && active?.project.kind==='story' && breakAt(ed.value,ed.selectionStart,ed.definitions))
+        holdKeys(()=>sceneChange('start')).catch(report);
     });
     ed.addEventListener('blur',rememberPlace);
     ed.addEventListener('keydown',ev=>{
       if(ev.target===ed&&ev.key==='Tab'&&!ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey){
         ev.preventDefault();ed.insertText('\t');
       }
-      else if(ev.target===ed && !ev.defaultPrevented && currentWriter(source))book?.cross(ev);
+      else if(ev.target===ed && !ev.defaultPrevented && currentWriter(source)){
+        // Backspace at the top of a scene takes the break away again.
+        if(ev.key==='Backspace' && !ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.isComposing && active?.project.kind==='story' &&
+          !active.chapter.title && ed.selectionStart===0 && ed.selectionEnd===0 && active.project.chapters[0]!==active.chapter){
+          ev.preventDefault();
+          if(!ev.repeat)holdKeys(()=>sceneChange('join')).catch(report);
+        }else book?.cross(ev);
+      }
     });
     drawPrompt();
     const pos=cursor??ed.value.length;
@@ -628,19 +651,22 @@ function askLink(accept: (url: string)=>void,linked: boolean){
 }
 function readingView(title: string,source: Project|Entry,only?: number){
   const text='chapters' in source?chapterTexts(source):source.text;
-  const page=readingPage(title,text,only);
+  const page=readingPage(title,text,only,'kind' in source && source.kind==='script'?scriptPage(source,only):undefined);
   popup(page.name,`<div class="actions">${btn('html','Download HTML','download')}${btn('print','Print','printer')}</div>
-    <article class="prose">${page.body||'<p class="muted">Nothing written yet.</p>'}</article>`,true);
+    <article class="prose ${'kind' in source && source.kind==='script'?'script':''}">${page.body||'<p class="muted">Nothing written yet.</p>'}</article>`,true);
   $('#modal-heading',modal).innerHTML=page.heading;
   $('#modal-heading',modal).dir='auto';
   $('[data-action="html"]',modal).onclick=()=>download(page.name+'.html',page.html());
   $('[data-action="print"]',modal).onclick=printPage;
 }
+const scriptPage=(project: Project,only?: number)=>(only===undefined?project.chapters:project.chapters.slice(only,only+1)).map((c,i)=>
+  (only===undefined && project.chapters.length>1?`<h2>${esc(chapterName(project,c))}</h2>`:i?'<hr>':'')+scriptHtml(c.text)).join('\n');
 // Printing directly from the writer uses the same layout as Reading view.
 window.addEventListener('beforeprint',()=>{
   const ed=editor();
   if(ed&&!modal.open&&!document.querySelector('#print-copy'))
-    main.insertAdjacentHTML('beforeend',`<article id="print-copy" class="prose">${markdown(
+    main.insertAdjacentHTML('beforeend',active?.project.kind==='script'?`<article id="print-copy" class="prose script"><h1>${esc(active.project.title)}</h1>${scriptPage(active.project)}</article>`:
+      `<article id="print-copy" class="prose">${markdown(
       active && active.project.chapters.length>1?['# '+headingTitle(active.project.title),...chapterTexts(active.project)]:readingText(ed.value))}</article>`);
 });
 window.addEventListener('afterprint',()=>document.querySelector('#print-copy')?.remove());
@@ -673,8 +699,8 @@ function fitEditor(){
   const ed=editor();if(!ed)return;
   // Only the end of a manuscript has room to spare below it.
   if(active && active.chapter!==active.project.chapters.at(-1)){ed.style.minHeight='';return;}
-  const top=(ed.closest('section')??ed).getBoundingClientRect().top+scrollY;
-  ed.style.minHeight=Math.max(170,window.innerHeight-top-dock.offsetHeight-16)+'px';
+  const top=ed.getBoundingClientRect().top+scrollY;
+  ed.style.minHeight=Math.max(170,window.innerHeight-top-parseFloat(getComputedStyle(main).paddingBottom))+'px';
 }
 function centerCursor(force=false){
   const ed=editor(), among=!!active && active.project.chapters.length>1;
@@ -750,7 +776,6 @@ function startWriting(ed: Editor){
   previousInput=0;
   const entry=writer.entry=entryFor(day);
   beginEdit(entry,entries);
-  spotify.view(active?.project.id??'daily',day);
   if(!active){
     ed.dataset.date=day;
     ed.value=entry.text;
@@ -768,7 +793,6 @@ function finishBlock(caret?:number){
   if(!settleProgress(entry,caret))return;
   mark(manuscript?.project??null,entry,manuscript?.chapter.id);
   if(!complete && done(entry)){
-    spotify.goalReached();
     calendar();updateDays();updateCount();
   }
 }
@@ -784,13 +808,9 @@ function onInput(source: Writer,text: string,inputType: string,data: string | nu
   else recordEdit(e,text,now,previous,inputType,data,selection);
   mark(manuscript?.project??null,e,manuscript?.chapter.id);
   const reachedGoal=!complete&&done(e);
-  if(source!==writer){
-    if(reachedGoal && e.date===today)spotify.goalReached();
-    return;
-  }
+  if(source!==writer)return;
   previousInput=now;
   // Dictation inserts text while the keyboard is locked.
-  spotify.edit(source.editor.readOnly?'insertFromDictation':inputType,reachedGoal);
   if(reachedGoal)tell('Daily goal reached. '+plural(e.goal,'word')+'.',4000);
   const count=dailyCount(e);
   if(complete!==done(e)||!!before!==!!count){calendar();updateDays();}
@@ -835,22 +855,27 @@ function showResults(){
     for(const p of sortedBooks()){
       if(p.archived!==(shelf==='archived'))continue;
       if(++total<=rowLimit)rows+=`<div class="book-row"><button class="row" data-action="open" data-id="${p.id}">
-        ${icon(p.kind==='book'?'book':'file-text')}<span><strong>${esc(p.title)}</strong><small>${(p.kind==='book'?'Book':'Short story')+' · '+plural(p.chapters.length,p.kind==='book'?'chapter':'scene')+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
+        ${icon({book:'book',story:'file-text',script:'clapperboard'}[p.kind])}<span><strong>${esc(p.title)}</strong><small>${formatNames[p.kind]+' · '+plural(p.chapters.length,unitOf(p))+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
         <span class="meta">${plural(projectSize(p),'word')}</span></button>${ib('manage','ellipsis','Options for '+p.title,`data-id="${p.id}"`)}</div>`;
     }
   }
   if(total>rowLimit)rows+=btn('more-results','Show more ('+number(total-rowLimit)+' left)','chevron-down','btn more-results');
-  results.innerHTML=rows||`<div class="empty">${art(shelf==='journal'?13:14)}<h2>${shelf==='journal'?'No journal entries yet':shelf==='archived'?'Nothing archived':'Start a story or a book'}</h2><p>${shelf==='projects'?'New words in your manuscripts count toward your daily goal.':shelf==='journal'?'You’ll find your daily entries here.':'You can archive a manuscript from its options.'}</p>${shelf==='archived'?'':shelf==='journal'?btn('today','Write today','pen-line','btn primary'):btn('new','New project','plus','btn primary')}</div>`;
+  results.innerHTML=rows||`<div class="empty">${art(shelf==='journal'?13:14)}<h2>${shelf==='journal'?'No journal entries yet':shelf==='archived'?'Nothing archived':'Start a story, book or script'}</h2><p>${shelf==='projects'?'New words in your manuscripts count toward your daily goal.':shelf==='journal'?'You’ll find your daily entries here.':'You can archive a manuscript from its options.'}</p>${shelf==='archived'?'':shelf==='journal'?btn('today','Write today','pen-line','btn primary'):btn('new','New project','plus','btn primary')}</div>`;
 }
 function newProject(){
   popup('New project',`<form id="create">
     <label>Title<input id="title" required maxlength="250" placeholder="Untitled" autofocus></label>
-    <fieldset class="choose"><legend>Format</legend><label><input type="radio" name="kind" value="story" checked>${icon('file-text')}Short story</label><label><input type="radio" name="kind" value="book">${icon('book')}Book</label></fieldset>
-    <label class="load-draft">Start with a draft (optional)<input type="file" id="source" accept=".txt,.md,.markdown"></label>
-    <p class="hint">Choose a text or Markdown file. Imported words don’t count toward your daily goal.</p>
+    <fieldset class="choose"><legend>Format</legend><label><input type="radio" name="kind" value="story" checked>${icon('file-text')}Short story</label><label><input type="radio" name="kind" value="book">${icon('book')}Book</label><label><input type="radio" name="kind" value="script">${icon('clapperboard')}Script</label></fieldset>
+    <label class="load-draft">Start with a draft (optional)<input type="file" id="source" accept=".txt,.md,.markdown,.fountain"></label>
+    <p class="hint">Choose a text, Markdown or Fountain file. Imported words don’t count toward your daily goal.</p>
     <button class="btn primary" type="submit">Create project</button></form>`);
   const source=input('#source'), title=input('#title');
-  source.onchange=()=>{if(!title.value)title.value=source.files?.[0]?.name.replace(/\.[^.]+$/,'')||'';};
+  source.onchange=()=>{
+    const name=source.files?.[0]?.name??'';
+    if(!title.value)title.value=name.replace(/\.[^.]+$/,'');
+    const script=$<HTMLInputElement>('[name=kind][value=script]',modal);
+    if(/\.fountain$/i.test(name))script.checked=true;
+  };
 }
 const newChapter=(title='',text=''): Chapter=>({title,text,id:crypto.randomUUID()});
 // For ordinary Markdown, split on level-two headings outside code blocks.
@@ -879,13 +904,16 @@ function importBook(source: string,title: string){
 }
 async function createProject(kind: FormDataEntryValue | null){
   const title=input('#title').value.trim();
-  if(kind!=='story' && kind!=='book')return;
+  if(kind!=='story' && kind!=='book' && kind!=='script')return;
   if(!title)throw Error('Enter a project title.');
   const f=input('#source').files?.[0];
   const text=f?(await readWritingFile(f)).replace(/\r\n?/g,'\n'):'';
   if(text.includes('\0'))throw Error('Choose a text or Markdown document.');
-  const chapters=kind==='book'?importBook(text,title):[newChapter('',text)];
+  const chapters=kind==='book'?importBook(text,title):[newChapter('',kind==='script'?readFountain(text).text:text)];
   const p: Project={id:crypto.randomUUID(),title,kind,chapters,revision:0,updatedAt:Date.now(),archived:false};
+  // Each scene of an imported story gets its place in the list. Odd Markdown
+  // around a break is no reason to refuse the file.
+  if(kind==='story' && chapters[0])try{splitScenes(p,chapters[0],structuredClone(entryFor()));}catch{p.chapters=[newChapter('',text)];}
   return saveNewProject(p);
 }
 function saveNewProject(p: Project){
@@ -907,9 +935,9 @@ function nameForm(which: string){
   const isJournal=which==='name-day',isChapter=which==='name-chapter',isNew=which==='split';
   if(which==='rename' && page==='write')managed=active?.project;
   const project=active?.project;
-  const term=project?.kind==='book'?'chapter':'scene';
+  const term=project?unitOf(project):'chapter';
   const label=isJournal?'Entry title':isChapter?'Rename '+term:isNew?'Split at cursor':'Rename project';
-  const placeholder=isJournal?fullDate(date):isChapter && active?chapterName(active.project,active.chapter):isNew && project?(term==='chapter'?'Chapter ':'Scene ')+(project.chapters.length+1):'Project title';
+  const placeholder=isJournal?fullDate(date):isChapter && active?chapterName(active.project,active.chapter):isNew && project?unitTitle(project)+' '+(project.chapters.length+1):'Project title';
   const value=isJournal?entryFor(date).title:isNew?'':isChapter?active?.chapter.title:managed?.title;
   const point=which==='split'&&active?splitPoint($<Editor>('#editor').value,cutAt):cutAt;
   if(which==='split'&&!point)return popup(label,`<p>To split this ${term}, move the cursor to the start of a later paragraph.</p>`);
@@ -922,12 +950,11 @@ function nameForm(which: string){
 let operation: Promise<boolean> | undefined;
 let retryRoute: Route | undefined;
 let refreshNeeded: {request: ImportRequest, priorBadges:Set<string>, receipt?: ImportResponse, rejection?: string} | undefined;
-interface GoalChange { day:string, value:number, incomplete:boolean }
+interface GoalChange { day:string, value:number }
 let failedGoalDialog: number | undefined, checkingGoal: GoalChange | undefined;
-function confirmGoal({day,value,incomplete}:GoalChange){
+function confirmGoal({day,value}:GoalChange){
   const entry=entryFor(day);
   if(goal!==value || !entry.survivors && entry.goal!==value)return false;
-  if(incomplete && day===iso() && done(entry))spotify.goalReached();
   return true;
 }
 async function checkGoal(change:GoalChange){
@@ -1006,10 +1033,6 @@ function saveChange(document: Project | Entry,next: Route,activity?: Entry,edite
 }
 async function finishChange(next: Route){
   const change=unsaved(), book=change?.project;
-  // Restores, splits and new manuscripts can add daily credit. Their staged
-  // entry replaces the live one only after a successful save (or its retry).
-  const entry=change?.entry;
-  const incomplete=entry && !done(entries.get(entry.date));
   const incoming=book?.revision===0?projectSize(book):0;
   const replaced=book && next.replacement?saveStamp(book):undefined;
   if(!await flush(true)){
@@ -1024,7 +1047,6 @@ async function finishChange(next: Route){
   retryRoute=undefined;
   if(book && replaced)rememberReplacement(book,replaced);
   showPage(next.where,next.options);
-  if(incomplete && entry.date===today && done(entry))spotify.goalReached();
   if(next.where==='library' && active && projects.get(active.project.id)?.archived)active=null;
   tell(incoming?'Imported one manuscript · '+plural(incoming,'word')+'.':'Saved on this Mac.');
 }
@@ -1099,12 +1121,14 @@ function chapters(){
   if(!active)return;
   const ed=$<Editor>('#editor');
   cutAt=ed.selectionStart;
-  const label=active.project.kind==='book'?'chapter':'scene';
-  popup(label==='chapter'?'Chapters':'Scenes',`<div class="chapters"></div>
+  const {kind}=active.project, label=unitOf(active.project);
+  // A short story split before Return did it can still hold older breaks.
+  const splittable=kind==='book' || kind==='story' && scenes(ed.value,ed.definitions).length>1;
+  popup(unitTitle(active.project)+'s',`<div class="chapters"></div>
     <div class="menu-list">${btn('name-chapter','Rename current '+label,'pencil','menu-btn')}
     ${btn('export-one','Export current '+label+'…','download','menu-btn')}
     ${btn('split','Split at cursor','scissors','menu-btn',cutAt<1||cutAt>=ed.value.length?'disabled':'')}
-    ${btn('split-scenes',label==='chapter'?'Turn scenes into chapters':'Split at scene breaks','split','menu-btn')}
+    ${splittable?btn('split-scenes',kind==='book'?'Turn scenes into chapters':'Turn breaks into scenes','split','menu-btn'):''}
     ${btn('add-chapter','New '+label,'plus','menu-btn')}
     ${btn('join','Join with next '+label,'arrow-down','menu-btn')}
     ${btn('delete','Delete current '+label,'trash-2','menu-btn',active.project.chapters.length<2?'disabled':'')}</div>`);
@@ -1200,6 +1224,51 @@ function find(replacing: boolean){
     }
   });
 }
+// The page has no form. Lock just the editor during this save, leaving the
+// chapter retry and recovery path identical to a menu edit.
+function changeInPlace(source: Writer,change: ()=>Promise<void>){
+  rememberPlace();
+  source.editor.readOnly=true;
+  navigation++;
+  operation=change().then(()=>true,error=>{
+    if(problem())saveIssue();
+    else{
+      popup('Couldn’t update the manuscript','');
+      changeStatus().innerHTML='<p role="alert">'+esc(message(error))+'</p>';
+    }
+    return false;
+  }).finally(()=>{
+    operation=undefined;
+    if(currentWriter(source))source.editor.readOnly=!!unsaved()?.staged;
+  });
+  return operation;
+}
+// In a short story, a break and Return start the next scene. Save the draft
+// with the break first, so a failed change leaves the text as it was typed.
+async function sceneChange(action: 'start'|'join'){
+  const source=writer;
+  if(!source?.manuscript)return;
+  const {project,chapter}=source.manuscript, caret=source.editor.selectionStart;
+  const at=action==='start'?breakAt(source.editor.value,caret,source.editor.definitions):undefined;
+  if(action==='start' && !at || !await savedWriter(source))return;
+  const book=structuredClone(project), activity=structuredClone(source.entry), index=project.chapters.indexOf(chapter);
+  if(at){
+    const current=book.chapters[index], next=current && startScene(book,current,activity,at);
+    if(!current || !next)return;
+    return changeInPlace(source,()=>saveChapters(book,()=>showPage('project',{id:book.id,chapter:next.id,pos:0,near:true}),activity,[current.id,next.id]));
+  }
+  const first=book.chapters[index-1], second=book.chapters[index];
+  if(!first || !second)return;
+  const pos=first.text.replace(/\r\n?/g,'\n').length;
+  return changeInPlace(source,async()=>{
+    const dated=[first,second].some(c=>c.credit?.date===activity.date);
+    joinChapters(first,second,activity.date,book.chapters,book);
+    if(!dated)delete first.credit;
+    book.chapters.splice(index,1);
+    for(const c of book.chapters)if(c.split?.from===second.id)delete c.split;
+    return saveChapters(book,()=>showPage('project',{id:book.id,chapter:first.id,pos,near:true}),activity,[first.id],second.id);
+  });
+}
 async function chapterChange(action: 'add-chapter'|'split-scenes'|'join',atEnd=false){
   const source=writer;
   if(!source?.manuscript || !await savedWriter(source))return;
@@ -1210,23 +1279,7 @@ async function chapterChange(action: 'add-chapter'|'split-scenes'|'join',atEnd=f
     book.chapters.splice(atEnd?book.chapters.length:index+1,0,next);
     const create=()=>saveChapters(book,()=>showPage('project',{id:book.id,chapter:next.id}));
     if(modal.open)return saveDialogChange(create);
-    // The plus button has no form. Lock just the editor during this save,
-    // leaving the chapter retry and recovery path identical to a menu edit.
-    rememberPlace();
-    source.editor.readOnly=true;
-    navigation++;
-    operation=create().then(()=>true,error=>{
-      if(problem())saveIssue();
-      else{
-        popup('Couldn’t update the manuscript','');
-        changeStatus().innerHTML='<p role="alert">'+esc(message(error))+'</p>';
-      }
-      return false;
-    }).finally(()=>{
-      operation=undefined;
-      if(currentWriter(source))source.editor.readOnly=!!unsaved()?.staged;
-    });
-    return operation;
+    return changeInPlace(source,create);
   }
   return saveDialogChange(async()=>{
     const book=structuredClone(project), activity=structuredClone(source.entry);
@@ -1254,7 +1307,7 @@ function deleteChapter(confirmed: boolean){
   if(i<0 || !dest)return;
   if(!confirmed){
     const title=esc(chapterName(project,chapter));
-    const label=project.kind==='book'?'chapter':'scene';
+    const label=unitOf(project);
     return popup('Delete '+label,`<p>Remove “${title}” from this manuscript? You can get it back from Version history.</p>
       <div class="actions">${btn('chapters','Cancel')}${btn('confirm-delete','Delete','','btn primary')}</div>`);
   }
@@ -1381,7 +1434,6 @@ function settings(){
     </section>
     <section><h2>Manuscript exports</h2><p>Choose a paper size and font for Word exports. Add your contact details and byline for submissions.</p>
       ${btn('submission-details','Submission details','file-text')}</section>
-    <section id="spotify-settings"></section>
     <section><h2>Your writing</h2><p>Wordhoard saves your writing on this Mac. Anyone signed in to your account can read it. A full backup includes earlier versions and your daily goal. Your files and backups are unencrypted.</p>
     <div class="actions">${btn('backup','Full backup','download')}${btn('import','Import','upload')}${btn('all-text','Journal text','file-down')}
       ${earlierBadges(today).length?btn('earlier-badges','Review earlier badges','','text-btn'):''}</div>
@@ -1397,9 +1449,9 @@ function settings(){
     <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
     <p class="pref">Outline<kbd>${mod} + O</kbd></p>
     <p class="pref">Previous / next scene<kbd>${mod} + [ / ]</kbd></p>
-    <p class="pref">New scene<kbd>--- on its own line</kbd></p>
-    <p class="pref">Previous / next chapter<kbd>${mod} + Shift + [ / ]</kbd></p>
-    <p class="pref">New chapter<kbd>${mod} + Enter</kbd></p>
+    <p class="pref">New scene<kbd>---, then Return</kbd></p>
+    <p class="pref">Previous / next chapter or act<kbd>${mod} + Shift + [ / ]</kbd></p>
+    <p class="pref">New chapter or act<kbd>${mod} + Enter</kbd></p>
     <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Replace<kbd>${mod} + Shift + F</kbd></p>
     <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p>${desktop?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`;
   showNativeSettings(main);
@@ -1407,7 +1459,6 @@ function settings(){
   start.onchange=()=>{
     if(remember('weekStart',Number(start.value)))window.dispatchEvent(new Event('weekstartchange'));
   };
-  spotify.settings($('#spotify-settings'));
   main.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-opt]').forEach(control=>control.onchange=()=>{
     const k=control.dataset.opt;
     if(!k)return;
@@ -1475,7 +1526,7 @@ function entryOptions(){
     ${btn('preview','Reading view','book-open','menu-btn')}
     ${btn('formatting','Formatting','type','menu-btn')}
     ${btn('versions','Version history','history','menu-btn')}
-    ${btn('export-one',active?'Export current '+(active.project.kind==='book'?'chapter':'scene')+'…':'Download Markdown','download','menu-btn')}
+    ${btn('export-one',active?'Export current '+unitOf(active.project)+'…':'Download Markdown','download','menu-btn')}
     ${!active?btn('journal','All journal entries','notebook-text','menu-btn'):''}
     ${btn('settings','Writing settings','settings','menu-btn')}</div>`);
 }
@@ -1524,7 +1575,6 @@ async function handle(action: string,el: HTMLButtonElement){
   if(operation || (checkingGoal && action!=='check-goal') || (refreshNeeded && action!=='refresh') ||
       (retryRoute && !['retry','draft','draft-text','reload-version','discard-version'].includes(action)))return;
   if(action.startsWith('tool-'))return tool(action,el);
-  if(action.startsWith('spotify-'))return spotify.command(action);
   // A dismissed chapter retry still owns the editor. Reopen it before
   // another form can mistake its pending change for a writing autosave.
   if(!modal.open && unsaved()?.staged)return saveIssue();
@@ -1860,7 +1910,7 @@ document.addEventListener('submit',ev=>{
     const value=+input('#goal').value;
     popup('Daily word goal','<p>'+plural(value,'word')+'</p><button type="submit" form="goal-form" class="btn">Save goal</button>');
     saveDialogChange(async()=>{
-      const day=iso(), change={day,value,incomplete:!done(entryFor(day))};
+      const day=iso(), change={day,value};
       try{
         if(failedGoalDialog===dialogId)await loadAll();
         await setGoal(value,day);
@@ -1906,13 +1956,14 @@ document.addEventListener('keydown',ev=>{
   if(mod && outline && active && !locked()){
     const back=key==='['||key==='{', bracket=!ev.altKey && (back||key===']'||key==='}'), arrow=ev.altKey && !ev.shiftKey;
     if(bracket && !ev.shiftKey || arrow && (key==='arrowdown'||key==='arrowup')){
-      ev.preventDefault();outline.step(back||key==='arrowup'?-1:1);return;
+      if(active.project.kind!=='story'){ev.preventDefault();outline.step(back||key==='arrowup'?-1:1);return;}
     }
-    if(bracket || arrow && (key==='arrowleft'||key==='arrowright')){
+    if(bracket || arrow){
       ev.preventDefault();
-      const {project,chapter}=active, delta=back||key==='arrowleft'?-1:1;
+      const {project,chapter}=active, delta=back||key==='arrowleft'||key==='arrowup'?-1:1;
       const dest=project.chapters[project.chapters.indexOf(chapter)+delta];
       if(dest)go('project',{id:project.id,chapter:dest.id}).catch(report);
+      else if(project.kind==='story')tell(delta<0?'At the first scene.':'At the last scene.');
       return;
     }
     if(key==='enter' && !ev.shiftKey){
@@ -1951,7 +2002,6 @@ async function midnight(){
       if(active && writer){
         writer.entry=entryFor(date);
         beginEdit(writer.entry,entries);
-        spotify.view(active.project.id,date);
         updateDays();updateCount();
       }
       else showPage('today');
@@ -2043,8 +2093,7 @@ function install(){
     $('#save').title='Save now (Ctrl+S)';
   }
   installClipboard();
-  spotify=setupSpotify(desktop);
-  tool=setupTools({spotify,getTotal:(day=iso())=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
+  tool=setupTools({getTotal:(day=iso())=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
   $('#tools').insertAdjacentHTML('beforeend',ib('focus','maximize','Focus mode (F11)'));
   setupNative(()=>openTodayFromReminder().catch(report),speechTarget,()=>{
     if(!modal.open && page!=='settings')go('settings').catch(report);

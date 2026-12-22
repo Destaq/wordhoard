@@ -325,7 +325,7 @@ function readProjects(projects: unknown = [], mode: 'current' | 'legacy' | 'hist
   const projectIds = new Set<string>()
   return projects.map(project => {
     if (!isRecord(project) || !validText(project.title, 4096) ||
-        (project.kind !== 'story' && project.kind !== 'book') || typeof project.archived !== 'boolean' ||
+        project.kind !== 'story' && project.kind !== 'book' && project.kind !== 'script' || typeof project.archived !== 'boolean' ||
         !isList(project.chapters) || project.chapters.length > maxChapters) {
       throw new Error('A project in the backup is incomplete or invalid.')
     }

@@ -23,10 +23,10 @@ struct Request: Sendable {
     }
 
     enum Write {
-        case settings, badges, entry(String), close(String), project(String), batch, spotify
+        case settings, badges, entry(String), close(String), project(String), batch
         var limit: Int {
             switch self {
-            case .settings, .spotify, .close: 4096
+            case .settings, .close: 4096
             case .badges: 32 * 1024
             case .entry: 6 * Journal.textLimit + 256 * 1024
             case .project, .batch: Journal.importLimit
@@ -36,9 +36,6 @@ struct Request: Sendable {
 
     var write: Write? {
         if method == "POST" && path == "/api/import" { return .batch }
-        if method == "POST" && ["/api/spotify/connect", "/api/spotify/token", "/api/spotify/disconnect"].contains(path) {
-            return .spotify
-        }
         guard method == "PUT" else { return nil }
         if path == "/api/settings" { return .settings }
         if path == "/api/badges" { return .badges }
@@ -119,10 +116,10 @@ struct Response: Error, Sendable {
             "X-Frame-Options": "DENY",
             "Cross-Origin-Resource-Policy": "same-origin",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'self'; connect-src 'self' https://accounts.spotify.com https://api.spotify.com; base-uri 'none'; " +
+            "Content-Security-Policy": "default-src 'self'; connect-src 'self'; base-uri 'none'; " +
                 "frame-ancestors 'none'; form-action 'none'; object-src 'none'; " +
                 "style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
-                "img-src 'self' data: blob: https://i.scdn.co; media-src 'self' blob: data:; worker-src 'self' blob:"
+                "img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:"
         ]) { _, value in value }
     }
 
@@ -148,12 +145,10 @@ struct Response: Error, Sendable {
 struct WebService: Sendable {
     private let opened = OSAllocatedUnfairLock<Journal?>(initialState: nil)
     private let home: URL?
-    private let spotify: Spotify?
     let publicRoot: URL
 
-    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true, spotify: Spotify? = nil) throws {
+    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true) throws {
         self.home = home
-        self.spotify = spotify
         self.publicRoot = publicRoot.resolvingSymlinksInPath()
         if openImmediately { _ = try journal }
     }
@@ -198,8 +193,6 @@ struct WebService: Sendable {
         do {
             let journal = try self.journal
             guard expected == [journal.journalID] else { return .differentJournal }
-            // Keychain operations have no SQLite transaction to recheck the file.
-            if request.path.hasPrefix("/api/spotify/") { _ = try journal.health() }
             return nil
         } catch JournalError.differentJournal {
             return .differentJournal
@@ -212,15 +205,7 @@ struct WebService: Sendable {
         }
     }
 
-    // Only the real web view has a Keychain-backed Spotify session. The
-    // stdio transport and startup probes never read the writer's tokens.
     func webResponse(to request: Request, body: Data = Data()) async -> Response {
-        if request.path.hasPrefix("/api/spotify/") {
-            guard let spotify else { return .missing }
-            if let error = checkJournal(request) { return error }
-            guard let journal = try? self.journal else { return .fileError }
-            return await spotify.respond(to: request, body: body, journal: journal)
-        }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: respond(to: request, body: body))
@@ -246,7 +231,6 @@ struct WebService: Sendable {
                 case .close(let day): result = (200, try journal.closeDay(day, raw))
                 case .project(let id): result = try journal.saveProject(id, raw)
                 case .batch: result = (200, try journal.importEntries(raw))
-                case .spotify: return .missing
                 }
                 response = try .json(result.0, result.1)
             } else {

@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,20 @@ MANUSCRIPT = "/api/projects/" + PROJECT["id"]
 
 
 class StartupTest(unittest.TestCase):
+    def test_opening_a_journal_removes_an_old_spotify_sign_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            home.chmod(0o700)
+            path = server.Journal(home).path
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE spotify (id INTEGER PRIMARY KEY, client_id TEXT, refresh TEXT, connection_id TEXT)")
+                db.execute("INSERT INTO spotify VALUES (1,'client','old-refresh-token','x')")
+            server.Journal(home)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='spotify'").fetchone())
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.assertNotIn(b"old-refresh-token", path.read_bytes())
+
     def test_backup_arriving_during_creation_stays_out_of_rotation(self):
         with tempfile.TemporaryDirectory() as root:
             home = Path(root)

@@ -1,21 +1,8 @@
 import Foundation
 import Network
 
-typealias SpotifyCallback = @Sendable (Request) async -> Response
-
 @MainActor
-protocol SpotifyListener: AnyObject, Sendable {
-    func startSpotify(port: UInt16, _ callback: @escaping SpotifyCallback) async throws
-    func stop()
-}
-
-private enum Endpoint: Sendable {
-    case app(WebService, HTTPSession)
-    case callback(@MainActor @Sendable (Request, NWConnection) async -> Response)
-}
-
-@MainActor
-final class Loopback: SpotifyListener {
+final class Loopback {
     nonisolated static let port: UInt16 = 7517
     nonisolated static let url = URL(string: "http://127.0.0.1:\(port)/")!
 
@@ -25,21 +12,11 @@ final class Loopback: SpotifyListener {
 
     func start(_ service: WebService) async throws -> URL {
         let session = HTTPSession(port: Self.port)
-        try await bind(.init(rawValue: Self.port)!, .app(service, session))
+        try await bind(.init(rawValue: Self.port)!, service, session)
         return session.launchURL
     }
 
-    // Keep this socket alive to send the result. Only the callback with
-    // the current state should stop the listener and its other clients.
-    func startSpotify(port: UInt16, _ callback: @escaping SpotifyCallback) async throws {
-        let endpoint = Endpoint.callback { [weak self] request, client in
-            guard let self, clients.removeValue(forKey: ObjectIdentifier(client)) != nil else { return .forbidden }
-            return await callback(request)
-        }
-        try await bind(.init(rawValue: port)!, endpoint)
-    }
-
-    private func bind(_ port: NWEndpoint.Port, _ endpoint: Endpoint) async throws {
+    private func bind(_ port: NWEndpoint.Port, _ service: WebService, _ session: HTTPSession) async throws {
         guard listener == nil else { throw NWError.posix(.EADDRINUSE) }
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
@@ -72,14 +49,14 @@ final class Loopback: SpotifyListener {
                 MainActor.assumeIsolated {
                     guard let self, let server, self.listener === server, self.clients.count < 16
                     else { return client.cancel() }
-                    self.accept(client, endpoint: endpoint)
+                    self.accept(client, service, session)
                 }
             }
             server.start(queue: .main)
         }
     }
 
-    private func accept(_ client: NWConnection, endpoint: Endpoint) {
+    private func accept(_ client: NWConnection, _ service: WebService, _ session: HTTPSession) {
         let id = ObjectIdentifier(client)
         clients[id] = client
         client.start(queue: .global(qos: .userInitiated))
@@ -88,7 +65,7 @@ final class Loopback: SpotifyListener {
             client.cancel()
         }
         Task {
-            await HTTPExchange(connection: client).run(endpoint)
+            await HTTPExchange(connection: client).run(service, session)
             timeout.cancel()
             client.cancel()
             clients[id] = nil
@@ -151,7 +128,7 @@ private struct HTTPExchange: Sendable {
         }
     }
 
-    func run(_ endpoint: Endpoint) async {
+    func run(_ service: WebService, _ session: HTTPSession) async {
         var headOnly = false
         do {
             var buffer = Data()
@@ -172,14 +149,7 @@ private struct HTTPExchange: Sendable {
             }
             let request = try Request(httpHead: buffer[..<end.lowerBound])
             headOnly = request.method == "HEAD"
-            let service: WebService
-            switch endpoint {
-            case .callback(let handle):
-                return await send(await handle(request, connection), headOnly: headOnly)
-            case .app(let app, let session):
-                if let reply = session.check(request) { return await send(reply, headOnly: headOnly) }
-                service = app
-            }
+            if let reply = session.check(request) { return await send(reply, headOnly: headOnly) }
             let length = try request.expectedBodySize.get()
             var body = request.write == nil ? Data() : Data(buffer[end.upperBound...])
             guard body.count <= length else { throw Response.invalid }

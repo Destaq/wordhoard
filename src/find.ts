@@ -1,3 +1,4 @@
+import { unitOf } from './scenes.ts'
 import type { Editor } from './editor.ts'
 import type { Chapter, Project } from './types.ts'
 import { $, escape, icon, modal, popup, tell } from './ui.ts'
@@ -21,7 +22,7 @@ function preview(project: Project, actions: Actions, query: string, replacement:
   const count = changes.reduce((n, c) => n + c.matches.length, 0)
   if (!count) return popup('Replace in manuscript', '<p>No changes in this manuscript.</p>')
   const drafts = project.chapters.map(({id, text}) => ({id, text}))
-  const term = project.kind === 'book' ? 'chapter' : 'scene'
+  const term = unitOf(project)
   const size = 50
   let start = 0
   popup('Replace in manuscript', `

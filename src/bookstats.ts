@@ -229,7 +229,7 @@ export function bookStats(project: Project, drafts: Snapshot[], today: string) {
   const definitions=bookDefinitions(project.chapters.map(c=>c.text))
   const chapters=project.chapters.map(chapter=>{
     const row=history.get(chapter.id)
-    const lengths=sceneLengths(chapter.text,definitions)
+    const lengths=sceneLengths(chapter.text,definitions,project.kind==='script')
     const size=lengths.reduce((sum,n)=>sum+n,0)
     const original=row?.first?countWords(row.first.text,row.firstDefinitions):0
     const removed=original && row?.first ? wordChanges(row.first.text,chapter.text,row.firstDefinitions,definitions).removed : 0

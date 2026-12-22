@@ -36,7 +36,7 @@ test('decode names and numeric references once, keeping escapes, code and incomp
 })
 
 test('ATX and Setext headings, literal hashes, CRLF and multiline formatting follow the reader', () => {
-  const {lines} = paragraphs('First.\r\n*Second\r\nline.*\r\n\r\n###### Part *II* ###\nNext\n---\n\\## Literal #\n\n> Dear **Ada**,\n> I’m home.')
+  const {lines} = paragraphs('First.\r\n*Second\r\nline.*\r\n\r\n###### Part *II* ###\nNext\n===\n\\## Literal #\n\n> Dear **Ada**,\n> I’m home.')
   assert.deepEqual(lines.map(p => [p.kind, text(p)]), [
     ['body', 'First.'], ['body', 'Second'], ['body', 'line.'], ['heading', 'Part II'],
     ['heading', 'Next'], ['body', '## Literal #'], ['quote', 'Dear Ada,'], ['quote', 'I’m home.']

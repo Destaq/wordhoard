@@ -44,14 +44,14 @@ test('Daily explains why even a short import earns no goal credit', t => {
   t.after(renderInsights(root, {entries:new Map([[today, entry]]), projects:new Map(), today, day:today,
     onDay(){}, onChapter(){}, saveTarget:async()=>true}).dispose)
   assert.equal(root.querySelector('.ins-metrics dd')?.textContent, '0')
-  assert.match(root.querySelector('.ins-tag')?.textContent ?? '', /Imports don’t count/)
+  assert.match(root.textContent ?? '', /Imports don’t count/)
 })
 
 test('the writer handles reading view, exports, imported books and draft recovery', async t => {
   const entry = {...blankEntry(iso()), revision:1}
   document.body.innerHTML = `<header id="mast"><button data-action="switch"></button></header><main id="main"></main><div id="toast"></div><dialog id="modal"></dialog><div id="dock"><div class="dock-inner">
     <button data-action="new"></button><button id="save" data-action="save"></button><button id="wordcount"></button>
-    <div id="spotify-offer"></div><div id="tools"></div></div></div>`
+    <div id="tools"></div></div></div>`
   function stub(obj: object, key: string, value: unknown) {
     const original = Object.getOwnPropertyDescriptor(obj, key)
     Object.defineProperty(obj, key, {value, configurable:true})
@@ -75,7 +75,7 @@ test('the writer handles reading view, exports, imported books and draft recover
   })
   stub(globalThis, 'setInterval', () => 0)
   stub(globalThis, 'requestAnimationFrame', () => 0)
-  for (const name of ['Event','matchMedia','localStorage','location','scrollY','innerHeight','HTMLFormElement','FormData'] as const) stub(globalThis, name, window[name])
+  for (const name of ['Event','matchMedia','getComputedStyle','localStorage','location','scrollY','innerHeight','HTMLFormElement','FormData'] as const) stub(globalThis, name, window[name])
   await import('../src/app.ts')
   const timeout = setTimeout
   const nextTask = () => new Promise(resolve => timeout(resolve, 0))
@@ -112,7 +112,7 @@ test('the writer handles reading view, exports, imported books and draft recover
     editor.setSelectionRange(0, source.length)
     const clipboardData = new DataTransfer()
     editor.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles:true, cancelable:true}))
-    assert.deepEqual(JSON.parse(clipboardData.getData('application/x-wordhoard')), {markdown:source, definitions:''})
+    assert.equal(JSON.parse(clipboardData.getData('application/x-wordhoard')).markdown, source)
     assert.equal(clipboardData.getData('text/plain'), source)
     window.dispatchEvent(new window.Event('beforeprint'))
     const printed = document.querySelector('#print-copy')
@@ -174,6 +174,7 @@ test('the writer handles reading view, exports, imported books and draft recover
   assert.ok(article)
   assert.match(article.textContent, /First[\s\S]*Second/)
   assert.equal(article.querySelector('code')?.textContent.trim(), '## Code')
+  await nextTask()
   const saved = await files[2]?.text()
   assert.ok(saved)
   for (const output of [saved, article.innerHTML]) {

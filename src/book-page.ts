@@ -1,5 +1,6 @@
 import { chapterCopy, type ChapterCopy, type Editor } from './editor.ts'
 import { bookDefinitions } from './references.ts'
+import { unitOf, unitTitle } from './scenes.ts'
 import type { Chapter, Project } from './types.ts'
 
 // A manuscript reads as one page. The chapter being written is the only
@@ -22,7 +23,7 @@ export function bookPage(open: (place: Place) => void) {
   let definitions = bookDefinitions([]), signature = ''
 
   const label = (chapter: Chapter, i: number) =>
-    chapter.title || (project?.kind === 'book' ? 'Chapter ' : 'Scene ') + (i + 1)
+    chapter.title || (project ? unitTitle(project) : 'Chapter') + ' ' + (i + 1)
 
   // WebKit doesn't anchor scrolling. Hold the line being written in place
   // while the page changes above it.
@@ -40,7 +41,7 @@ export function bookPage(open: (place: Place) => void) {
     const key = chapter.text + (chapter.text.includes('[') ? '\0' + signature : '')
     if (section.copy && section.key === key) return
     section.copy?.el.remove()
-    section.copy = chapterCopy(chapter.text, definitions)
+    section.copy = chapterCopy(chapter.text, definitions, project?.kind === 'script')
     section.key = key
     section.el.append(section.copy.el)
   }
@@ -113,7 +114,7 @@ export function bookPage(open: (place: Place) => void) {
       }
     }
     root.classList.toggle('single', next.chapters.length === 1 && !chapter.title)
-    more.textContent = next.kind === 'book' ? 'New chapter' : 'New scene'
+    more.textContent = 'New ' + unitOf(next)
     root.append(more)
     waiting = next.chapters.filter(c => c !== chapter)
       .sort((a, b) => Math.abs(next.chapters.indexOf(a) - at) - Math.abs(next.chapters.indexOf(b) - at))

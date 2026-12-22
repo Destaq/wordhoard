@@ -117,7 +117,7 @@ const page = Object.assign(new EventTarget(), {
   },
 })
 Object.assign(globalThis, {window: page, HTMLFormElement: Control, fetch: request, location: new URL('wordhoard://app/'),
-  innerWidth: 375, innerHeight: 700, scrollY: 0, scrollBy() {}, setInterval() {}, requestAnimationFrame() {},
+  innerWidth: 375, innerHeight: 700, scrollY: 0, scrollBy() {}, getComputedStyle: () => ({paddingBottom: '0'}), setInterval() {}, requestAnimationFrame() {},
   matchMedia: () => ({matches: true})})
 const {api, loadAll, drafts, discardLocal, projects, entries, unsaved, problem, flush} = await import('../src/store.ts')
 const settle = () => new Promise(resolve => setTimeout(resolve, 0))

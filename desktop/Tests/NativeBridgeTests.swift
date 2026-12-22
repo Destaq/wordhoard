@@ -24,16 +24,6 @@ extension DesktopTests {
         precondition(NativeRequest(["action": "lock", "lock": true, "delay": 0]) == .lock(true, 0))
         precondition(NativeRequest(["action": "lock", "lock": false, "delay": 7]) == nil)
         precondition(NativeRequest(["action": "unlock"]) == nil)
-        let developer = "https://developer.spotify.com"
-        for path in ["/dashboard", "/documentation/web-api/concepts/apps"] {
-            let address = developer + path
-            precondition(NativeRequest(["action": "spotifyLink", "url": address]) == .spotifyLink(URL(string: address)!))
-        }
-        for address in ["http://developer.spotify.com/dashboard", developer + ".example.org/dashboard",
-                        developer + "@example.org/dashboard", developer + ":443/dashboard",
-                        developer + "/dashboard?next=https://example.org", "file:///tmp/example", "javascript:alert(1)"] {
-            precondition(NativeRequest(["action": "spotifyLink", "url": address]) == nil)
-        }
         let id = UUID().uuidString
         precondition(NativeRequest(["action": "start", "session": id]) == .start(id))
         precondition(NativeRequest(["action": "stop", "session": id]) == .stop(id))

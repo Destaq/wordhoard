@@ -1,6 +1,6 @@
 import { loading as loadingScreen } from './loading.ts'
 import {activity, daysBetween, forecast, type BookAnalysis, type BookDay} from './bookstats.ts'
-import {chapterName} from './scenes.ts'
+import {chapterName, unitTitle} from './scenes.ts'
 import {calendarLabel, dateOf, number, plural} from './journal.ts'
 import {isProjectTarget, type Project, type ProjectTarget} from './types.ts'
 
@@ -8,7 +8,6 @@ type Helpers=Pick<typeof import('./insights.ts'),'esc'|'fold'|'note'|'decimal'>
 export type SaveTarget=(project: Project,target?: ProjectTarget)=>Promise<boolean>
 const shortDate=calendarLabel('en-GB',{day:'numeric',month:'short',year:'numeric'})
 const signed=(n: number)=>(n>0?'+':n<0?'−':'')+number(Math.abs(n))
-const chapterUnit=(project: Project)=>project.kind==='book'?'Chapter':'Scene'
 
 export function targetLine(target: ProjectTarget, {size,change30}: BookAnalysis, today: string) {
   const {words,mode,deadline}=target, cutting=mode==='atMost'
@@ -179,13 +178,14 @@ function sceneMap({chapters,sceneCount,median}: BookAnalysis, names: string[], u
 }
 
 export function bookReport(data: BookAnalysis, project: Project, today: string, helpers: Helpers) {
-  const {esc}=helpers, unit=chapterUnit(project)
+  const {esc}=helpers, unit=unitTitle(project)
   const names=project.chapters.map(c=>
     `<button type="button" class="ins-link" data-open-chapter="${esc(c.id)}">${esc(chapterName(project,c))}</button>`)
   return `<div class="book-target">${targetView(project,data,today)}</div>
     <section class="ins-block">${growth(data,unit.toLowerCase(),helpers)}</section>`+
     changes(data.days,helpers)+(names.length && !data.historyUnavailable?freshness(data,names,unit,today,helpers):'')+
-    sceneMap(data,names,project.kind==='book'?'chapter':'section',helpers)
+    // In a short story every row would be a single scene.
+    (project.kind==='story'?'':sceneMap(data,names,unit.toLowerCase(),helpers))
 }
 
 export function bookTab(state: {source:string,sources:{project?:Project}[]},

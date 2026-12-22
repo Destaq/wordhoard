@@ -1,5 +1,5 @@
-import type { Chapter, Credit, EditSelection, Entries, Entry, HabitRow, OriginKind, OriginRun, Project, TimelinePoint, WordSet, WritingCounts } from './types.ts';
-import { uniqueSource, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
+import type { Chapter, Credit, EditSelection, Entry, OriginKind, OriginRun, Project, TimelinePoint, WordSet, WritingCounts } from './types.ts';
+import { reclaim, takeDropped, uniqueSource, type Claim, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
 export {wordConnector, vocabularyWords} from './origins.ts';
 import { bodyText } from './prose.ts';
 import { linkLabels, listMarkers, literalMarker, renderMarkdown } from './markdown.ts';
@@ -488,9 +488,28 @@ function unfinished(text:string,old:string,range:ReturnType<typeof spliceRange>,
       /\p{L}\*+\p{L}[^*]*$/u.test(visible) || /[-*+] \[x\]?\s*$/i.test(block))return {from,to};
 }
 
+// Copies made in this session. If a writer deletes the original, its copy
+// takes over the credit, just as it would after a cut. Keep the claims so
+// the credit can go back and forth with undo.
+let copies:{key:string,claim:Claim}[]=[];
+export const forgetCopies=()=>{copies=[];};
+const keyOf=(doc:Entry|Chapter)=>'id' in doc?doc.id:doc.date;
+const removes=(selection?:EditSelection)=>!selection || !!selection.restore || !!selection.matches || selection.start!==selection.end;
+function takeOver(entry:Entry,docs:readonly (Entry|Chapter)[]){
+  const byKey=new Map(docs.map(doc=>[keyOf(doc),doc]));
+  const claims=copies.flatMap(copy=>{
+    const doc=byKey.get(copy.key);
+    return doc?[{doc,claim:copy.claim}]:[];
+  });
+  if(!claims.length)return [];
+  const changed=reclaim(claims,[entry,...otherDocuments(entry)]);
+  return docs.filter(doc=>changed.has(doc));
+}
+
 const typing=new WeakMap<Entry,{doc:Entry|Chapter,at:number,peak:number,completed:boolean,sessionBase?:number}>();
 function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string|null,selection?:EditSelection,defs?:Definitions){
   const original=doc.text;
+  takeDropped();
   const range=spliceRange(original,text,selection,type),{start,after}=range;
   const paste=/^insertFrom(Paste|Drop)/.test(type);
   let kind:OriginKind='pasted';
@@ -532,6 +551,9 @@ function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string
   typing.delete(entry);
   if(selection?.restore || selection?.ids)
     uniqueSource(doc,otherDocuments(entry,'id' in doc?doc:undefined));
+  const claims=takeDropped();
+  if(paste && selection?.internal && claims.length)
+    copies=[...copies,...claims.map(claim=>({key:keyOf(doc),claim}))].slice(-2000);
   // Once the writer leaves the paragraph, later syntax can change the
   // visible count but cannot retract that paragraph's settled peak.
   if(kind==='typed' && text.length>original.length && !text.slice(Math.max(0,start-1),after).includes('\n\n')){
@@ -578,6 +600,7 @@ export function recordEdit(entry:Entry,text:string,now:number,previousInput=0,in
   if(entry.text===text && selection?.start===selection?.end && !selection?.restore)return dailyCount(entry);
   const prior=pending.get(entry)?.count??dailyCount(entry);
   const kind=edit(entry,entry,text,inputType,data,selection);
+  if(removes(selection))takeOver(entry,[entry]);
   settlePage(entry);
   return progress(entry,entry,now,previousInput,prior,kind,inputType,selection);
 }
@@ -590,7 +613,9 @@ export function recordManuscriptEdit(entry:Entry,project:Project,chapter:Chapter
   const kind=edit(entry,chapter,text,inputType,data,selection,other);
   if(selection?.ids || selection?.restore)inheritBank(entry,project,chapter);
   const defs=chapter.text.includes(']:')?bookDefinitions([chapter],other):other;
-  summarize(entry,project,project.chapters,defs,[chapter]);
+  const moved=removes(selection)?takeOver(entry,project.chapters).filter(doc=>'id' in doc):[];
+  if(moved.length)inheritBank(entry,project,chapter);
+  summarize(entry,project,project.chapters,defs,[chapter,...moved]);
   progress(entry,chapter,now,previousInput,prior,kind,inputType,selection);
 }
 
@@ -844,16 +869,6 @@ function advance(entry:Entry,count:number,now:number){
     entry.timeTo750Ms = entry.activeMs;
     entry.breaksAtGoal = entry.breaks;
   }
-}
-export function points(entries: Entries, day: string, count?: number, history?: Map<string,HabitRow>) {
-  function base(d: string, measured?: number) {
-    const e = entries.get(d);
-    if (!e) return 0;
-    const total=measured ?? history?.get(d)?.count ?? dailyCount(e);
-    return metGoal(e,total) ? 2 : total>=Math.min(100,e.goal) ? 1 : 0;
-  }
-  const b = base(day,count);
-  return b + (b>0 ? base(shift(day,-1)) : 0) + (b===2 ? base(shift(day,-2)) : 0);
 }
 // The summary already has the dates that met their goal in calendar order.
 export function streaks(dates: string[], today: string) {

@@ -301,7 +301,7 @@ test('manuscript milestones count only words written in Wordhoard, never importe
 const unique=(n:number,start=0)=>Array.from({length:n},(_,i)=>'word'+(i+start)).join(' ')
 
 test('Wordsmith shares vocabulary with manuscripts and refreshes on page and chapter saves',async()=>{
-  const day=typed('2026-04-02',unique(9996)+' **Řeka** [night-owl](https://example.org/path)')
+  const day=typed('2026-04-02',unique(4996)+' **Řeka** [night-owl](https://example.org/path)')
   const book=manuscript('Title','book','','[ref]: https://example.com')
   const chapter=at(book.chapters,0)
   recordManuscriptEdit(day,book,chapter,"ŘEKA _Night-owl_ [can't][ref]",1)
@@ -309,7 +309,7 @@ test('Wordsmith shares vocabulary with manuscripts and refreshes on page and cha
   const books=projects([book])
   const wordsmith=async()=>badge((await collectionStats(days,books,day.date)).badges,54)
   const before=await wordsmith()
-  assert.equal(before.value,9999)
+  assert.equal(before.value,4999)
   assert.equal(before.earned,false)
   assert.strictEqual(await wordsmith(),before)
   recordManuscriptEdit(day,book,chapter,chapter.text+' CAN’T moon',2)
@@ -317,31 +317,31 @@ test('Wordsmith shares vocabulary with manuscripts and refreshes on page and cha
   assert.equal((await wordsmith()).earnedOn,day.date)
   recordEdit(day,day.text.replace('word0 ',''),3,0,'deleteByCut')
   day.updatedAt++
-  assert.equal((await wordsmith()).value,9999)
+  assert.equal((await wordsmith()).value,4999)
   recordEdit(day,'Řeka',4,0,'insertText','Řeka',{start:0,end:day.text.length})
   day.revision++
   assert.equal((await wordsmith()).value,4)
 })
 
 test('vocabulary milestones use the first day across dated chapters, including words later edited out',()=>{
-  const days=[entry('2026-01-30',{projectWords:10000}),typed('2026-01-31',unique(10001,9999)),
+  const days=[entry('2026-01-30',{projectWords:5000}),typed('2026-01-31',unique(5001,4999)),
     entry('2026-02-01',{projectWords:10000})]
   const draft=(date:string,text:string):DayDraft=>({date,text,origins:uniform(text,'typed',date),projectId:'book',chapterId:'scene',
     projectTitle:'Book',title:'Scene',updatedAt:0,chapterWords:10000,projectWords:10000})
-  const drafts=[draft('2026-02-01',unique(10000,20000)),draft('2026-01-30',unique(10000))]
+  const drafts=[draft('2026-02-01',unique(10000,10000)),draft('2026-01-30',unique(5000))]
   const {badges}=badgeStats(days,[],'2026-02-01',drafts)
   for(const [i,id] of [54,66,55].entries())assert.equal(badge(badges,id).earnedOn,at(days,i).date)
-  assert.equal(badge(badges,55).desc,'Use 30,000 different words.')
+  assert.equal(badge(badges,55).desc,'Use 20,000 different words.')
 })
 
 test('Bowerbird resets each month and excludes legacy vocabulary',()=>{
   const rows=[entry('2025-12-31',{text:unique(1000),entered:99}),
-    typed('2026-01-01',unique(99)),typed('2026-01-02','word98')]
-  assert.equal(badge(collection(rows),64).value,99)
+    typed('2026-01-01',unique(999)),typed('2026-01-02','word98')]
+  assert.equal(badge(collection(rows),64).value,999)
   rows.push(typed('2026-01-31','fresh'))
   const badges=collection(rows)
   assert.equal(badge(badges,64).earnedOn,'2026-01-31')
-  assert.equal(badge(badges,54).value,100)
+  assert.equal(badge(badges,54).value,1000)
 })
 
 test('Jackdaw requires 30 consecutive days with a new credited word',()=>{

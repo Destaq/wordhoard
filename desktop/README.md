@@ -8,7 +8,9 @@ Python or developer tools.
 
 Your manuscript is one scrolling page. Use **Outline** to jump to a chapter
 or scene and check its word count. To start a scene, type `***` on its own
-line and press Return. A heading such as `## The station` also starts a scene.
+line and press Return. In a book, a heading such as `## The station` also starts
+a scene. A short story has scenes and no chapters. A script has acts, and a line
+such as `INT. KITCHEN - NIGHT` starts a scene. Scripts export to Word and Fountain.
 
 Choose **New chapter** at the end of the manuscript to add one. Wordhoard
 uses its first heading as the name. Click the chapter’s title to rename it. The chapter list also has **Turn scenes into chapters** and **Join with
@@ -100,24 +102,6 @@ seconds for corrections, then uses the latest preview. If the document
 has been replaced, check Settings → Unsaved drafts for the words it
 couldn’t place. macOS Dictation is also available through Edit → Start
 Dictation when enabled in System Settings.
-
-## Optional Spotify controls
-
-1. Open **Settings → Spotify → Set up Spotify**. Copy the redirect URI
-   `http://127.0.0.1:43821/spotify/callback`.
-2. Choose **Create app** in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
-   Select **Web API**, enter the redirect URI and save the app.
-3. Paste the app’s **Client ID** into Wordhoard. Choose **Connect** and
-   sign in through your default browser.
-
-Wordhoard listens for a reply on this Mac only. If another app is using
-port 43821, close it and try again. The listener closes after one matching
-reply or five minutes. **Disconnect** removes the refresh token from
-Keychain. Your writing and backups stay on this Mac.
-
-Open Spotify on your listening device, then open Ambient sounds in Write
-to choose a playlist. Spotify Premium is required to control playback.
-You can still see what’s playing without Premium.
 
 ## How the page loads
 

@@ -1,4 +1,5 @@
 import {plainTags, otherTags} from './lexicon/prose.ts'
+import {scriptRows} from './script.ts'
 import {proseLines, type ChapterProse} from './scenes.ts'
 
 export type Span = [start: number, end: number]
@@ -81,6 +82,19 @@ function speech(text: string, continued: string) {
   const open=opener(line.slice(end))
   if (open) spans.push([Math.max(0,end+open.index-prefix.length),Infinity])
   return {spans,continued:open?.[0] ?? ''}
+}
+
+// A script marks dialogue by its place on the page.
+export function scriptSpeech(chapter: ChapterProse): Quotations {
+  const quotes: Quotations=new Map(), rows=scriptRows(chapter.source.split('\n')), kinds=new Map<number,string>()
+  let at=0
+  for (const [i,line] of chapter.source.split('\n').entries()) {
+    const kind=rows[i]?.kind
+    if (kind) kinds.set(at,kind)
+    at+=line.length+1
+  }
+  for (const line of proseLines(chapter)) if (kinds.get(line.from)==='speech') quotes.set(line.index,[[0,line.text.length]])
+  return quotes
 }
 
 // One map per chapter, keyed by the line's offset in the visible prose.

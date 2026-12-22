@@ -147,6 +147,14 @@ test('a divider outside a list still ends its last table in a standard reader', 
   assert.equal(markdown(file), markdown(source))
 })
 
+test('a line of dashes under a paragraph is a scene break, never a heading', () => {
+  for (const dashes of ['---', '  ----  ', '-', '--']) {
+    const html = markdown(roundTrip('The end.\n' + dashes + '\nNew day.'))
+    assert.doesNotMatch(html, /<h\d/)
+    assert.equal(html.includes('<hr>'), dashes.trim().length > 2)
+  }
+})
+
 test('dividers end paragraphs before numbered lists and Setext headings', () => {
   for (const mark of ['⁂', '#', '    ⁂', '🌙', '✦☾✦']) {
     const source = 'Before\n' + mark + '\n3. Three\n4. Four'
@@ -182,10 +190,10 @@ test('list items preserve code spans and emphasis across ornament lines', () => 
 })
 
 test('an ornament inside a formatted Setext title stays part of the title', () => {
-  for (const underline of ['===', '---']) {
-    const title = '*One\n⁂\nTwo* and `a\n✦\nb`\n' + underline
+  {
+    const title = '*One\n⁂\nTwo* and `a\n✦\nb`\n==='
     const html = markdown(roundTrip(title))
-    assert.match(html, /^<h[12] dir="auto"><em>One<br>⁂<br>Two<\/em> and <code>a ✦ b<\/code><\/h[12]>/)
+    assert.match(html, /^<h1 dir="auto"><em>One<br>⁂<br>Two<\/em> and <code>a ✦ b<\/code><\/h1>/)
   }
 })
 
@@ -295,10 +303,10 @@ test('a linked note before a Setext heading keeps the surrounding list tight', (
 })
 
 test('an escaped list comment ends before a footnote and the following Setext heading', () => {
-  const source = 'See[^a].\n\n- <!-- note -->\n[^a]: News.\nSpring\n---'
+  const source = 'See[^a].\n\n- <!-- note -->\n[^a]: News.\nSpring\n==='
   const file = roundTrip(source)
   assert.equal(renderMarkdown(file), '<p>See<sup>1</sup>.</p>\n<ul>\n<li>&lt;!-- note --&gt;</li>\n</ul>\n' +
-    '<h2>Spring</h2>\n<ol class="footnotes"><li>News.</li></ol>')
+    '<h1>Spring</h1>\n<ol class="footnotes"><li>News.</li></ol>')
 })
 
 test('an escaped final list comment cannot absorb a link definition or a Setext title', () => {

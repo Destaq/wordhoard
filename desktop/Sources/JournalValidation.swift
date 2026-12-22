@@ -318,7 +318,7 @@ extension Journal {
     }
 
     static func project(_ value: Any, id: String? = nil, stored: Bool = false) throws -> Record {
-        guard let raw = value as? Record, let kind = raw["kind"] as? String, kind == "story" || kind == "book",
+        guard let raw = value as? Record, let kind = raw["kind"] as? String, ["story", "book", "script"].contains(kind),
               let archived = raw["archived"] as? NSNumber, CFGetTypeID(archived) == CFBooleanGetTypeID(),
               let chapters = raw["chapters"] as? [Record], chapters.count <= 10_000
         else { throw JournalError.invalid }

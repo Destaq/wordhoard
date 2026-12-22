@@ -1,5 +1,6 @@
 import { blockRows, lexMarkdown } from './markdown.ts'
 import type { Definitions } from './references.ts'
+import type { Element } from './script.ts'
 import type { Token, Tokens } from './vendor/marked.esm.ts'
 
 interface Cell { from: number, text: string, tokens?: Token[] }
@@ -17,6 +18,7 @@ export interface Block {
   definition?: boolean
   tokens?: Token[]
   cells?: Cell[]
+  script?: Element
 }
 
 // The common case on a long manuscript is an unchanged line of plain
@@ -34,7 +36,7 @@ function sameTokens(a?: Token[], b?: Token[]) {
 export function sameBlock(a?: Block, b?: Block) {
   return a === b || !!a && !!b && a.kind === b.kind && a.prefix === b.prefix && a.suffix === b.suffix &&
     a.separator === b.separator && a.quote === b.quote && a.item === b.item && a.task === b.task &&
-    a.heading === b.heading && a.note === b.note && a.definition === b.definition &&
+    a.heading === b.heading && a.note === b.note && a.script === b.script && a.definition === b.definition &&
     sameTokens(a.tokens, b.tokens) && (a.cells === b.cells || JSON.stringify(a.cells) === JSON.stringify(b.cells))
 }
 

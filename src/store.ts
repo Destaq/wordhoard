@@ -30,8 +30,8 @@ if(!initialKey && globalThis.location?.protocol==='http:'){
   try{apiKey=sessionStorage.getItem('ink:launch')??undefined;}catch{}
 }
 
-// A browser sign-in leaves the page, so an in-memory key alone won't do.
-export function persistLaunchKey(){
+// Keep the key across a reload.
+function persistLaunchKey(){
   if(!apiKey || !journalId)return false;
   try{
     sessionStorage.setItem('ink:launch',apiKey);
@@ -255,7 +255,7 @@ function validRemoved(value: unknown,chapters: Chapter[]){
   catch{return false;}
 }
 function isProject(v: unknown): v is Project {
-  return isRecord(v) && version(v) && isString(v.id) && isString(v.title) && (v.kind==='story' || v.kind==='book') &&
+  return isRecord(v) && version(v) && isString(v.id) && isString(v.title) && (v.kind==='story' || v.kind==='book' || v.kind==='script') &&
     (v.bank===undefined || validWordSet(v.bank)) &&
     (v.legacyFloors===undefined || isRecord(v.legacyFloors) &&
       Object.entries(v.legacyFloors).every(([id,value])=>uuid.test(id) && isCredit(value))) &&
@@ -311,7 +311,7 @@ type ApiResponse = EntriesResponse | ProjectsResponse | ChaptersResponse | Draft
 
 const backupWarnings=new Set<string>();
 // The launch key and journal ID belong only on requests to this local API.
-export async function localRequest(path: string,method: string,body?: unknown){
+async function localRequest(path: string,method: string,body?: unknown){
   if(differentJournal)await verifyJournal();
   const reply=await request(path,method,apiKey,body);
   const {data}=reply;

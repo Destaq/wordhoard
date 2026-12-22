@@ -29,6 +29,23 @@ function available(model:Notebook, words:Word[], replacing:Page[]=[]):Word[] {
   const present=new Set([model.journal,...model.pages,...model.books.flat()].filter(p=>!replacing.includes(p)).flatMap(p=>p.words))
   return words.map(item=>item[2] && present.has(item)?[item[0],'pasted']:item)
 }
+// The editor also traces copies. A second paste of a cut, or a paste of a
+// copy, earns only while nothing else on the page holds the same tuple. A
+// copy takes over when a later deletion removes the last original.
+export interface Claim {word:Word}
+export function trace(model:Notebook, clip:Clip, claims:Claim[]):Word[] {
+  clip.spent=true
+  const placed=available(model,clip.words)
+  clip.words.forEach((word,i)=>{if(placed[i]!==word)claims.push({word})})
+  return placed
+}
+export function takeOver(model:Notebook, doc:Page, claims:Claim[]) {
+  for(const {word} of claims){
+    if(available(model,[word])[0]!==word)continue
+    const at=doc.words.findIndex(([w,kind])=>w===word[0] && kind==='pasted')
+    if(at>=0)doc.words[at]=word
+  }
+}
 export function paste(model:Notebook, clip:Clip):Word[] {
   const transfer=clip.moved && !clip.spent
   clip.spent=true

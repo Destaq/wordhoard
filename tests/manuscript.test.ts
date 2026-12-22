@@ -167,7 +167,7 @@ test('literal comments survive Markdown export in titles and prose without chang
   const work: Manuscript = {kind:'book', title:'Rain <!-- first -->', chapters:[
     {title:'Morning <!-- early -->', text:'A <!-- line --> \\<!-- escaped --> \\\\<!-- even -->.\n\n' +
       '`<!-- code -->`\n\n```md\n## not a heading\n<!-- fenced -->'},
-    {title:'', text:'Part *two*\n---\n\n\\## literal\n\n<!-- unfinished'},
+    {title:'', text:'Part *two*\n===\n\n\\## literal\n\n<!-- unfinished'},
   ]}
   const {source, article} = combined(work)
   assert.match(source, /^# Rain &lt;!-- first -->\n\n\[wordhoard-chapter:title\]: #2 "[^"]+"\n\n## Morning &lt;!-- early -->/)
@@ -177,7 +177,7 @@ test('literal comments survive Markdown export in titles and prose without chang
   }
   assert.ok(source.endsWith('&lt;!-- unfinished'))
   assert.deepEqual(Array.from(article.querySelectorAll('h2'), el => el.textContent),
-    ['Morning <!-- early -->', 'Chapter 2', 'Part two'])
+    ['Morning <!-- early -->', 'Part two'])
 })
 
 test('a literal comment ends a table, quote or list even after Markdown escaping', () => {
@@ -217,10 +217,11 @@ test('escaping a literal comment before a divider does not make a Setext heading
   }
 })
 
-test('a Setext heading below a literal comment keeps its original title', () => {
+test('dashes below a literal comment stay a scene break inside a quote', () => {
   const text = '> Winter.\n> <!-- comment -->\n> Snow.\n> Spring\n> ---'
   const {article} = combined({kind:'book', title:'Home', chapters:[{title:'Above', text}]})
-  assert.equal(article.querySelector('blockquote h2')?.textContent, 'Spring')
+  assert.ok(article.querySelector('blockquote hr'))
+  assert.equal(article.querySelector('blockquote :is(h1,h2,h3)'), null)
 })
 
 test('literal underlines in the same paragraph as a comment remain prose', () => {

@@ -192,12 +192,16 @@ export function badgeStats(entries:Entries|Entry[],projects:Projects|Project[],t
     [23,'rowan','Rowan',500000],[31,'baobab','Baobab',1000000],[45,'giant-sequoia','Giant sequoia',2000000]] as const)
     add(id,key,name,`Write ${number(n)} words in total.`,'words',n,'word');
 
+  // Different forms count separately (king, kings). Shakespeare's complete
+  // works have about 31,500 (Efron and Thisted, 1976). Texts up to 350,000
+  // words by single novelists have at most about 22,000. The first 1,000
+  // take a few thousand words of prose, then new words come ever slower.
   group='Word hoard';
   add(65,'jackdaw','Jackdaw',"For 30 days in a row, use at least one word you haven’t used here before.",'newStreak',30);
-  add(64,'bowerbird','Bowerbird',"In one calendar month, use 100 words you haven’t used here before.",'newInMonth',100,'word');
-  add(54,'wordsmith','Wordsmith','Use 10,000 different words.','distinct',10000,'word');
-  add(66,'lexicon','Lexicon','Use 20,000 different words.','distinct',20000,'word');
-  add(55,'unlocked','Unlocked','Use 30,000 different words.','distinct',30000,'word');
+  add(64,'bowerbird','Bowerbird',"In one calendar month, use 1,000 words you haven’t used here before.",'newInMonth',1000,'word');
+  add(54,'wordsmith','Wordsmith','Use 5,000 different words.','distinct',5000,'word');
+  add(66,'lexicon','Lexicon','Use 10,000 different words.','distinct',10000,'word');
+  add(55,'unlocked','Unlocked','Use 20,000 different words.','distinct',20000,'word');
   add(58,'the-hoard','The hoard','Write 50,000 words in one calendar month.','monthWords',50000,'word');
   add(67,'wyrm','Wyrm','Write 100,000 words in one calendar month.','monthWords',100000,'word');
   add(59,'dragons-hoard',"Dragon's hoard",'Write 250,000 words in one calendar year.','yearWords',250000,'word');

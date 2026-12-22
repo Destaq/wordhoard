@@ -3,6 +3,7 @@ import { applySplit, plainWords } from './journal.ts'
 import { exportMarkdown, headingTitle, isSceneBreak, lexMarkdown, orderedMarker } from './markdown.ts'
 import type { Manuscript } from './manuscript.ts'
 import { bodyText, parsedTokens } from './prose.ts'
+import { bare, scriptRows } from './script.ts'
 import { searchText } from './search-text.ts'
 import { beforeAppend, bookDefinitions, manuscriptChapters, splitSections, type Correction, type Definitions } from './references.ts'
 import type { Chapter, Entry, Project } from './types.ts'
@@ -13,6 +14,16 @@ interface Span { open: string, close: string }
 interface Section extends Scene, Span { from: number, to: number, prose: string, continuation: boolean }
 
 export { isSceneBreak }
+
+// The pieces a manuscript is kept in. Chapters and acts contain scenes. A
+// short story has only scenes.
+const units = {book:'chapter', story:'scene', script:'act'} as const
+export const formatNames = {book:'Book', story:'Short story', script:'Script'} as const
+export const unitOf = ({kind}: Pick<Project, 'kind'>) => units[kind]
+export const unitTitle = (project: Pick<Project, 'kind'>) => {
+  const unit = unitOf(project)
+  return unit.charAt(0).toUpperCase() + unit.slice(1)
+}
 
 // A line of dashes immediately after prose is a Setext underline in Markdown,
 // but the editor displays it as a scene break. Give that break priority.
@@ -139,7 +150,29 @@ function sections(text: string, definitions?: Definitions) {
   return {result, pending}
 }
 
-export function scenes(text: string, definitions?: Definitions): Scene[] {
+// A place line such as INT. KITCHEN - DAY starts a scene in a script.
+function scriptScenes(text: string, definitions?: Definitions): Scene[] {
+  const lines = text.split('\n'), rows = scriptRows(lines), result: Scene[] = []
+  let start = 0, at = 0, title = ''
+  const add = (end: number) => {
+    const prose = bodyText(text.slice(start, end), definitions).trim()
+    if (prose) result.push({start, title:title || opening(prose), words:plainWords(prose).length})
+  }
+  for (const [i, line] of lines.entries()) {
+    const row = rows[i]
+    if (row?.kind === 'slug') {
+      add(at)
+      start = at
+      title = bare(row).toUpperCase()
+    }
+    at += line.length + 1
+  }
+  add(text.length)
+  return result.length ? result : [{start:0, title:'Scene 1', words:0}]
+}
+
+export function scenes(text: string, definitions?: Definitions, script = false): Scene[] {
+  if (script) return scriptScenes(text.replace(/\r\n?/g, '\n'), definitions)
   const {result, pending} = sections(text.replace(/\r\n?/g, '\n'), definitions)
   const outline = result.map(({start, title, words}) => ({start, title, words}))
   // Enter on a final break immediately gives the new scene a destination.
@@ -151,19 +184,19 @@ export function scenes(text: string, definitions?: Definitions): Scene[] {
 
 // The map skips empty scenes. Craft needs the same boundaries in editor
 // coordinates, even when Markdown has consumed the marker or heading marks.
-export function sceneLengths(text: string, definitions?: Definitions) {
-  return scenes(text, definitions).map(scene => scene.words).filter(Boolean)
+export function sceneLengths(text: string, definitions?: Definitions, script = false) {
+  return scenes(text, definitions, script).map(scene => scene.words).filter(Boolean)
 }
 
-export function chapterProse(text: string, definitions?: Definitions) {
+export function chapterProse(text: string, definitions?: Definitions, script = false) {
   const source = text.replace(/\r\n?/g, '\n')
   const {text:body, sourceRange} = searchText(source, definitions)
-  const breaks = sections(source, definitions).result.slice(1).map(scene => scene.start)
-  return {source, sourceRange, body, breaks}
+  const breaks = (script ? scriptScenes(source, definitions) : sections(source, definitions).result).slice(1).map(scene => scene.start)
+  return {source, sourceRange, body, breaks, script}
 }
 export type ChapterProse = ReturnType<typeof chapterProse>
 
-export function* proseLines({source, sourceRange, body, breaks}: ChapterProse) {
+export function* proseLines({source, sourceRange, body, breaks}: Pick<ChapterProse, 'source' | 'sourceRange' | 'body' | 'breaks'>) {
   let scene = 0
   for (const line of body.matchAll(/[^\n]+/g)) {
     // Marked may turn a tab into several spaces after a list marker.
@@ -233,6 +266,32 @@ export function splitScenes(project: Project, chapter: Chapter, entry: Entry): C
   return parts
 }
 
+// Return after a typed break in a short story. Everything after the break
+// becomes the next scene, and the marker itself goes. Earlier breaks, which
+// may have come with an import, stay as they are.
+export function breakAt(text: string, caret: number, definitions?: Definitions) {
+  const end = caret - 1, start = text.lastIndexOf('\n', end - 1) + 1
+  if (text[end] !== '\n' || !isSceneBreak(text.slice(start, end)) || !text.slice(0, start).trim()) return
+  // A list, quotation, table or code block keeps its own lines.
+  const row = blocks(text.split('\n'), definitions)[text.slice(0, start).split('\n').length - 1]
+  if (row?.kind || row?.item || row?.quote || row?.definition) return
+  return {start, end:caret}
+}
+export function startScene(project: Project, chapter: Chapter, entry: Entry, at: {start: number, end: number}) {
+  const text = chapter.text.replace(/\r\n?/g, '\n')
+  const before = text.slice(0, at.start).replace(/\n+$/, ''), rest = text.slice(at.end), after = rest.replace(/^\n+/, '')
+  const next: Chapter = {id:crypto.randomUUID(), title:'', text:after}
+  const parts = [{...chapter, text:before}, next]
+  const definitions = bookDefinitions(project.chapters), index = project.chapters.indexOf(chapter)
+  const split = bookDefinitions([...project.chapters.slice(0, index), ...parts, ...project.chapters.slice(index + 1)])
+  const visible = (s: string) => s.trim().replace(/\s+/g, ' ')
+  if (visible(parts.map(part => bodyText(part.text, split)).join(' ')) !==
+      visible(bodyText(before, definitions) + ' ' + bodyText(after, definitions))) return
+  applySplit(project, chapter, parts, [0, at.end + rest.length - after.length], entry)
+  project.chapters.splice(index, 1, ...parts)
+  return next
+}
+
 type Passage = Manuscript['chapters'][number]
 const headings = new WeakMap<Passage,{text:string, title:string, defs?:Definitions}>()
 const references = new WeakMap<Manuscript,{texts:string[], defs:Definitions}>()
@@ -259,7 +318,7 @@ export function chapterTitle(project: Manuscript, chapter: Passage) {
 }
 
 export function chapterName(project: Manuscript, chapter: Passage) {
-  return chapterTitle(project, chapter) || (project.kind === 'book' ? 'Chapter ' : 'Scene ') + (project.chapters.indexOf(chapter) + 1)
+  return chapterTitle(project, chapter) || unitTitle(project) + ' ' + (project.chapters.indexOf(chapter) + 1)
 }
 
 // A leading ## can already serve as the chapter title. Every chapter

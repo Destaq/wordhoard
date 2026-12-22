@@ -364,8 +364,16 @@ function visibleOrigins(source:Tracked,text:string,defs?:Definitions,matches:Edi
 const continuation=new WeakMap<OriginRun[],{at:number,id:RunId,date?:string}>()
 // A live copy of the same source range always wins over a second instance
 // recovered from an old version or from the clipboard after undoing a cut.
-export function uniqueSource(doc:Document,others:Iterable<Document>){
-  if(!doc.ids)return
+// Remember each passage that lost a claim this way, one line at a time. If
+// the live copy is deleted later, the passage takes the credit over.
+export interface Claim { text:string, kind:OriginKind, date:string, id:RunId, source?:string }
+let dropped:Claim[]=[]
+export function takeDropped(){
+  const claims=dropped
+  dropped=[]
+  return claims
+}
+function takenRanges(others:Iterable<Document>){
   const taken=new Map<string,[number,number][]>()
   for(const other of others){
     if(!other.ids || !Array.isArray(other.origins))continue
@@ -377,6 +385,11 @@ export function uniqueSource(doc:Document,others:Iterable<Document>){
       intervals.push([start,start+run[1]-run[0]])
     }
   }
+  return taken
+}
+export function uniqueSource(doc:Document,others:Iterable<Document>){
+  if(!doc.ids)return
+  const taken=takenRanges(others)
   if(!taken.size)return
   const source=tracked(doc),out=new Builder()
   let cursor=0
@@ -388,12 +401,40 @@ export function uniqueSource(doc:Document,others:Iterable<Document>){
       if(start>=end)continue
       out.copy(source,cursor,start)
       out.add(end-start,'pasted')
+      if(run[3]){
+        for(const {0:text,index:at} of source.text.slice(start,end).matchAll(/\S(?:.*\S)?/g))
+          dropped.push({text,kind:run[2],date:run[3],id:[id,base+start+at-run[0]],source:source.sources?.[index]})
+      }
       cursor=end
     }
   }
   if(!cursor)return
   out.copy(source,cursor)
   setOrigins(doc,out.finish(doc.text))
+}
+
+// Give a remembered passage its credit once nothing else holds it. The words
+// must still be there and still count as pasted.
+export function reclaim(claims:readonly {doc:Document,claim:Claim}[],all:Iterable<Document>){
+  const taken=takenRanges(all),changed=new Set<Document>()
+  for(const {doc,claim:{text,kind,date,id,source}} of claims){
+    const [key,first]=id,last=first+text.length,ranges=taken.get(key)
+    if(ranges?.some(([a,b])=>a<last && b>first))continue
+    for(let at=doc.text.indexOf(text);at>=0;at=doc.text.indexOf(text,at+1)){
+      const prior=tracked(doc),end=at+text.length
+      if(prior.origins.some(run=>run[0]<end && run[1]>at && run[2]!=='pasted'))continue
+      const out=new Builder()
+      out.copy(prior,0,at)
+      out.add(text.length,kind,date,source,id)
+      out.copy(prior,end)
+      setOrigins(doc,out.finish(doc.text))
+      if(ranges)ranges.push([first,last])
+      else taken.set(key,[[first,last]])
+      changed.add(doc)
+      break
+    }
+  }
+  return changed
 }
 
 // A spelling correction may shorten a word to a single letter. Reduce the
@@ -470,7 +511,13 @@ export function transform(doc:Document,text:string,kind:OriginKind,date?:string,
   let next:RunId|undefined
   if(selection?.origins && (selection.origins.at(-1)?.[1]??0)===after-start){
     const incoming={text:raw.slice(start,after),origins:selection.origins,sources:selection.sources,ids:selection.ids}
-    if(selection.internal)uniqueSource(incoming,[before])
+    if(selection.internal){
+      // The words being replaced no longer hold their claim.
+      const rest=new Builder()
+      rest.copy(before,0,start)
+      rest.copy(before,end)
+      uniqueSource(incoming,[rest.finish(old.slice(0,start)+old.slice(end))])
+    }
     out.copy(incoming)
   }else if(correction && end>start){
     spelling(out,before,start,end,after-start,definitions)

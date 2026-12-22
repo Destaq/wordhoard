@@ -4,7 +4,6 @@ import WebKit
 // WKScriptMessage numbers are NSNumbers, including booleans and integral doubles.
 enum NativeRequest: Equatable {
     case settings, print
-    case spotifyLink(URL)
     case reminders(Bool, Int, Bool)
     case lock(Bool, Int)
     case progress(String, Int, Int, Int, Bool, Bool)
@@ -24,12 +23,6 @@ enum NativeRequest: Equatable {
         switch action {
         case "settings": self = .settings
         case "print": self = .print
-        case "spotifyLink":
-            guard let address = data["url"] as? String,
-                  ["https://developer.spotify.com/dashboard",
-                   "https://developer.spotify.com/documentation/web-api/concepts/apps"].contains(address),
-                  let url = URL(string: address) else { return nil }
-            self = .spotifyLink(url)
         case "reminders":
             guard let on = flag("reminder"), let minutes = integer("minutes", 0...1439),
                   let nudge = flag("nudge") else { return nil }
@@ -179,7 +172,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
 
         switch request {
-        case .lock, .reminders, .start, .spotifyLink, .print:
+        case .lock, .reminders, .start, .print:
             guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
         default: break
         }
@@ -195,8 +188,6 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         case .print:
             printPage()
             replyHandler(true, nil)
-        case .spotifyLink(let url):
-            replyHandler(NSWorkspace.shared.open(url), nil)
         case .stop(let id):
             if id == dictation?.id { dictation?.stop() }
             replyHandler(true, nil)

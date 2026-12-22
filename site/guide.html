@@ -35,6 +35,7 @@
       <li><a href="#today">Write today’s entry</a></li>
       <li><a href="#book">Start a book or story</a></li>
       <li><a href="#scenes">Scenes and chapters</a></li>
+      <li><a href="#scripts">Scripts</a></li>
       <li><a href="#focus">Focus mode</a></li>
       <li><a href="#counts">What counts</a></li>
       <li><a href="#tools">Prompts, sprints and dictation</a></li>
@@ -54,8 +55,8 @@
     </section>
 
     <section id="book">
-      <h2>Start a book or story</h2>
-      <p>Go to <strong>Library → New project</strong>. Give it a title and choose <strong>Short story</strong> or <strong>Book</strong>. You can also load a draft from a text or Markdown file here.</p>
+      <h2>Start a story, book or script</h2>
+      <p>Go to <strong>Library → New project</strong>. Give it a title and choose <strong>Short story</strong>, <strong>Book</strong> or <strong>Script</strong>. You can also load a draft from a text or Markdown file here, or a script from a Fountain file.</p>
       <p>The whole manuscript is one page. Click where you want to write.</p>
     </section>
 
@@ -67,10 +68,26 @@
 ---
 
 By morning the snow had gone.</pre>
-      <p>To name the scene, type a heading like <code># The Ledger</code> instead. Named and unnamed scenes both appear in the outline.</p>
-      <p>To start a new chapter, press <kbd>⌘ Return</kbd> or click <strong>New chapter</strong> at the end of the manuscript. The shortcut puts the chapter after the one you’re in. In a short story, either one adds a scene.</p>
+      <p>A short story is a list of scenes and has no chapters. Click a scene’s name to rename it. If you didn’t mean to start one, press Delete at the top of it to join it back to the scene before.</p>
+      <p>In a book, scenes live inside chapters. A heading like <code># The Ledger</code> starts a scene and names it.</p>
+      <p>To start a new chapter, press <kbd>⌘ Return</kbd> or click <strong>New chapter</strong> at the end of the manuscript. The shortcut puts the chapter after the one you’re in.</p>
       <p>You can write in scenes and make chapters later. Click the chapter’s name above the page and choose <strong>Turn scenes into chapters</strong>. Each scene in that chapter becomes a chapter of its own. To undo part of it, choose <strong>Join with next chapter</strong>.</p>
+      <p>You can cut and paste between scenes and chapters. Words you wrote today still count after you move them.</p>
       <p>Click <strong>Outline</strong> above the page to see every chapter and jump to one. To rename, split, join or reorder chapters, click the current chapter’s name above the page.</p>
+    </section>
+
+    <section id="scripts">
+      <h2>Scripts</h2>
+      <p>Choose <strong>Script</strong> for a film, TV or stage script. Wordhoard sets the layout from what you type:</p>
+      <pre>INT. KITCHEN - NIGHT
+
+Rain on the window. Mara counts the plates.
+
+MARA
+(quietly)
+There were six this morning.</pre>
+      <p>A line starting with <code>INT.</code> or <code>EXT.</code> begins a scene. A name in capitals is followed by that character’s lines. Press Return after a name to write the dialogue, and again to go back to action. Scripts are divided into acts instead of chapters.</p>
+      <p>You can export a script as a Word document in screenplay format or as a <a href="https://fountain.io">Fountain</a> file, which other screenwriting apps can open.</p>
     </section>
 
     <section id="focus">
@@ -80,7 +97,7 @@ By morning the snow had gone.</pre>
 
     <section id="counts">
       <h2>What counts</h2>
-      <p>New words in your entry and in your manuscripts count toward the same goal. Typing, dictation and pastes under 100 words count. Larger pastes and imports don’t. If you delete words you wrote today, the count goes down.</p>
+      <p>New words in your entry and in your manuscripts count toward the same goal. Typing, dictation and pastes under 100 words count. Larger pastes and imports don’t. Text you move around in Wordhoard keeps the credit it already had. If you delete words you wrote today, the count goes down.</p>
     </section>
 
     <section id="tools">
@@ -98,10 +115,10 @@ By morning the snow had gone.</pre>
     <section id="keys">
       <h2>Keyboard shortcuts</h2>
       <dl class="keys">
-        <div><dt>New scene</dt><dd><kbd>---</kbd> on its own line</dd></div>
-        <div><dt>New chapter</dt><dd><kbd>⌘ Return</kbd></dd></div>
+        <div><dt>New scene</dt><dd><kbd>---</kbd> then <kbd>Return</kbd></dd></div>
+        <div><dt>New chapter or act</dt><dd><kbd>⌘ Return</kbd></dd></div>
         <div><dt>Previous or next scene</dt><dd><kbd>⌘ [</kbd> <kbd>⌘ ]</kbd></dd></div>
-        <div><dt>Previous or next chapter</dt><dd><kbd>⌘ Shift [</kbd> <kbd>⌘ Shift ]</kbd></dd></div>
+        <div><dt>Previous or next chapter or act</dt><dd><kbd>⌘ Shift [</kbd> <kbd>⌘ Shift ]</kbd></dd></div>
         <div><dt>Outline</dt><dd><kbd>⌘ O</kbd></dd></div>
         <div><dt>Focus mode</dt><dd><kbd>⌘ Shift Return</kbd></dd></div>
         <div><dt>Jump to an entry or chapter</dt><dd><kbd>⌘ P</kbd></dd></div>

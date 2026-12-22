@@ -1,4 +1,5 @@
 import AppKit
+import Security
 import WebKit
 
 @MainActor
@@ -20,11 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         native.reminders.launch()
+        forgetSpotify()
         startup = Task {
             do {
                 let service = try await Task.detached {
                     let root = try WebService.assets()
-                    return try WebService(publicRoot: root, openImmediately: false, spotify: Spotify(publicRoot: root))
+                    return try WebService(publicRoot: root, openImmediately: false)
                 }.value
                 try Task.checkCancellation()
                 appURL = try await loopback.selectTransport(for: service, selfTest: false).url
@@ -51,6 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.terminate(nil)
             }
         }
+    }
+
+    // Versions before 1.0.3 kept a Spotify sign-in in Keychain.
+    private func forgetSpotify() {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                       kSecAttrService as String: "local.wordhoard.desktop.spotify",
+                       kSecAttrAccount as String: "Spotify"] as CFDictionary)
+        try? FileManager.default.removeItem(
+            at: .applicationSupportDirectory.appending(component: ".local.wordhoard.desktop.spotify.lock"))
     }
 
     private func configureWindow() {

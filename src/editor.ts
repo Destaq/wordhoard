@@ -13,6 +13,7 @@
 // the caret between page and text positions, and repaints only that line.
 // Structural edits (Enter, paste, drop, cut, undo) go through the text model.
 
+import { scriptReturn, scriptRows } from './script.ts'
 import { wordConnector } from './journal.ts'
 import { paintMatch } from './highlight.ts'
 import { shortcutModifier } from './shortcuts.ts'
@@ -783,11 +784,24 @@ export function formatMarkdown(text: string, start: number, end: number, mark: s
   return {text:out, start:first ?? start, end:last}
 }
 
+// In a script, the lines around a line decide whether it is a name or an
+// action. Lists, code and headings keep their Markdown formatting.
+function lineBlocks(lines: string[], definitions?: Definitions, script = false): Block[] {
+  const context = blocks(lines, definitions)
+  if (!script) return context
+  const rows = scriptRows(lines, true)
+  return context.map((block, i) => {
+    const kind = rows[i]?.kind
+    return !kind || kind === 'action' || kind === 'blank' || block.kind || block.heading || block.item || block.quote || block.definition
+      ? block : {...block, script:kind}
+  })
+}
+
 export function renderLine(line: string, state?: Block | Block['kind']) {
   const block = typeof state === 'string' ? {prefix:'', kind:state} : state ?? blocks([line])[0] ?? {prefix:''}
   const {kind, prefix, suffix, task, heading, quote, note} = block
   const code = kind === 'code' || kind === 'fence'
-  if (!line) return {kind:code ? 'ln ' + kind : 'ln', html:'<br>'}
+  if (!line) return {kind:code ? 'ln ' + kind : block.script ? 'ln ' + block.script : 'ln', html:'<br>'}
   if (!code && isSceneBreak(line)) return {kind:'ln break', html:escapeText(line)}
   if (block.definition) return {kind:'ln', html:marker(line)}
   if (code || kind === 'literal') return {kind:code ? 'ln ' + kind : 'ln', html:escapeText(line)}
@@ -795,6 +809,7 @@ export function renderLine(line: string, state?: Block | Block['kind']) {
   const parts = block.cells ?? (!state && /^\s*\|.*\|/.test(line) ? cells(line) : segments(line, block))
   const body = parts.map(({text, tokens}) => htmlRuns(inline(text, 0, tokens))).join('<span class="pipe">|</span>') + marker(suffix ?? '')
   let cls = 'ln'
+  if (block.script) cls += ' ' + block.script
   if (quote) cls += ' quote'
   if (heading) cls += ' h' + heading
   if (note) cls += ' note'
@@ -1003,10 +1018,10 @@ function openLink(ev: MouseEvent, target: Element) {
 export interface ChapterCopy { el: HTMLElement, offsetAt(node: Node, offset: number): number }
 interface Prose { readonly text: string, readonly definitions?: Definitions, offsetAt: ChapterCopy['offsetAt'] }
 const copies = new WeakMap<Element, Prose>()
-export function chapterCopy(source: string, definitions?: Definitions): ChapterCopy {
-  const text = source.replace(/\r\n?/g, '\n'), lines = text.split('\n'), context = blocks(lines, definitions)
+export function chapterCopy(source: string, definitions?: Definitions, script = false): ChapterCopy {
+  const text = source.replace(/\r\n?/g, '\n'), lines = text.split('\n'), context = lineBlocks(lines, definitions, script)
   const el = document.createElement('div')
-  el.className = 'chapter-copy'
+  el.className = 'chapter-copy' + (script ? ' script' : '')
   el.classList.toggle('blank', !text)
   for (const [i, line] of lines.entries()) {
     const div = document.createElement('div'), {kind, html} = renderLine(line, context[i])
@@ -1089,9 +1104,13 @@ function readClipboard(data: DataTransfer, projectId?: string, dragging = false)
       const {markdown, definitions} = clip
       const token = typeof clip.cut === 'string' ? clip.cut : undefined
       const cut = !dragging && markdown && takeCut(token) ? token : undefined
-      const move = dragging || !!cut
-      const runs = move && validOrigins(clip.origins, markdown) ? clip.origins : undefined
-      const ids = runs && validIds(clip.ids, runs) ? clip.ids : undefined
+      const known = validOrigins(clip.origins, markdown) ? clip.origins : undefined
+      const ids = known && validIds(clip.ids, known) ? clip.ids : undefined
+      // Every identified word can be credited in only one place, so pasting
+      // a cut again or a copy earns nothing while the words exist elsewhere.
+      // Another book may not be loaded here, so a copy counts only at home.
+      const traced = ids && (token || clip.home === (projectId ?? 'journal'))
+      const runs = dragging || cut || traced ? known : undefined
       const transfer = runs?.every(([, , kind, date], i) => !date || kind === 'legacy' || ids?.[i])
       const origins = runs && transfer ? runs : uniform(markdown, 'pasted')
       // Activity attributed to a chapter by a split or join is meaningful
@@ -1109,15 +1128,17 @@ interface ClipboardDetails {
   definitions?: string
   source?: ClipboardSource
   cut?: string
+  copied?: boolean
   list?: boolean
   projectId?: string
 }
 function writeClipboard(data: DataTransfer, text: string,
-    {html, markdown = text, definitions = '', source, cut, list, projectId}: ClipboardDetails = {}) {
+    {html, markdown = text, definitions = '', source, cut, copied, list, projectId}: ClipboardDetails = {}) {
   if (html) data.setData('text/html', html)
   data.setData('text/plain', text)
   const {origins, ids, sources} = source ?? {}
-  data.setData(WORDHOARD, JSON.stringify({markdown, definitions, origins, ids, cut, list, sources, projectId:sources && projectId}))
+  data.setData(WORDHOARD, JSON.stringify({markdown, definitions, origins, ids, cut, list, sources,
+    projectId:sources && projectId, home:copied && ids ? projectId ?? 'journal' : undefined}))
 }
 
 // Only accept converted HTML when it agrees with the visible text.
@@ -1237,7 +1258,7 @@ export function installClipboard() {
 
 export function createEditor(askLink?: (accept: (url: string) => void, linked: boolean) => void,
   chapters: readonly string[] = [], beforeEdit?: () => void, other = bookDefinitions(chapters),
-  getDocument?: () => ClipboardSource | undefined): Editor {
+  getDocument?: () => ClipboardSource | undefined, script = false): Editor {
   let definitions = other.size ? other : undefined
   const el = document.createElement('div')
   el.contentEditable = 'plaintext-only'
@@ -1256,7 +1277,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   }
   el.setAttribute('role', 'textbox')
   el.setAttribute('aria-multiline', 'true')
-  el.className = 'live-editor'
+  el.className = 'live-editor' + (script ? ' script' : '')
 
   let lines = [''], context: Block[] = []
   let saved = {start: 0, end: 0}
@@ -1316,7 +1337,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     return fragment
   }
   function build() {
-    context = blocks(lines, definitions)
+    context = lineBlocks(lines, definitions, script)
     el.replaceChildren(lineFragment(0, lines.length))
     active.clear()
     setEmpty()
@@ -1470,7 +1491,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const at = readSelection(false, flag)
       let repainted = false
       const old = context
-      context = blocks(lines, definitions)
+      context = lineBlocks(lines, definitions, script)
       context.forEach((block, i) => { if (!sameBlock(block, old[i])) touched.add(i) })
       for (const i of touched) {
         const div = el.children[i]
@@ -1494,7 +1515,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const old = lines, prev = context
     lines = text.split('\n')
     if (el.children.length !== old.length || !regular()) return build()
-    context = blocks(lines, definitions)
+    context = lineBlocks(lines, definitions, script)
     let head = 0, tail = 0
     while (head < old.length && head < lines.length && old[head] === lines[head] && sameBlock(prev[head], context[head])) head++
     while (tail < old.length - head && tail < lines.length - head &&
@@ -1627,7 +1648,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
 
   // Enter continues a list or quote. An empty item ends the list, and each
   // new task starts unchecked, even after a completed task.
-  function newline() {
+  function newline(step = false) {
     const {start, end} = readSelection() || saved
     const all = value(), from = start ? all.lastIndexOf('\n', start - 1) + 1 : 0
     const current = all.slice(from, start)
@@ -1647,6 +1668,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       } else if (start === end && !all.slice(start, all.indexOf('\n', start) + 1 || undefined).trim())
         return replace(from, start, lines[i - 1]?.trim() ? '\n' : '', 'insertParagraph')
     } else if (!locked(block) && quote && body.trim()) insert += quote
+    else if (script && step && !locked(block) && start === end)
+      insert = scriptReturn(lines, i, start === lineStart(i) + (lines[i]?.length ?? 0))
     replace(start, end, insert, 'insertParagraph')
   }
 
@@ -1679,7 +1702,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       return replace(saved.start, saved.end, data, ev.inputType, internal)
     }
     switch (ev.inputType) {
-      case 'insertParagraph': case 'insertLineBreak': ev.preventDefault(); return newline()
+      case 'insertParagraph': case 'insertLineBreak': ev.preventDefault(); return newline(ev.inputType === 'insertParagraph')
       case 'formatBold': ev.preventDefault(); return toggle('**')
       case 'formatItalic': ev.preventDefault(); return toggle('*')
       case 'formatStrikeThrough': ev.preventDefault(); return toggle('~~')
@@ -1859,11 +1882,13 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const {start, end} = readSelection() || saved
     if (start === end) return
     const {markdown, plain, html, definitions:extra, list} = clipping({text:value(), start, end}, definitions, chapters)
-    const doc = action === 'copy' ? undefined : getDocument?.()
+    const doc = getDocument?.()
     const cut = action === 'cut' ? beginCut() : undefined
+    const source = doc && copiedSource(attributed(doc, doc.id), start, end, markdown)
+    const copied = action === 'copy'
     writeClipboard(data, plain, {
-      html, markdown, definitions:extra, list, projectId:el.dataset.project,
-      cut, source:doc && copiedSource(attributed(doc, doc.id), start, end, markdown),
+      html, markdown, definitions:extra, list, projectId:el.dataset.project, cut, copied,
+      source:copied && !source?.ids ? undefined : source,
     })
     return {start, end, cut}
   }
@@ -2145,7 +2170,7 @@ export const formattingHelp = `
     <dt>Quote</dt><dd><code>&gt; A quotation</code></dd>
     <dt>Lists</dt><dd><code>- item   * item   + item\n1. item   2) item</code></dd>
     <dt>Tasks</dt><dd><code>- [ ] Draft\n- [x] Revise</code></dd>
-    <dt>Scene break</dt><dd><code>* * *   ---   ___   ⁂</code></dd>
+    <dt>New scene</dt><dd><code>---</code>, <code>***</code> or <code>⁂</code> on its own line, then Return</dd>
     <dt>Code block</dt><dd><code>\`\`\`\nCode here\n\`\`\`</code></dd>
     <dt>Table</dt><dd><code>| Who | Where |\n| --- | ----- |\n| Ada | Rome  |</code></dd>
   </dl>
@@ -2155,9 +2180,8 @@ export const formattingHelp = `
     <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
     <dt>Outline</dt><dd><kbd>⌘ O</kbd></dd>
     <dt>Previous / next scene</dt><dd><kbd>⌘ [ / ]</kbd></dd>
-    <dt>New scene</dt><dd><code>---</code> or <code># Title</code> on its own line</dd>
-    <dt>Previous / next chapter</dt><dd><kbd>⌘ Shift [ / ]</kbd></dd>
-    <dt>New chapter</dt><dd><kbd>⌘ Enter</kbd></dd>
+    <dt>Previous / next chapter or act</dt><dd><kbd>⌘ Shift [ / ]</kbd></dd>
+    <dt>New chapter or act</dt><dd><kbd>⌘ Enter</kbd></dd>
     <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
     <dt>Replace</dt><dd><kbd>⌘ Shift F</kbd></dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>

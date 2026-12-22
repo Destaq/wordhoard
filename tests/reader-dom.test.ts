@@ -36,7 +36,7 @@ test('replacing an open dialog focuses its new heading unless a control asks for
   assert.equal(document.activeElement?.localName, 'input')
 })
 
-test('the outline distinguishes sections within a story scene from the story’s list of scenes', async t => {
+test('a story’s outline has one flat list of scenes', async t => {
   const {setupOutline} = await import('../src/outline.ts')
   Object.defineProperty(globalThis, 'matchMedia', {configurable:true, value:window.matchMedia})
   t.after(() => { Reflect.deleteProperty(globalThis, 'matchMedia') })
@@ -49,10 +49,9 @@ test('the outline distinguishes sections within a story scene from the story’s
   const outline = setupOutline(ed, project, chapter, () => {})
   t.after(() => { outline.dispose(); ed.dispose(); ed.remove() })
   outline.toggle()
-  assert.equal($('.outline-chapters').previousElementSibling?.textContent, 'Scenes')
-  assert.equal($('.scene-list').previousElementSibling?.firstChild?.textContent?.trim(), 'In this scene')
-  assert.equal(document.querySelectorAll('.outline-chapters button').length, 2)
-  assert.equal(document.querySelectorAll('.scene-list button').length, 2)
+  assert.equal($('.outline-chapters').previousElementSibling?.firstChild?.textContent?.trim(), 'Scenes')
+  assert.deepEqual(Array.from(document.querySelectorAll('.outline-chapters button span'), el => el.textContent), ['At home', 'Away'])
+  assert.equal(document.querySelector('.scene-list'), null)
 })
 
 test('reading a book or a chapter preserves title hashes without changing authored heading syntax', () => {

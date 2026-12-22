@@ -19,7 +19,7 @@ export function safeLink(url: string) {
   } catch { return false }
 }
 
-const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+export const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
 // Use the same inline grammar in the editor and reader. Marked runs these
@@ -166,8 +166,10 @@ class ManuscriptTokenizer extends Tokenizer {
 
   override lheading(src: string) {
     const rule = this.lexer.state.lastToken?.type === 'def' ? lheadingAfterDef : lheading
-    const title = rule.exec(src)?.[1]
-    if (!title) return
+    const [raw = '', title] = rule.exec(src) ?? []
+    // A line of dashes under a paragraph is a scene break, or one being
+    // typed. It must never turn the paragraph above into a heading.
+    if (!title || /\n[ \t]*-+[ \t]*\n*$/.test(raw)) return
     if (innerScene.test(title) && (!spanStart.test(title) || this.breaks(title).some(at => hr.test(title.slice(at))))) return
     return super.lheading(src)
   }
@@ -585,7 +587,8 @@ export function headingTitle(title: string) {
 
 // The dialog and HTML file display the title separately, but a manuscript's
 // title references must be numbered in the same pass as its chapter text.
-export function readingPage(title: string, text: string | string[], only?: number) {
+export function readingPage(title: string, text: string | string[], only?: number, script?: string) {
+  if (script !== undefined) return {name:title, heading:escape(title), body:script, html:() => pageHtml(escape(title), escape(title), script)}
   let name = title, heading = escape(title)
   const source = typeof text === 'string' ? text :
     only === undefined ? ['# ' + headingTitle(title), ...text] : chapterMarkdown(text, only)
@@ -621,6 +624,8 @@ h4{font-size:1.08em}h5{font-size:1em}h6{font-size:.94em}
 a{color:#236e50}mark{color:inherit;background:#d5eedf;print-color-adjust:exact}
 blockquote{border-left:2px solid #b3daca;padding-left:1em}
 pre{white-space:pre-wrap}code{font-size:.87em}
+:is(.slug,.action,.cue,.paren,.speech,.shift){font-family:'Courier New',monospace;font-size:1rem;margin:1em 0 0}
+.slug,.cue{text-transform:uppercase;break-after:avoid}.slug{font-weight:bold}.cue{margin-left:36%}.paren{margin:0 30% 0 26%}.speech{margin:0 24% 0 16%}.shift{text-align:right}
 table{border-collapse:collapse}th,td{border:1px solid #bbb;padding:.3em .6em}
 @media screen{table{display:block;max-width:100%;overflow-x:auto}}
 ul>li:has(>input,>p>input){list-style:none}li:has(>input:checked,>p>input:checked){color:#686e66}

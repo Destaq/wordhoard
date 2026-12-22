@@ -5,7 +5,7 @@ import './dom.mjs'
 import { badgeStats } from '../src/badges.ts'
 import { beginCut } from '../src/clipboard.ts'
 import { createEditor, installClipboard, type Editor } from '../src/editor.ts'
-import { badgeCount, blankEntry, closeDay, countWords, dailyCount, done, recordEdit, recordImport, recordManuscriptEdit, splitChapter, trackProjects, words } from '../src/journal.ts'
+import { badgeCount, blankEntry, closeDay, countWords, dailyCount, done, recordEdit, recordImport, forgetCopies, recordManuscriptEdit, splitChapter, trackProjects, words } from '../src/journal.ts'
 import { markdown, readingPage } from '../src/markdown.ts'
 import { findMatches, replacementEdit } from '../src/find-text.ts'
 import { vocabularyWords } from '../src/origins.ts'
@@ -18,6 +18,7 @@ document.body.innerHTML = '<dialog id="modal"></dialog>'
 installClipboard()
 
 function writing(t: TestContext) {
+  forgetCopies()
   const day = blankEntry('2026-12-21'), ed = createEditor(undefined, [], undefined, undefined, () => day)
   ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
   document.body.append(ed)
@@ -240,7 +241,69 @@ test('a cut transfers once even across an undo, redo and a copied clipboard payl
   ed.undo()
   transfer(ed, 'paste', clip)
   assert.equal(day.text, 'rain ')
-  assert.equal(dailyCount(day), 0)
+  // Pasting again after undoing the first paste is still the same move.
+  assert.equal(dailyCount(day), 1)
+})
+
+test('copying, pasting and deleting the original keeps the words earned', t => {
+  const {ed, day, distinct} = writing(t)
+  const long = Array.from({length:120}, (_, i) => 'word' + i).join(' ')
+  ed.insertText(long + '\n\nThe end.')
+  assert.equal(dailyCount(day), 122)
+  ed.setSelectionRange(0, long.length)
+  const clip = transfer(ed, 'copy')
+  ed.setSelectionRange(ed.value.length)
+  ed.insertText('\n\n')
+  transfer(ed, 'paste', clip)
+  assert.equal(dailyCount(day), 122)
+  function erase() {
+    ed.setSelectionRange(0, long.length)
+    ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true, cancelable:true}))
+  }
+  erase()
+  assert.equal(day.text, '\n\nThe end.\n\n' + long)
+  assert.equal(dailyCount(day), 122)
+  assert.equal(distinct(), 122)
+  ed.undo()
+  assert.equal(dailyCount(day), 122)
+  erase()
+  assert.equal(dailyCount(day), 122)
+  // Deleting the copy as well leaves only what is still on the page.
+  ed.setSelectionRange(day.text.indexOf('word0'), ed.value.length)
+  ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true, cancelable:true}))
+  assert.equal(dailyCount(day), 2)
+})
+
+test('a copied scene keeps its credit once the original is deleted from another scene', t => {
+  forgetCopies()
+  const day = blankEntry('2026-12-21')
+  const chapters: Chapter[] = ['', ''].map(text => ({id:crypto.randomUUID(), title:'', text}))
+  const book: Project = {id:crypto.randomUUID(), title:'', kind:'story', archived:false, revision:0, updatedAt:0, chapters}
+  const [a, b] = chapters.map(chapter => {
+    const ed = createEditor(undefined, [], undefined, undefined, () => chapter)
+    ed.dataset.project = book.id
+    ed.addEventListener('input', ev => recordManuscriptEdit(day, book, chapter, ed.value, 1, ev.inputType, ev.data, 0, ed.selectionBeforeInput))
+    document.body.append(ed)
+    t.after(() => { ed.dispose(); ed.remove() })
+    return ed
+  })
+  assert.ok(a && b)
+  trackProjects(day, [book])
+  const long = Array.from({length:120}, (_, i) => 'word' + i).join(' ')
+  a.focus()
+  a.insertText(long)
+  a.setSelectionRange(0, long.length)
+  const clip = transfer(a, 'copy')
+  b.focus()
+  transfer(b, 'paste', clip)
+  assert.equal(dailyCount(day), 120)
+  assert.deepEqual(chapters.map(c => c.written), [120, 0])
+  a.focus()
+  a.setSelectionRange(0, long.length)
+  a.dispatchEvent(new InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true, cancelable:true}))
+  assert.equal(dailyCount(day), 120)
+  assert.deepEqual(chapters.map(c => c.written), [0, 120])
+  assert.equal(book.written, 120)
 })
 
 test('undoing an unpasted cut returns its credit and invalidates the move', t => {
@@ -446,9 +509,9 @@ test('a drop with neither caret API uses the rendered positions on the target li
   assert.equal(ed.value, 'red green blue')
 })
 
-test('putting 99 cut words straight back restores Bowerbird through undo and redo', t => {
+test('putting 999 cut words straight back restores Bowerbird through undo and redo', t => {
   const {ed, day} = writing(t)
-  const original = Array.from({length:99}, (_, i) => 'rain' + i).join(' ')
+  const original = Array.from({length:999}, (_, i) => 'rain' + i).join(' ')
   ed.insertText(original)
   const bird = () => badgeStats([day], [], day.date).badges.find(b => b.key === 'bowerbird')
   ed.setSelectionRange(0, original.length)
@@ -456,9 +519,9 @@ test('putting 99 cut words straight back restores Bowerbird through undo and red
   transfer(ed, 'paste', clip)
   const check = () => {
     assert.equal(day.text, original)
-    assert.equal(dailyCount(day), 99)
-    assert.equal(badgeCount(day), 99)
-    assert.equal(bird()?.value, 99)
+    assert.equal(dailyCount(day), 999)
+    assert.equal(badgeCount(day), 999)
+    assert.equal(bird()?.value, 999)
     assert.equal(bird()?.earned, false)
   }
   check()
@@ -470,7 +533,7 @@ test('putting 99 cut words straight back restores Bowerbird through undo and red
   ed.redo()
   check()
   ed.insertText(' finch')
-  assert.equal(bird()?.value, 100)
+  assert.equal(bird()?.value, 1000)
   assert.equal(bird()?.earned, true)
 })
 
@@ -688,17 +751,13 @@ test('an internal drop of copied Markdown earns no writing credit', t => {
   ed.insertText(' sky')
   ed.setSelectionRange('prefix '.length, ed.value.length)
   const clip = transfer(ed, 'copy')
-  assert.deepEqual(JSON.parse(clip.getData(internal)), {markdown, definitions:''})
+  assert.equal(JSON.parse(clip.getData(internal)).markdown, markdown)
   assert.equal(clip.getData('text/plain'), markdown)
   assert.doesNotMatch(clip.getData('text/html'), /origins|prefix/)
-  const other = writing(t)
-  other.ed.insertText('seed ')
-  other.ed.dispatchEvent(Object.assign(new window.Event('drop', {cancelable:true}), {dataTransfer:clip}))
-  assert.equal(other.day.text, 'seed ' + markdown)
-  assert.deepEqual(other.day.origins, [
-    [0, 5, 'typed', day.date], [5, 5 + markdown.length, 'pasted'],
-  ])
-  assert.equal(dailyCount(other.day), 1)
+  ed.setSelectionRange(0)
+  ed.dispatchEvent(Object.assign(new window.Event('drop', {cancelable:true}), {dataTransfer:clip}))
+  assert.equal(day.text, markdown + 'prefix ' + markdown)
+  assert.equal(dailyCount(day), 1)
 })
 
 test('a copied list item keeps its marker and references without credit', t => {
@@ -876,15 +935,15 @@ test('a formatted cut restores the space before the next word without earning th
   const received = new DataTransfer()
   for (const type of types) received.setData(type, clip.getData(type))
   transfer(ed, 'paste', received)
-  assert.equal(ed.value, source)
+  assert.equal(day.text, source)
   assert.equal(dailyCount(day), 4)
   assert.equal(badgeCount(day), 4)
   assert.deepEqual([...clip.types].sort(), types)
-  const other = writing(t)
-  transfer(other.ed, 'paste', clip)
-  assert.equal(other.ed.value, source.slice(0, source.indexOf('hangs')))
-  assert.equal(dailyCount(other.day), 0)
-  assert.equal(other.day.origins?.[0]?.[2], 'pasted')
+  ed.setSelectionRange(ed.value.length)
+  ed.insertText(' ')
+  transfer(ed, 'paste', clip)
+  assert.equal(ed.value, source + ' ' + source.slice(0, source.indexOf('hangs')))
+  assert.equal(dailyCount(day), 4)
 })
 
 test('an internal move keeps blank lines, tabs and definitions in place', t => {
@@ -1030,7 +1089,7 @@ test('formatted selections in Reading view stay uncredited, while external HTML 
   assert.equal(dailyCount(day), 3)
 })
 
-test('copying inline numbers keeps the sentence and removes the replaced writing credit', t => {
+test('copying inline numbers over themselves keeps the sentence and its credit', t => {
   for (const fragment of ['3. Then', '3) Then', '3. Then\n4. Later']) {
     const {ed, day} = writing(t)
     const source = 'It was ' + fragment + ' we left.'
@@ -1041,8 +1100,8 @@ test('copying inline numbers keeps the sentence and removes the replaced writing
     transfer(ed, 'paste', clip)
     assert.equal(ed.value, source)
     assert.equal(ed.querySelectorAll('.bullet').length, 0)
-    assert.equal(dailyCount(day), 4)
-    assert.equal(badgeCount(day), 4)
+    assert.equal(dailyCount(day), countWords(source))
+    assert.equal(badgeCount(day), countWords(source))
     assert.equal(clip.getData('text/plain'), fragment)
     assert.doesNotMatch(clip.getData('text/html'), /<ol/)
   }

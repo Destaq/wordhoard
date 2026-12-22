@@ -40,7 +40,7 @@ test('calendar labels and Stats in a running journal',async t=>{
   stub(globalThis,'requestAnimationFrame',()=>0)
   const timer=setTimeout
   stub(globalThis,'setTimeout',(fn:()=>void,ms:number)=>ms?0:timer(fn,0))
-  for (const name of ['Event','location','localStorage','matchMedia','scrollY','innerHeight'] as const)
+  for (const name of ['Event','location','localStorage','matchMedia','getComputedStyle','scrollY','innerHeight'] as const)
     stub(globalThis,name,window[name])
   stub(globalThis,'fetch',async (url:string,init:RequestInit)=>{
     if (url.endsWith('/close')) return Response.json({survivors:{}})

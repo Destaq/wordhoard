@@ -3,6 +3,7 @@ import { bookDefinitions, chapterMarkdown } from './references.ts'
 import { exportMarkdown, headingTitle } from './markdown.ts'
 import { chapterName, chapterTexts, manuscript, type Manuscript } from './manuscript.ts'
 import { titleText, wordContent, type Paragraph, type Run, type Table } from './docx-content.ts'
+import { bare, scriptRows, writeFountain } from './script.ts'
 import { zip } from './zip.ts'
 
 export type { Manuscript }
@@ -87,11 +88,11 @@ function table({rows}: Table, width: number) {
   return `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${content}</w:tbl>`
 }
 
-function styles(font: string) {
+function styles(font: string, line = 480) {
   return `<w:styles xmlns:w="${w}">
     <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
       <w:name w:val="Normal"/>
-      <w:pPr><w:spacing w:before="0" w:after="0" w:line="480" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr>
+      <w:pPr><w:spacing w:before="0" w:after="0" w:line="${line}" w:lineRule="auto"/><w:jc w:val="left"/></w:pPr>
       <w:rPr>
         <w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}"/>
         <w:sz w:val="24"/><w:szCs w:val="24"/>
@@ -100,15 +101,17 @@ function styles(font: string) {
   </w:styles>`
 }
 
+const pageNumber = (cached: string) => `<w:r><w:fldChar w:fldCharType="begin"/></w:r>
+    <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+    <w:r><w:fldChar w:fldCharType="separate"/></w:r>${run({text: cached})}
+    <w:r><w:fldChar w:fldCharType="end"/></w:r>`
+
 function header(author: string, title: string) {
   const surname = author.trim().split(/\s+/).at(-1)
   const terms = plainWords(title)
   const keyword = terms.find(term => !/^(a|an|the)$/i.test(term)) || terms[0] || title
   // PAGE is recalculated by the reader. Its cached value is for the first visible header.
-  const page = `<w:r><w:fldChar w:fldCharType="begin"/></w:r>
-    <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
-    <w:r><w:fldChar w:fldCharType="separate"/></w:r>${run({text: '2'})}
-    <w:r><w:fldChar w:fldCharType="end"/></w:r>`
+  const page = pageNumber('2')
   return `<w:hdr xmlns:w="${w}">${paragraph(run({text: surname + ' / ' + keyword + ' / '}) + page,
     single + '<w:jc w:val="right"/>')}</w:hdr>`
 }
@@ -168,6 +171,77 @@ function document(work: Document, details: SubmissionDetails, author: string) {
   </w:body></w:document>`
 }
 
+// Measured from a 1.5 inch left margin, the usual screenplay layout. Each
+// part of a scene has a blank line above it except inside a speech.
+const scriptStyles = {
+  slug: keep + '<w:spacing w:before="240"/>',
+  action: '<w:spacing w:before="240"/>',
+  cue: keep + '<w:spacing w:before="240"/><w:ind w:left="3168"/>',
+  paren: keep + '<w:ind w:left="2304" w:right="2880"/>',
+  speech: '<w:ind w:left="1440" w:right="2160"/>',
+  shift: '<w:spacing w:before="240"/><w:jc w:val="right"/>',
+}
+
+function scriptDocument(title: string, acts: readonly {title: string, text: string}[], details: SubmissionDetails, author: string) {
+  const {width, height} = paperSizes[details.paper]
+  const contact = [details.legalName, ...details.address.split(/\r?\n/), details.phone, details.email, details.website]
+    .map(line => line.trim()).filter(Boolean)
+  const body = [paragraph(run({text:title.toUpperCase()}), `<w:spacing w:before="${Math.round(height * .3)}"/>` + center),
+    centered('Written by', '<w:spacing w:before="480"/>'), centered(author, '<w:spacing w:before="240"/>'),
+    ...contact.map((text, i) => paragraph(run({text}), i ? '' : `<w:spacing w:before="${Math.round(height * .22)}"/>`))]
+  let fresh = true
+  for (const act of acts) {
+    if (act.title) {
+      body.push(paragraph(run({text:act.title.toUpperCase()}), keep + '<w:pageBreakBefore/>' + center))
+      fresh = false
+    }
+    let previous = ''
+    for (const row of scriptRows(act.text.replace(/\r\n?/g, '\n').split('\n'))) {
+      if (row.kind !== 'blank') {
+        const text = bare(row), parsed = /[*_~=[`\\&]/.test(text) ? wordContent(text).chapters[0]?.blocks : undefined
+        const first = parsed?.length === 1 ? parsed[0] : undefined
+        const runs = first && first.kind === 'body' ? first.runs : [{text}]
+        // Lines inside one paragraph of action stay together.
+        const joined = row.kind === 'action' && previous === 'action'
+        const style = joined ? '' : scriptStyles[row.kind]
+        const shown = row.kind === 'slug' || row.kind === 'cue' ? runs.map(r => ({...r, text:r.text.toUpperCase()})) : runs
+        body.push(paragraph(shown.map(run).join(''), fresh ? '<w:pageBreakBefore/>' + style.replace(keep, '') : style))
+        fresh = false
+      }
+      previous = row.kind
+    }
+  }
+  return `<w:document xmlns:w="${w}" xmlns:r="${r}"><w:body>${body.join('')}
+    <w:sectPr>
+      <w:headerReference w:type="default" r:id="header"/>
+      <w:pgSz w:w="${width}" w:h="${height}"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="2160" w:header="720" w:footer="720" w:gutter="0"/>
+      <w:pgNumType w:start="0"/>
+      <w:titlePg/>
+    </w:sectPr>
+  </w:body></w:document>`
+}
+
+function scriptHeader() {
+  return `<w:hdr xmlns:w="${w}">${paragraph(pageNumber('1') + run({text:'.'}), single + '<w:jc w:val="right"/>')}</w:hdr>`
+}
+
+// Scripts export as a formatted Word document or as Fountain text.
+export function prepareScript(project: Manuscript, only?: number) {
+  const chapters = project.chapters.map(c => ({title:project.chapters.length > 1 || c.title ? chapterName(project, c) : '', text:c.text}))
+  const acts = only === undefined ? chapters : chapters.slice(only, only + 1)
+  const cover = titleText(headingTitle(project.title)) || 'Untitled'
+  const title = only === undefined || chapters.length < 2 ? cover : cover + ' - ' + (acts[0]?.title ?? '')
+  return {
+    title,
+    fountain: (author?: string) => writeFountain(title, acts, author),
+    docx(details: SubmissionDetails) {
+      const author = details.byline.trim() || details.legalName.trim()
+      return zipDocx(title, author, styles('Courier New', 240), scriptHeader(), scriptDocument(cover, acts, details, author))
+    },
+  }
+}
+
 export function prepareSubmission(project: Manuscript, only?: number) {
   // Snapshot the writing when the menu opens. A novel only needs rendering
   // once the writer has chosen a format and completed the contact form.
@@ -182,7 +256,7 @@ export function prepareSubmission(project: Manuscript, only?: number) {
   const markdownName = subtitle ? name + ' - ' + subtitle : name
   const excerpt = chapter && (source.kind === 'book' || bodies.length > 1)
   const title = excerpt ? markdownName : name
-  const kind = chapter ? 'story' : source.kind
+  const kind = chapter || source.kind === 'script' ? 'story' : source.kind
   return {
     title, markdownName,
     get markdown() {
@@ -210,6 +284,10 @@ export function manuscriptDocx(work: Manuscript, details: SubmissionDetails) {
 
 function packageDocx(work: Document, details: SubmissionDetails) {
   const author = details.byline.trim() || details.legalName.trim()
+  return zipDocx(work.title, author, styles(xml(details.font)), header(author, work.title), document(work, details, author))
+}
+
+function zipDocx(title: string, author: string, styleSheet: string, head: string, body: string) {
   return zip({
     '[Content_Types].xml': `<Types xmlns="${pkg}/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -229,12 +307,12 @@ function packageDocx(work: Document, details: SubmissionDetails) {
       <Relationship Id="settings" Type="${r}/settings" Target="settings.xml"/>
       <Relationship Id="header" Type="${r}/header" Target="header1.xml"/>
     </Relationships>`,
-    'word/styles.xml': styles(xml(details.font)),
+    'word/styles.xml': styleSheet,
     'word/settings.xml': `<w:settings xmlns:w="${w}"><w:autoHyphenation w:val="false"/></w:settings>`,
-    'word/header1.xml': header(author, work.title),
-    'word/document.xml': document(work, details, author),
+    'word/header1.xml': head,
+    'word/document.xml': body,
     'docProps/core.xml': `<cp:coreProperties xmlns:cp="${pkg}/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
-      <dc:title>${xml(work.title)}</dc:title><dc:creator>${xml(author)}</dc:creator>
+      <dc:title>${xml(title)}</dc:title><dc:creator>${xml(author)}</dc:creator>
     </cp:coreProperties>`,
   })
 }

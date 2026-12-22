@@ -10,7 +10,7 @@ export function densityChart({scores,run}: Density, project: Project, unit: stri
   const heading='<h3>Prose density by '+unit.toLowerCase()+'</h3>'
   const skipped=plural+' under 300 words or without narration are skipped.'
   const title='<section class="ins-block craft-density">'+heading
-  const exclusions='Dialogue in quotes is excluded. '+skipped
+  const exclusions=(work==='script'?'Dialogue is excluded. ':'Dialogue in quotes is excluded. ')+skipped
   if (!scores.some(n=>n!==null)) return title+note(exclusions)+'</section>'
   const summary=run?`<p class="ins-insight">${plural} ${run.start+1}–${run.start+run.length} run ${Math.round(Math.abs(run.mean-1)*100)}% ${run.mean>1?'denser':'lighter'} than this ${work}’s median.</p>`:''
   const peak=Math.ceil(scores.reduce<number>((max,n)=>Math.max(max,Math.abs((n ?? 1)-1)),.1)*10)/10

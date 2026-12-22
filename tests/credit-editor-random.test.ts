@@ -4,7 +4,7 @@ import './dom.mjs'
 import * as model from './credit-model.ts'
 import {randomSource,runTrace,seeds} from './credit-seeds.ts'
 import {createEditor,installClipboard} from '../src/editor.ts'
-import {blankEntry,closeDay,dailyCount,recordManuscriptEdit,vocabularyWords,words} from '../src/journal.ts'
+import {blankEntry,closeDay,dailyCount,forgetCopies,recordManuscriptEdit,vocabularyWords,words} from '../src/journal.ts'
 import {findMatches,replacementEdit} from '../src/find-text.ts'
 import {searchText} from '../src/search-text.ts'
 import type {Chapter,Entry,Project} from '../src/types.ts'
@@ -40,7 +40,8 @@ function replay(steps:Step[]){
   ed.dataset.project=project.id
   document.body.append(ed)
   ed.focus()
-  const past:Frame[]=[],future:Frame[]=[],clips:Payload[]=[]
+  const past:Frame[]=[],future:Frame[]=[],clips:Payload[]=[],claims:model.Claim[]=[]
+  forgetCopies()
   const coverage=new Set<string>()
   let openLink=false
   // Separate undo units deterministically. Each typed phrase is a continuous
@@ -193,7 +194,7 @@ function replay(steps:Step[]){
             checkpoint()
             ed.setSelectionRange(ed.value.length)
             clipboard('paste',payload.data)
-            page.words.push(...model.paste(notebook,payload.expected))
+            page.words.push(...model.trace(notebook,payload.expected,claims))
             verify(true)
           }
           break
@@ -245,6 +246,7 @@ function replay(steps:Step[]){
           closeDay(project,entry.date)
           break
       }
+      if(['delete','cut','drag','aside','undo','redo','find','replaceAll','link'].includes(op))model.takeOver(notebook,page,claims)
       coverage.add(op)
       verify(op==='drag'||op==='aside'||op==='cut')
     }

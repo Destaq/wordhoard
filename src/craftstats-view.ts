@@ -41,7 +41,7 @@ function pointOfView(rows: Row[], unit: string, {fold,esc,note}: Helpers) {
     (leaders.length && rows.length>1?note('Most mentioned by '+unit.toLowerCase()+' · '+leaders.join(', ')+'.'):''))
 }
 
-function lines(rows: Row[], {esc,fold,note}: Helpers) {
+function lines(rows: Row[], {esc,fold,note}: Helpers, script: boolean) {
   const descriptions={dialogue:'on dialogue',question:'with a question','short line':'with a short line',narration:'with narration'}
   const counts=new Map<keyof typeof descriptions,number>()
   let total=0
@@ -60,7 +60,7 @@ function lines(rows: Row[], {esc,fold,note}: Helpers) {
   const [tag,n]=top
   const summary=(total===1?'Ends':n+' of '+total+(n===1?' ends':' end'))+' '+descriptions[tag]
   return fold('Openings and endings',summary,
-    note('Quoted endings count as dialogue, including spoken questions. Short lines have five words or fewer.')+
+    note((script?'Spoken endings':'Quoted endings')+' count as dialogue, including spoken questions. Short lines have five words or fewer.')+
     `<ol class="craft-lines">${items}</ol>`)
 }
 
@@ -99,5 +99,5 @@ export function craftReport(stats: CraftStats, project: Project, chapter: string
     return {...row,index,title:helpers.esc(current?chapterName(project,current):unit+' '+index),id:current?.id ?? '',
       text:current?.text.replace(/\r\n?/g,'\n') ?? ''}
   })
-  return pointOfView(rows,unit,helpers)+lines(rows,helpers)+echoes(rows,stats.worst,helpers)
+  return (project.kind==='script'?'':pointOfView(rows,unit,helpers))+lines(rows,helpers,project.kind==='script')+echoes(rows,stats.worst,helpers)
 }

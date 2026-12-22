@@ -43,7 +43,6 @@ struct DesktopTests {
         try testBackupReadback(service.journal)
         try testAssets(service)
         try await testRequests(service)
-        try await testSpotify(in: root)
         print("Desktop tests passed")
     }
 

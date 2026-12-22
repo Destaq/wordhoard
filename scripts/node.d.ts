@@ -2,7 +2,7 @@
 // by the test harness and build script need declarations.
 declare module 'node:test' {
   export interface TestContext {
-    mock: { timers: { enable(options: {apis: ['Date'], now: Date} | {apis: ['setTimeout']}): void, tick(ms: number): void } }
+    mock: { timers: { enable(options: {apis: ['Date'], now: Date} | {apis: ['setTimeout']}): void, tick(ms: number): void, reset(): void } }
     test(name: string, run: (t: TestContext) => void | Promise<void>): Promise<void>
     diagnostic(message: string): void
     after(cleanup: () => void | Promise<void>): void

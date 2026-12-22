@@ -195,7 +195,7 @@ export interface Project extends Version {
   frozen?: number
   id: string
   title: string
-  kind: 'book' | 'story'
+  kind: 'book' | 'story' | 'script'
   archived: boolean
   chapters: Chapter[]
   target?: ProjectTarget
@@ -356,6 +356,7 @@ export interface ProseStats {
 
 // The worker replaces raw sentence lengths with a bounded rhythm chart.
 export interface ProseAnalysis extends ProseStats {
+  script?: boolean
   journalDays?: number
   rhythm: {
     count: number
@@ -368,6 +369,7 @@ export interface ProseAnalysis extends ProseStats {
 }
 
 export interface WorkSummary {
+  script?: boolean
   journalDays?: number
   total: number
   quoted: number

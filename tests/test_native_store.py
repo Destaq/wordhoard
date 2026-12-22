@@ -1503,6 +1503,15 @@ class JournalTest(StoreTestCase):
                 self.assertEqual([d["date"] for d in drafts], [older, older, today])
                 self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], [])
 
+    def test_scripts_are_saved_and_unknown_formats_are_refused(self):
+        book = {"id": BOOK_ID, "title": "Low tide", "kind": "script", "archived": False, "revision": 0, "chapters": [ONE]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", BOOK, book)["body"]["kind"], "script")
+                self.assertEqual(request("PUT", BOOK, dict(book, revision=1, kind="essay"))["status"], 400)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["projects"][0]["kind"], "script")
+
     def test_legacy_project_only_credit_survives_without_creating_a_chapter(self):
         today = "2024-03-01"
         book = {"id": BOOK_ID, "title": "Old", "kind": "story", "archived": False, "updatedAt": 20,

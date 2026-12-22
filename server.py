@@ -37,7 +37,6 @@ import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-import spotify
 # Older Pythons may not know WebP, which the badge sheets use.
 mimetypes.add_type("image/webp", ".webp")
 
@@ -767,7 +766,7 @@ def project_data(raw, project_id=None, *, stored=False):
     key = checked_id(raw.get("id"))
     if project_id is not None and key != project_id:
         raise ValueError("ID does not match URL")
-    if raw.get("kind") not in ("story", "book") or type(raw.get("archived")) is not bool:
+    if raw.get("kind") not in ("story", "book", "script") or type(raw.get("archived")) is not bool:
         raise ValueError("Invalid project properties")
     chapters = raw.get("chapters")
     if not isinstance(chapters, list) or len(chapters) > 10000:
@@ -1063,7 +1062,7 @@ class GoalChanged(ValueError):
 
 
 class DifferentJournal(ValueError):
-    """Reject the request, including a pending Spotify sign-in, if the journal changed."""
+    """Reject the request if the journal changed."""
 
 
 def placeholder(entry):
@@ -1331,6 +1330,9 @@ class Journal:
             if existing:
                 check_journal_schema(db, path)
                 path.chmod(0o600)
+                # Versions before 1.0.3 kept a Spotify sign-in here.
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("DROP TABLE IF EXISTS spotify")
             db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS entries (
                     day TEXT PRIMARY KEY, body TEXT NOT NULL
@@ -2315,7 +2317,6 @@ class LocalServer(ThreadingHTTPServer):
         self._journal = None
         self._open_lock = threading.Lock()
         self.key = secrets.token_hex(32)
-        self.spotify = spotify.Spotify()
         # An older server may still own the port. Bind before touching the journal.
         super().__init__(("127.0.0.1", port), Handler)
         try:
@@ -2385,11 +2386,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", (
-            "default-src 'self'; connect-src 'self' https://accounts.spotify.com https://api.spotify.com; "
+            "default-src 'self'; connect-src 'self'; "
             "base-uri 'none'; "
             "frame-ancestors 'none'; form-action 'none'; object-src 'none'; "
             "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
-            "img-src 'self' data: blob: https://i.scdn.co; media-src 'self' blob: data:; worker-src 'self' blob:"
+            "img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:"
         ))
         self.end_headers()
         if self.command != "HEAD":
@@ -2430,17 +2431,6 @@ class Handler(BaseHTTPRequestHandler):
         return file.read_bytes(), mime
 
     def dispatch(self):
-        # Spotify navigates here from another origin and cannot send a launch
-        # key. Only this exact GET may use a pending, single-use state instead.
-        if self.command == "GET" and self.path.partition("?")[0] == spotify.CALLBACK:
-            hosts = self.headers.get_all("Host", [])
-            # BaseHTTPRequestHandler normalizes request targets starting with //.
-            if hosts != [f"127.0.0.1:{self.server.server_port}"] or self.requestline.split()[1] != self.path:
-                return self.reply(403, {"error": "Only local access is allowed."})
-            connected, home = self.server.spotify.callback(self.path.partition("?")[2], self.server)
-            if not connected:
-                return self.reply(400, spotify.ERROR_PAGE.format(home=home).encode(), "text/html; charset=utf-8")
-            return self.reply(303, b"", "text/plain", {"Location": home})
         if not self.trusted():
             return self.reply(403, {"error": "Only same-origin local access is allowed."})
         try:
@@ -2454,8 +2444,6 @@ class Handler(BaseHTTPRequestHandler):
             if self.command in ("GET", "HEAD"):
                 if path == "/api/health":
                     return self.reply(200, self.server.journal.health())
-                if self.command == "GET" and path == "/api/spotify/status":
-                    return self.reply(200, self.server.spotify.status(self.server.journal))
                 if path == "/api/settings":
                     return self.reply(200, self.server.journal.settings())
                 if path == "/api/backup":
@@ -2485,10 +2473,8 @@ class Handler(BaseHTTPRequestHandler):
                 manuscript = PROJECT_PATH.fullmatch(path) if self.command == "PUT" else None
                 importing = self.command == "POST" and path == "/api/import"
                 settings = self.command == "PUT" and path == "/api/settings"
-                music = self.command == "POST" and path in (
-                    "/api/spotify/connect", "/api/spotify/token", "/api/spotify/disconnect")
                 badges = self.command == "PUT" and path == "/api/badges"
-                if save or close_day or manuscript or importing or settings or music or badges:
+                if save or close_day or manuscript or importing or settings or badges:
                     if self.headers.get_content_type() != "application/json":
                         return self.reply(415, {"error": "Send application/json."})
                     if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
@@ -2500,23 +2486,12 @@ class Handler(BaseHTTPRequestHandler):
                     limit = 6 * TEXT_LIMIT + 256 * 1024 if save else IMPORT_LIMIT
                     if badges:
                         limit = 32 * 1024
-                    if size < 0 or size > (4096 if settings or music or close_day else limit):
+                    if size < 0 or size > (4096 if settings or close_day else limit):
                         return self.reply(413, {"error": "Request too large."})
                     raw = self.rfile.read(size)
                     if len(raw) != size:
                         raise ValueError("Truncated request")
                     data = json.loads(raw.decode("utf-8"), parse_constant=invalid_constant)
-                    if music:
-                        if not isinstance(data, dict):
-                            raise ValueError("Expected Spotify settings")
-                        service = self.server.spotify
-                        if path == "/api/spotify/connect":
-                            self.server.journal.health()
-                            return self.reply(200, service.connect(data.get("clientId"), self.server.server_port,
-                                                                   self.headers["Host"].startswith("localhost:")))
-                        if path == "/api/spotify/token":
-                            return self.reply(*service.token(self.server.journal))
-                        return self.reply(200, service.disconnect(self.server.journal))
                     if settings:
                         return self.reply(*self.server.journal.set_goal(data))
                     if badges:

@@ -196,6 +196,20 @@
   font-size: .8rem;
   color: var(--muted);
 }
+.ins-gap {
+  position:absolute;
+  inset-block:0;
+  background:repeating-linear-gradient(115deg,transparent 0 4px,var(--line) 4px 5px),var(--paper);
+}
+.ins-gap small {
+  position:absolute;
+  top:calc(100% + .35rem);
+  left:50%;
+  transform:translateX(-50%);
+  white-space:nowrap;
+  font-size:.8rem;
+  color:var(--muted);
+}
 .ins-chart figcaption {
   position:relative;
   display:flex;

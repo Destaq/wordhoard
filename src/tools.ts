@@ -5,10 +5,8 @@ import { CATEGORIES, PROMPTS, createPromptDeck, type PromptFilter } from './prom
 import { EPIGRAPHS, type Epigraph } from './flow/epigraphs.ts'
 import { createBrownNoise } from './flow/ambient-sounds.ts'
 import { createPlaylist, createRecording, type Player } from './ambience.ts'
-import type { setupSpotify } from './spotify-ui.ts'
 
 interface ToolOptions {
-  spotify?: Pick<ReturnType<typeof setupSpotify>, 'openPanel' | 'bindAmbience' | 'beforeAmbience' | 'playing'>
   getTotal(day: string): number
   setPrompt(text: string): void
 }
@@ -414,14 +412,14 @@ const sounds: Sound[] = [
   { title: 'Lo-fi', icon: 'headphones', music: true, create: pieces('lofi') },
 ]
 
-function ambience(spotify: ToolOptions['spotify']) {
+function ambience() {
   let active: Session | null = null
   const previous = read('volume', 30)
   let volume = Number.isInteger(previous) && previous >= 0 && previous <= 100 ? previous : 30
 
   function update() {
     const button = $('[data-action="tool-sounds"]')
-    const playing = active?.sound.title || spotify?.playing
+    const playing = active?.sound.title
     button.classList.toggle('tool-active', !!playing)
     button.title = playing ? 'Ambient sounds, playing ' + playing : 'Ambient sounds'
     button.setAttribute('aria-label', button.title)
@@ -444,7 +442,6 @@ function ambience(spotify: ToolOptions['spotify']) {
   }
 
   window.addEventListener('pagehide', stop)
-  spotify?.bindAmbience(stop, update)
   return {
     sounds() {
       popup('Ambient sounds', `
@@ -457,7 +454,6 @@ function ambience(spotify: ToolOptions['spotify']) {
           <output>${volume}%</output>
         </label>
         <p id="tool-audio-error" role="alert"></p>`)
-      spotify?.openPanel()
       const slider = $<HTMLInputElement>('.tool-volume input')
       slider.oninput = () => {
         volume = slider.valueAsNumber
@@ -471,7 +467,6 @@ function ambience(spotify: ToolOptions['spotify']) {
       const sound = sounds[Number(button.dataset.track)]
       if (!sound) return
       const same = active?.sound === sound
-      const switching = !!active?.player
       stop()
       $('#tool-audio-error').textContent = ''
       if (same) return
@@ -488,12 +483,8 @@ function ambience(spotify: ToolOptions['spotify']) {
         session = { sound, context: new Audio() }
         active = session
         update()
-        // Claim this selection before yielding to an older Spotify response.
-        const confirmStopped = () => session === active &&
-          window.confirm('Couldn’t pause Spotify. If it’s stopped, press OK to play ' + sound.title + '.')
-        const [, ready] = await Promise.all([session.context.resume(), spotify?.beforeAmbience(confirmStopped, switching)])
+        await session.context.resume()
         if (session !== active) return
-        if (ready === false) return stop()
         session.player = sound.create(session.context, () => fail(sound.title + ' stopped. A recording couldn’t play.'))
         session.player.setVolume(volume / 100)
         await session.player.start()
@@ -504,13 +495,13 @@ function ambience(spotify: ToolOptions['spotify']) {
   }
 }
 
-export function setupTools({ getTotal, setPrompt, spotify }: ToolOptions) {
+export function setupTools({ getTotal, setPrompt }: ToolOptions) {
   const dock = $('#tools')
   dock.insertAdjacentHTML('beforeend',
     ib('tool-warmup', 'lightbulb', 'Writing warm-up', 'aria-haspopup="dialog"') +
     ib('tool-timer', 'timer', 'Writing sprint', 'aria-haspopup="dialog"') +
     ib('tool-sounds', 'headphones', 'Ambient sounds', 'aria-haspopup="dialog"'))
   $('[data-action="tool-timer"]', dock).insertAdjacentHTML('beforeend', '<span class="tool-countdown"></span>')
-  const handlers: Record<string, (button: HTMLButtonElement) => void> = { ...warmups(setPrompt), ...sprints(getTotal), ...ambience(spotify) }
+  const handlers: Record<string, (button: HTMLButtonElement) => void> = { ...warmups(setPrompt), ...sprints(getTotal), ...ambience() }
   return (action: string, button: HTMLButtonElement) => handlers[action.slice(5)]?.(button)
 }

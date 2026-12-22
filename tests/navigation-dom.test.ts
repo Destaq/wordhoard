@@ -110,7 +110,7 @@ test('navigation through a writing session', async t => {
     else frames.push(fn)
     return 1
   })
-  for (const name of ['Event','matchMedia','localStorage','location','scrollY','scrollX','innerHeight','HTMLFormElement','FormData'] as const)
+  for (const name of ['Event','matchMedia','getComputedStyle','localStorage','location','scrollY','scrollX','innerHeight','HTMLFormElement','FormData'] as const)
     stub(globalThis, name, window[name])
   await import('../src/app.ts')
   const store = await import('../src/store.ts')
