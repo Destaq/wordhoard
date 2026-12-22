@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {compactAnalysis, decimal, esc, fold, note} from '../src/insights.ts'
-import {castConnections, craftReport} from '../src/craftstats-view.ts'
+import {craftReport} from '../src/craftstats-view.ts'
 import type {Project} from '../src/types.ts'
 import {sceneLengths, scenes} from '../src/scenes.ts'
 
@@ -14,7 +14,7 @@ function analyze(...parts: string[]) {
 
 test('no chapters, empty scenes and journal selections leave no artificial findings',()=>{
   const {density,...empty}=analyze()
-  assert.deepEqual(empty,{rows:[],pairs:[],gaps:[],worst:[]})
+  assert.deepEqual(empty,{rows:[],pairs:[],worst:[]})
   assert.deepEqual(density.scores,[])
   const {rows}=analyze(' \n***\n 🌙 \n')
   assert.deepEqual(rows,[{person:null,name:null,first:null,last:null,ending:null,echoes:0,rate:0}])
@@ -95,13 +95,6 @@ test('pairings use the ten cast names, while echoes exclude even less frequent d
   assert.equal(pairs.length,45)
   assert.ok(!pairs.some(([pair])=>pair.includes('Karel')))
   assert.equal(rows[0]?.echoes,0)
-})
-
-test('longest gaps exclude time before a first mention and include absences through the end',()=>{
-  const result=analyze('I heard Ilse.', 'Rain.', 'I asked Sara for help.', 'I found Ilse.', 'Night.')
-  assert.deepEqual(result.gaps,[{name:'Ilse',from:2,to:3},{name:'Sara',from:4,to:5}])
-  assert.match(castConnections(result,'Scene',helpers),/Ilse absent from scenes 2–3/)
-  assert.deepEqual(analyze('Night.', 'I found Ilse.', 'I heard Ilse.').gaps,[])
 })
 
 test('lines retain editor positions, skip scene breaks and distinguish all four endings',()=>{

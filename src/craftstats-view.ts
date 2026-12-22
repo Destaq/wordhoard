@@ -6,20 +6,13 @@ import type {Project} from './types.ts'
 type Helpers = Pick<typeof import('./insights.ts'),'fold'|'esc'|'note'|'decimal'>
 type Row = CraftStats['rows'][number] & {title: string, index: number, id: string, text: string}
 
-export function castConnections({pairs,gaps}: CraftStats, unit: string, {esc,note}: Pick<Helpers,'esc'|'note'>) {
-  if (!pairs.length && !gaps.length) return ''
-  const scenes=pairs.length? `<section class="craft-pairs"><h3>Shared scenes</h3>
+export function sharedScenes({pairs}: CraftStats, {esc,note}: Pick<Helpers,'esc'|'note'>) {
+  if (!pairs.length) return ''
+  return `<div class="ins-cols craft-cast"><section class="craft-pairs"><h3>Shared scenes</h3>
     ${note('Each pair counts once per scene, including mentions in dialogue.')}
     <ol class="ins-terms" ${pairs.length>6?'tabindex="0" aria-label="Shared scenes by pair"':''}>
       ${pairs.map(([pair,n])=>`<li><span>${esc(pair)}</span><b>${number(n)}</b></li>`).join('')}
-    </ol></section>`:''
-  const missing=gaps.length? `<section><h3>Longest absences</h3>
-    ${note('Gaps start after a name first appears.')}
-    <ol class="ins-terms">${gaps.map(({name,from,to})=>{
-      const where=unit.toLowerCase()+(from===to?' '+from:'s '+from+'–'+to)
-      return `<li><span>${esc(name)} absent from ${where}</span></li>`
-    }).join('')}</ol></section>`:''
-  return `<div class="ins-cols craft-cast">${scenes}${missing}</div>`
+    </ol></section></div>`
 }
 
 function pointOfView(rows: Row[], unit: string, {fold,esc,note}: Helpers) {

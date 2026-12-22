@@ -29,7 +29,7 @@ import {craftStats} from './craftstats.ts'
 import {quotationSpans, scriptSpeech, type Quotations, type Span} from './quotations.ts'
 import {cachedSamples, rememberSamples, type Samples} from './density.ts'
 import {bindDensity, densityChart} from './density-view.ts'
-import {castConnections, craftReport} from './craftstats-view.ts'
+import {craftReport, sharedScenes} from './craftstats-view.ts'
 
 const senses = { Sight: SENSORY_SIGHT, Sound: SENSORY_SOUND, Touch: SENSORY_TOUCH, Taste: SENSORY_TASTE, Smell: SENSORY_SMELL }
 const pronouns = { 'I': PRONOUNS.firstSingular, 'We': PRONOUNS.firstPlural, 'You': PRONOUNS.secondPerson, 'He': PRONOUNS.thirdMasculine, 'She': PRONOUNS.thirdFeminine, 'It': PRONOUNS.thirdNeuter, 'They': PRONOUNS.thirdPlural }
@@ -873,7 +873,7 @@ function castList({cast,sections,craft}: ProseAnalysis, project: Project | undef
             ${s.cast.map(n=>n?`<td style="--weight:${10+Math.round(24*Math.sqrt(n/peak))}%">${number(n)}</td>`:'<td>–</td>').join('')}</tr>`).join('')}
         </tbody></table></div>`
   }
-  return panel('Cast',esc(name)+' · '+plural(n,'mention'),explanation+body+(craft?castConnections(craft,unit,{esc,note}):''))
+  return panel('Cast',esc(name)+' · '+plural(n,'mention'),explanation+body+(craft?sharedScenes(craft,{esc,note}):''))
 }
 
 function craft(state: InsightsState) {

@@ -8,7 +8,6 @@ import type {Quotations, Span} from './quotations.ts'
 type Person = 'first' | 'second' | 'third'
 type Ending = 'dialogue' | 'question' | 'short line' | 'narration'
 interface Echo { part: number, word: string, distance: number, hits: Span[], spellings: string[] }
-interface Gap { name: string, from: number, to: number }
 
 const pronouns=new Map<string, Person>()
 for (const word of [...PRONOUNS.firstSingular,...PRONOUNS.firstPlural]) pronouns.set(word,'first')
@@ -27,21 +26,6 @@ function leader<T>(counts: Map<T,number>) {
     if (n>high) { high=n; best=key }
   }
   return best
-}
-
-// The first mention starts the clock. Include a disappearance that lasts
-// through the final chapter, and keep just the longest gap for each name.
-function absences(cast: Frequency[], sections: SectionStats[]) {
-  const gaps: Gap[]=[]
-  for (const [index,[name]] of cast.entries()) {
-    let seen=0, longest: Gap | undefined
-    for (const [i,section] of sections.entries()) {
-      if (section.cast[index]) seen=i+1
-      else if (seen && (!longest || i-seen>longest.to-longest.from)) longest={name,from:seen+1,to:i+1}
-    }
-    if (longest) gaps.push(longest)
-  }
-  return gaps.sort((a,b)=>(b.to-b.from)-(a.to-a.from))
 }
 
 // Count each return to a word once, even if several earlier uses are in
@@ -131,7 +115,7 @@ export function craftStats(parts: ChapterProse[], cast: Frequency[], sections: S
   })
   const pairs=[...together].sort((a,b)=>b[1]-a[1])
   const worst=[...examples.values()].sort((a,b)=>b.hits.length-a.hits.length || a.distance-b.distance).slice(0,5)
-  return {rows,pairs,gaps:absences(cast,sections),worst,density:densityStats(samples)}
+  return {rows,pairs,worst,density:densityStats(samples)}
 }
 
 export type CraftStats = ReturnType<typeof craftStats>

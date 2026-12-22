@@ -56,7 +56,7 @@ test('a 750-day streak keeps the first crossing dates after a break',()=>{
   rows[80]=entry(at(rows,80).date,{peakWords:750})
   rows.push(entry('2026-02-01',{projectWords:750}))
   const badges=collection(rows.reverse())
-  for(const [id,n] of [[32,180],[19,365],[33,500],[34,730]] as const) {
+  for(const [id,n] of [[32,180],[19,365],[33,500],[34,750]] as const) {
     assert.equal(badge(badges,id).earnedOn,shift(start,n-1))
   }
   assert.equal(badge(badges,35).value,750)
@@ -69,19 +69,19 @@ test('days at the desk count partial and manuscript days, skipping blank and fut
   at(rows,1).text='a journal line too'
   rows.push(entry('2021-01-02',{startedAt:1}),blankEntry('2021-01-04'),entry('2027-01-01',{text:'future'}))
   const badges=collection(rows)
-  for(const [id,n] of [[36,100],[37,250],[38,365],[39,500],[40,730],[41,1000]] as const) {
+  for(const [id,n] of [[36,100],[37,250],[38,365],[39,500],[40,750],[41,1000]] as const) {
     assert.equal(badge(badges,id).earnedOn,at(rows,n-1).date)
   }
   assert.equal(badge(badges,41).value,1000)
   assert.equal(badge(badges,2).earned,false)
 })
 
-test('the 68 unique plates include the new Word hoard in order and 730-day milestones',()=>{
+test('the 68 unique plates include the new Word hoard in order and 750-day milestones',()=>{
   const badges=collection([])
   assert.deepEqual(badges.map(b=>b.id).sort((a,b)=>a-b),Array.from({length:68},(_,i)=>i))
   assert.deepEqual(badges.filter(b=>b.group==='Word hoard').map(b=>b.id),[65,64,54,66,55,58,67,59])
-  assert.match(badge(badges,34).desc,/730 days in a row/)
-  assert.match(badge(badges,40).desc,/730 different days/)
+  assert.match(badge(badges,34).desc,/750 days in a row/)
+  assert.match(badge(badges,40).desc,/750 different days/)
 })
 
 test('Still as a fox takes just one sitting and ignores goal speed and renames',()=>{

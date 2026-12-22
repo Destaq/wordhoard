@@ -240,7 +240,7 @@
 }
 .ins-date:disabled { opacity:.48; }
 .ins-date:not(:disabled):hover { border-color:var(--accent); color:var(--accent); }
-.ins-date[aria-current] { outline: 1px solid var(--accent); outline-offset:1px; }
+.ins-date[aria-current]::after { content:''; position:absolute; inset:auto 18% -4px; height:2px; border-radius:1px; background:var(--accent); }
 .ins-date.partial { background:var(--soft); color:var(--accent); border-color:var(--accent); }
 .ins-date.met, .ins-date.met:hover { background:var(--accent); color:var(--paper); border-color:var(--accent); }
 .ins-date.met span:first-child { position:absolute; opacity:0; }

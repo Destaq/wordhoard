@@ -150,13 +150,13 @@ export function badgeStats(entries:Entries|Entry[],projects:Projects|Project[],t
   group='Streaks';
   for(const [id,key,name,n] of [[2,'robin','Robin',3],[16,'wren','Wren',5],[3,'swallow','Swallow',7],[4,'kingfisher','Kingfisher',14],
     [18,'arctic-tern','Arctic tern',30],[17,'heron','Heron',60],[6,'peacock','Peacock',100],[32,'crane','Crane',180],[19,'condor','Condor',365],
-    [33,'golden-eagle','Golden eagle',500],[34,'lyrebird','Lyrebird',730],[35,'quetzal','Quetzal',1000]] as const)
-    add(id,key,name,n===730?'Meet your goal 730 days in a row.':`Meet your goal ${number(n)} days in a row.`,'best',n);
+    [33,'golden-eagle','Golden eagle',500],[34,'lyrebird','Lyrebird',750],[35,'quetzal','Quetzal',1000]] as const)
+    add(id,key,name,`Meet your goal ${number(n)} days in a row.`,'best',n);
 
   group='Days at the desk';
   for(const [id,key,name,n] of [[11,'slow-and-steady','Slow and steady',30],[36,'badger','Badger',100],[37,'beaver','Beaver',250],
-    [38,'elephant','Elephant',365],[39,'wolf','Wolf',500],[40,'moose','Moose',730],[41,'blue-whale','Blue whale',1000]] as const)
-    add(id,key,name,n===730?'Write on 730 different days.':`Write on ${number(n)} different days.`,'days',n);
+    [38,'elephant','Elephant',365],[39,'wolf','Wolf',500],[40,'moose','Moose',750],[41,'blue-whale','Blue whale',1000]] as const)
+    add(id,key,name,`Write on ${number(n)} different days.`,'days',n);
 
   group='Writing habits';
   add(8,'early-bird','Early bird','Start between 4 am and 8 am on three days.','early',3);

@@ -37,6 +37,8 @@ button{cursor:pointer;line-height:1.25;transition:background .15s,color .15s,bor
 button:hover{color:var(--accent)}
 button:disabled{opacity:.42;cursor:default}
 button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:.32rem}
+/* focus-ring.ts sets data-keys while the keyboard moves focus. Transparent keeps the ring in forced colors. */
+:root:not([data-keys]) :is(:focus,:focus-visible,:has(>:focus-visible)){outline-color:transparent!important}
 main:focus{outline:none}
 .skip{position:fixed;top:-100px;left:1rem;padding:1rem;color:var(--accent);background:var(--paper);z-index:10}
 .skip:focus{top:0}
@@ -83,7 +85,8 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 .day.done svg{height:.93rem;width:.93rem;stroke-width:3}
 .day:hover:not(:disabled){border-color:var(--accent);transform:translateY(-1px)}
 .day.selected{border:2px solid var(--accent);color:var(--accent);background:var(--soft);font-weight:750}
-.day.done.selected{color:white;background:var(--button);outline:1px solid var(--accent);outline-offset:1px}
+.day.done.selected{position:relative;color:white;background:var(--button)}
+.day.done.selected:after{content:'';position:absolute;inset:auto 18% -6px;height:2px;border-radius:1px;background:var(--accent)}
 .day[aria-current]:not(.selected){border:1px solid var(--accent)}
 #editor,.chapter-copy,.prose{font:400 var(--size)/var(--leading) var(--face);word-break:normal;overflow-wrap:anywhere;tab-size:4}
 #editor{display:block;width:100%;position:relative;white-space:pre-wrap;padding:0 .06rem;caret-color:var(--accent);outline:none;-webkit-user-modify:read-write-plaintext-only}

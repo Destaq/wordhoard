@@ -14,6 +14,7 @@ import { renderInsights,scoringHelp,scoringRules } from './insights.ts';
 import { mountSearch,type SearchState } from './library-search.ts';
 import { searchText } from './search-text.ts';
 import { readerRange,paintMatch } from './highlight.ts';
+import { setupFocusRings } from './focus-ring.ts';
 import { setupOutline } from './outline.ts';
 import { breakAt,firstHeading,formatNames,markedChapters,scenes,splitScenes,startScene,unitOf,unitTitle } from './scenes.ts';
 import { readFountain,scriptHtml } from './script.ts';
@@ -1928,6 +1929,7 @@ document.addEventListener('submit',ev=>{
     });
   }
 });
+setupFocusRings();
 document.addEventListener('keydown',ev=>{
   if(!initialized||modal.open||ev.isComposing||ev.defaultPrevented)return;
   const mod=shortcutModifier(ev);

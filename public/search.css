@@ -1,6 +1,5 @@
 #library-search{margin-top:1.5rem}
 #library-search .find-row{margin-bottom:.45rem}
-#library-search .search:focus-within{box-shadow:0 0 0 1px var(--accent)}
 .library-filters,#search-summary,.passages button{display:flex;gap:.65rem;align-items:center}
 #library-search select{min-width:0}
 #search-help{font-size:.82rem}
