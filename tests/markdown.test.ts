@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
-import { combineChapters, inlineTokens, markdown, renderMarkdown, safeLink } from '../src/markdown.ts'
+import { roundTrip } from './export.ts'
+import { Marked } from '../src/vendor/marked.esm.ts'
+import { blocks } from '../src/blocks.ts'
+import { countWords, words } from '../src/journal.ts'
+import { combineChapters, htmlDocument, inlineTokens, markdown, renderMarkdown, safeLink } from '../src/markdown.ts'
 
 test('inline tokens retain exact source offsets across nesting and triple-star boundaries', () => {
   for (const line of ['**very *bold***', '*very **bold***', '**bold*x***', '***both***',
@@ -96,4 +100,239 @@ test('a leading ordered list retains its start number and item boundaries after 
   const article = document.createElement('article')
   article.innerHTML = markdown('3. Three\n4. Four')
   assert.deepEqual([...article.querySelectorAll('ol[start="3"] > li')].map(li => li.textContent), ['Three', 'Four'])
+})
+
+test('years and longer numbers remain prose, even immediately after a list', () => {
+  for (const suffix of ['.', ')']) {
+    const lines = ['1945', '1968', '1989', '123456789', '0001'].map(n => n + suffix + ' We returned.')
+    const article = document.createElement('article')
+    article.innerHTML = markdown(['3' + suffix + ' First', ...lines].join('\n\n'))
+    assert.equal(article.querySelectorAll('li').length, 1)
+    assert.deepEqual([...article.querySelectorAll('p')].map(p => p.textContent), lines)
+  }
+})
+
+test('ordered items retain their own numbers after sanitization, including nested and loose lists', () => {
+  const article = document.createElement('article')
+  article.innerHTML = markdown('3. Three\n9. Nine\n   1) One\n   4) Four\n\n9. [x] Also nine\n0. Zero')
+  assert.equal(article.querySelector('ol')?.getAttribute('start'), '3')
+  assert.deepEqual([...article.querySelectorAll('li')].map(li => li.getAttribute('value')), ['3','9','1','4','9','0'])
+})
+
+test('adjacent scene dividers end quotes and separate lists in the reader', () => {
+  const article = document.createElement('article')
+  for (const mark of ['⁂', '✦☾✦', '❧', '🌙', '*', '***']) {
+    article.innerHTML = markdown('> Dear Ada.\n' + mark + '\nThe sun rose.\n\n3. First\n' + mark + '\n8. New list')
+    assert.equal(article.querySelector('blockquote')?.textContent.trim(), 'Dear Ada.', mark)
+    assert.deepEqual([...article.querySelectorAll('ol')].map(ol => ol.textContent.trim()), ['First', 'New list'], mark)
+  }
+})
+
+test('ornaments end GFM tables before later rows can lose extra cells', () => {
+  const table = 'North | South\n--- | ---\nRain | Snow'
+  for (const mark of ['⁂', '✦☾✦', '🌙', '❧', '*', '#', '~']) {
+    const source = table + '\n' + mark + '\nWe left.\nOne | two | three'
+    const file = roundTrip(source)
+    assert.deepEqual(words(source), ['North', 'South', 'Rain', 'Snow', 'We', 'left', 'One', 'two', 'three'], mark)
+    assert.equal(blocks(source.split('\n')).filter(b => b.kind === 'table').length, 3)
+    assert.match(markdown(file), /<\/table>\s*<hr>\s*<p dir="auto">We left\.<br>One \| two \| three<\/p>/)
+    assert.match(new Marked().parse(file, {async:false}), /three/, mark)
+  }
+})
+
+test('a divider outside a list still ends its last table in a standard reader', () => {
+  const source = '- List\n  A | B\n  --- | ---\n  a | b\n⁂\nOne | Two | Three'
+  const file = roundTrip(source)
+  assert.match(new Marked().parse(file, {async:false}), /Three/)
+  assert.equal(markdown(file), markdown(source))
+})
+
+test('dividers end paragraphs before numbered lists and Setext headings', () => {
+  for (const mark of ['⁂', '#', '    ⁂', '🌙', '✦☾✦']) {
+    const source = 'Before\n' + mark + '\n3. Three\n4. Four'
+    const file = roundTrip(source)
+    assert.equal(countWords(file), 3, mark)
+    assert.match(markdown(file), /<p dir="auto">Before<\/p>\s*<hr>\s*<ol start="3">/)
+    const heading = roundTrip('Before\n' + mark + '\nNew scene\n===')
+    assert.match(markdown(heading), /<p dir="auto">Before<\/p>\s*<hr>\s*<h1 dir="auto">New scene<\/h1>/)
+  }
+})
+
+test('an indented ornament ends a lazy quote but stays literal in code', () => {
+  const source = '> Quoted.\n    ⁂\nNext.\n\n    ⁂\n    Sample\n\n~~~\n⁂\n~~~'
+  const html = markdown(roundTrip(source))
+  assert.match(html, /<\/blockquote>\s*<hr>\s*<p dir="auto">Next\.<\/p>/)
+  assert.match(html, /<code>⁂\nSample\n<\/code>/)
+  assert.match(html, /<code>⁂\n<\/code>/)
+})
+
+test('scene parsing keeps multiline code and emphasis intact', () => {
+  const source = 'Read `start\n⁂\nend`.\n⁂\n*One\n  ✦\nTwo*\n\n[Three\n  ⁂\nFour](https://example.org)'
+  const html = markdown(roundTrip(source))
+  assert.match(html, /<code>start ⁂ end<\/code>\.<\/p>\s*<hr>/)
+  assert.match(html, /<em>One<br>✦<br>Two<\/em>/)
+  assert.match(html, /<a [^>]+>Three<br>⁂<br>Four<\/a>/)
+})
+
+test('list items preserve code spans and emphasis across ornament lines', () => {
+  const source = '- *Before\n  ⁂\n  After*\n- `first\n  ⁂\n  second`'
+  const html = markdown(roundTrip(source))
+  assert.match(html, /<em>Before<br>⁂<br>After<\/em>/)
+  assert.match(html, /<code>first ⁂ second<\/code>/)
+})
+
+test('an ornament inside a formatted Setext title stays part of the title', () => {
+  for (const underline of ['===', '---']) {
+    const title = '*One\n⁂\nTwo* and `a\n✦\nb`\n' + underline
+    const html = markdown(roundTrip(title))
+    assert.match(html, /^<h[12] dir="auto"><em>One<br>⁂<br>Two<\/em> and <code>a ✦ b<\/code><\/h[12]>/)
+  }
+})
+
+test('standard Markdown readers see the written dates, including inside quotes and lists', () => {
+  const source = '1945. We fled.\n\n1968. We returned.\n\n1989.\n\n> 123456) Later\n\n' +
+    '3. First\n9. Last\n1945. Home\n\n- 2000. Here\n\n    1945. Also here'
+  const file = roundTrip(source)
+  assert.equal(markdown(file), markdown(source))
+  assert.ok(file.startsWith('1945\\. We fled.\n\n1968\\. We returned.\n\n1989\\.'))
+  assert.ok(file.includes('> 123456\\) Later'))
+  assert.ok(file.includes('3. First\n9. Last\n\n1945\\. Home'))
+  const article = document.createElement('article')
+  article.innerHTML = new Marked().parse(file, {async:false})
+  assert.equal(article.querySelectorAll('ol').length, 1)
+  assert.equal(article.querySelector('ol')?.getAttribute('start'), '3')
+  for (const date of ['1945.', '1968.', '1989.', '123456)', '2000.']) assert.ok(article.textContent.includes(date))
+})
+
+test('date escapes preserve surrounding block boundaries and literal examples', () => {
+  for (const previous of ['> Earlier', 'A | B\n--- | ---\nx | y', '- List']) {
+    const source = previous + '\n1945. News\nOne | two | three'
+    assert.equal(markdown(roundTrip(source)), markdown(source))
+  }
+  const code = '    1945. Code\n\n```\n1968. Code\n```\n\n`start\n1989. Code\nend`'
+  assert.equal(roundTrip(code + '\n\n1945. Prose'), code + '\n\n1945\\. Prose')
+  for (const source of ['1945. News\n===', '> 1945. News\n> ---']) {
+    assert.equal(markdown(roundTrip(source)), markdown(source))
+  }
+  const mixed = '1945. News\r\n\r\n```\n1968. Code\n```'
+  assert.equal(roundTrip(mixed), mixed.replace('1945.', '1945\\.'))
+})
+
+test('a year at the start of a Setext title or table header stays visible', () => {
+  for (const source of ['1945.\n---\n1968.', '1945. North | South\n--- | ---\nRain | Snow']) {
+    const file = roundTrip(source)
+    const ordinary = new Marked().parse(file, {async:false})
+    assert.doesNotMatch(ordinary, /<ol/)
+    assert.match(ordinary, /1945\./)
+    assert.equal(markdown(file), markdown(source))
+  }
+})
+
+test('an escaped date keeps a footnote and the following divider outside the paragraph', () => {
+  const source = '1945. We fled.[^when]\n[^when]: In May.\n---\nHome at last.'
+  const file = roundTrip(source)
+  assert.ok(file.startsWith('1945\\.'))
+  assert.equal(countWords(file), 6)
+  assert.equal(renderMarkdown(file), '<p>1945. We fled.<sup>1</sup></p>\n<hr>\n<p>Home at last.</p>\n' +
+    '<ol class="footnotes"><li>In May.</li></ol>')
+  assert.match(new Marked().parse(file, {async:false}), /<hr>/)
+  const list = '- ' + source.replaceAll('\n', '\n  ') + '\n- Next'
+  assert.equal(markdown(roundTrip(list)), markdown(list))
+  const title = source.replace('---\nHome at last.', 'Home at last.\n===')
+  assert.equal(markdown(roundTrip(title)), markdown(title))
+  const literal = source.replace('[^when]\n', '[^when][^where]\n[^where]: Prague.\n').replace('---', '===')
+  assert.equal(markdown(roundTrip(literal)), markdown(literal))
+})
+
+test('escaping a date preserves a linked footnote and divider in chapter and book Markdown', () => {
+  const text = '1945. We fled.[^a]\n[^a]: In May. See [map].\n[map]: https://example.org\n---\nHome at last.'
+  const chapter = roundTrip(text)
+  const book = roundTrip({kind:'book', title:'Journey', chapters:[{title:'Home', text}]})
+  assert.equal(countWords(chapter), 6)
+  for (const file of [chapter, book]) {
+    const article = document.createElement('article')
+    article.innerHTML = markdown(file)
+    assert.equal(article.querySelector('p:has(+ hr) sup')?.textContent, '1')
+    assert.equal(article.querySelector('.footnotes a')?.getAttribute('href'), 'https://example.org')
+    assert.match(new Marked().parse(file, {async:false}), /<hr>/)
+  }
+})
+
+test('a divider after a multiline link definition or numbered items stays outside the dated paragraph', () => {
+  for (const opening of [
+    '1945. We fled.\n3. Rain',
+    '1945. We fled.[^a]\n[^a]: In May.\n3. Rain\n4. Snow',
+    '1945. We fled.[^a]\n[^a]: See [map].\n[map]:\n  https://example.org\n  "Map title"',
+  ]) {
+    const text = opening + '\n---\nHome at last.'
+    for (const source of [text, '- ' + text.replaceAll('\n', '\n  ') + '\n- Next']) {
+      const file = roundTrip(source)
+      assert.equal(markdown(file), markdown(source))
+      assert.match(new Marked().parse(file, {async:false}), /<hr>/)
+    }
+  }
+})
+
+test('escaping a four-digit number on a later prose line preserves dividers and literal underlines', () => {
+  for (const source of ['Start\n0001) Rain\n---', 'First\n0001. Rain\n===']) {
+    const file = roundTrip(source)
+    assert.equal(markdown(file), markdown(source))
+    assert.doesNotMatch(new Marked().parse(file, {async:false}), /<h[12]>/)
+  }
+})
+
+test('a numbered item and literal underline remain outside a linked footnote after date escaping', () => {
+  const source = '1945. We fled.[^a]\n[^a]: See [map].\n[map]: https://example.org\n3. Rain\n==='
+  const file = roundTrip(source)
+  assert.match(new Marked().parse(file, {async:false}), /<ol start="3">/)
+})
+
+test('a linked note before a Setext heading keeps the surrounding list tight', () => {
+  const source = '- 1945. First[^a]\n  [^a]: See [map].\n  [map]: https://example.org\n  Spring\n  ===\n- Next'
+  const file = roundTrip(source)
+  assert.equal(markdown(file), markdown(source))
+  assert.match(markdown(file), /<h1 dir="auto">Spring<\/h1>/)
+})
+
+test('an escaped list comment ends before a footnote and the following Setext heading', () => {
+  const source = 'See[^a].\n\n- <!-- note -->\n[^a]: News.\nSpring\n---'
+  const file = roundTrip(source)
+  assert.equal(renderMarkdown(file), '<p>See<sup>1</sup>.</p>\n<ul>\n<li>&lt;!-- note --&gt;</li>\n</ul>\n' +
+    '<h2>Spring</h2>\n<ol class="footnotes"><li>News.</li></ol>')
+})
+
+test('an escaped final list comment cannot absorb a link definition or a Setext title', () => {
+  for (const prefix of ['', '> ']) {
+    for (const following of ['[city]: https://example.org', 'Spring\n---', 'Spring\n===', 'Next.']) {
+      const source = 'See [the map][city].\n\n' + prefix +
+        ('- <!-- note -->\n' + following).replaceAll('\n', '\n' + prefix)
+      const file = roundTrip(source)
+      assert.equal(markdown(file), markdown(source), file)
+      if (following.startsWith('[')) assert.match(markdown(file), /href="https:\/\/example.org"/)
+    }
+  }
+})
+
+test('a literal example at the end of a list needs no extra separator', () => {
+  const code = '- `<!-- note -->`\n# Title'
+  assert.equal(roundTrip(code), code)
+})
+
+test('an escaped final list comment inside a quote keeps the next block outside', () => {
+  for (const following of ['[city]: https://example.org', 'Spring\n===']) {
+    const source = 'See [map][city].\n\n> - <!-- note -->\n' + following
+    assert.equal(markdown(roundTrip(source)), markdown(source))
+  }
+})
+
+test('literal ordered markers survive sanitization and HTML download without doubling default markers', () => {
+  const source = '003) First\n7) Last\n\n01. Again\n9. Plain'
+  const file = roundTrip(source)
+  for (const html of [markdown(file), htmlDocument('List', file)]) {
+    const article = document.createElement('article')
+    article.innerHTML = html
+    assert.deepEqual([...article.querySelectorAll('li')].map(li => li.textContent.trim()),
+      ['003) First', '7) Last', '01. Again', 'Plain'])
+  }
+  assert.deepEqual(words(file), ['First','Last','Again','Plain'])
 })

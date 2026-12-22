@@ -10,26 +10,33 @@
   <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/insights.css">
+  <link rel="stylesheet" href="/bookstats.css">
+  <link rel="stylesheet" href="/craftstats.css">
+  <link rel="stylesheet" href="/habitstats.css">
   <link rel="stylesheet" href="/tools.css">
   <link rel="stylesheet" href="/badges.css">
+  <link rel="stylesheet" href="/search.css">
+  <link rel="stylesheet" href="/find.css">
   <script type="module" src="/js/app.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to writing</a>
   <header id="mast" hidden><div class="mast-inner">
-    <button class="logo" data-go="today" aria-label="Wordhoard — today"><span class="emblem" aria-hidden="true"></span>Wordhoard</button>
+    <button class="logo" data-go="today" aria-label="Wordhoard, go to today"><span class="emblem" aria-hidden="true"></span>Wordhoard</button>
     <nav aria-label="Main">
       <button data-go="write"><svg class="icon" aria-hidden="true"><use href="/icons.svg#pen-line"/></svg>Write</button>
       <button data-go="library"><svg class="icon" aria-hidden="true"><use href="/icons.svg#library"/></svg>Library</button>
       <button data-go="stats"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chart-no-axes-column"/></svg>Stats</button>
       <button data-go="badges"><svg class="icon" aria-hidden="true"><use href="/icons.svg#award"/></svg>Badges</button>
     </nav>
+    <button class="ib" data-action="switch" title="Jump to a document (⌘P)" aria-label="Jump to a document"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg></button>
     <button class="ib" data-go="settings" title="Writing settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings"/></svg></button>
   </div></header>
-  <main id="main" class="opening" tabindex="-1"><p role="status">Opening your notebook…</p></main>
+  <main id="main" class="opening" tabindex="-1"><p role="status">Opening your journal…</p></main>
   <div id="dock" hidden><div class="dock-inner">
     <button id="wordcount" title="Daily stats" data-action="daily"></button>
     <button id="save" data-action="save" title="Save now (⌘S)"></button>
+    <div id="spotify-offer"></div>
     <div id="tools"></div>
   </div></div>
   <div id="toast" role="status"></div>

@@ -60,6 +60,7 @@ test('the Mac guide does not promise interactive email links in Reading view', a
 // Let the actual app bootstrap reach its failed initial fetch on each origin.
 for (const [url,userAgent,desktop,folderError] of [
   ['http://127.0.0.1:7590/', 'Mozilla/5.0', false],
+  ['http://127.0.0.1:7591/', 'Mozilla/5.0', false, 'journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard.'],
   ['wordhoard://app/', 'Mozilla/5.0', true],
   ['http://127.0.0.1:7517/', 'Mozilla/5.0 Wordhoard', true],
   ['wordhoard://app/index.html', 'Mozilla/5.0', true, 'Missing journal in <private>. Newest backup is backups/2024-02-29.json.'],
@@ -93,6 +94,7 @@ for (const [url,userAgent,desktop,folderError] of [
       if(folderError)assert.match(html,/&lt;private&gt;.*backups\/2024-02-29.json/)
       else assert.match(html,/reopen it/i)
       assert.doesNotMatch(html,/local server|Open Wordhoard\.command/)
-    }else assert.match(html,/Double-click Open Wordhoard\.command for a fresh link\./)
+    }else if(folderError)assert.ok(html.includes(folderError))
+    else assert.match(html,/Double-click Open Wordhoard\.command for a fresh link\./)
   })
 }

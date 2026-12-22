@@ -36,7 +36,8 @@ final class SQLite {
     }
 
     // Journal queries always select one column. Stream rows for snapshots.
-    func run(_ sql: String, _ values: [String] = [], row: ((String) throws -> Void)? = nil) throws {
+    func run(_ sql: String, _ values: [String] = [], skipInvalidUTF8: Bool = false,
+             row: ((String) throws -> Void)? = nil) throws {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw JournalError.database }
         defer { sqlite3_finalize(statement) }
@@ -48,17 +49,24 @@ final class SQLite {
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                guard let text = sqlite3_column_text(statement, 0) else { throw JournalError.database }
-                try row?(String(cString: text))
+                guard let bytes = sqlite3_column_text(statement, 0) else { throw JournalError.database }
+                let buffer = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+                guard let text = String(bytes: buffer, encoding: .utf8) else {
+                    // Only scans for credit on unrelated documents may skip a
+                    // damaged row. Reads and backups still report the damage.
+                    if skipInvalidUTF8 { continue }
+                    throw JournalError.database
+                }
+                try row?(text)
             case SQLITE_DONE: return
             default: throw JournalError.database
             }
         }
     }
 
-    func scalar(_ sql: String, _ values: [String] = []) throws -> String? {
+    func scalar(_ sql: String, _ values: [String] = [], skipInvalidUTF8: Bool = false) throws -> String? {
         var value: String?
-        try run(sql, values) { value = $0 }
+        try run(sql, values, skipInvalidUTF8: skipInvalidUTF8) { value = $0 }
         return value
     }
 }

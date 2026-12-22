@@ -1,6 +1,9 @@
-import type { Chapter, EditSelection, Entries, Entry, Project, TimelinePoint } from './types.ts';
+import type { Chapter, Credit, EditSelection, Entries, Entry, HabitRow, OriginKind, OriginRun, Project, TimelinePoint, WordSet, WritingCounts } from './types.ts';
+import { uniqueSource, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
+export {wordConnector, vocabularyWords} from './origins.ts';
 import { bodyText } from './prose.ts';
-import { bookDefinitions, combineChapters, type Definitions } from './references.ts';
+import { linkLabels, listMarkers, literalMarker, renderMarkdown } from './markdown.ts';
+import { bookDefinitions, joinChapterText, type Definitions } from './references.ts';
 
 // Calendar math stays in the writer's local time zone, including on DST changes.
 export const GOAL = 750;
@@ -22,72 +25,162 @@ export const daysInMonth = (month: string) => {
   d.setMonth(d.getMonth()+1,0);
   return d.getDate();
 };
-export const monthTitle = (month: string) => dateOf(month+'-01').toLocaleDateString('en-US', {month:'long',year:'numeric'});
+// Cache the formatter for long indexes. ISO calendar dates (YYYY-MM or
+// YYYY-MM-DD) parse at UTC midnight, independent of changes to the local zone.
+export function calendarLabel(locale: string, options: Intl.DateTimeFormatOptions) {
+  const formatter=new Intl.DateTimeFormat(locale,{...options,timeZone:'UTC'});
+  return (day: string)=>formatter.format(Date.parse(day));
+}
+export const monthTitle = calendarLabel('en-US', {month:'long',year:'numeric'});
+const dayLabel = calendarLabel('en-US', {weekday:'long',month:'long',day:'numeric'});
 export function fullDate(day: string) {
-  const d = dateOf(day);
-  const n = d.getDate();
+  const n = Number(day.slice(-2));
   const suffix = n>10 && n<14 ? 'th' : ['','st','nd','rd'][n%10] || 'th';
-  const date = d.toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric'});
-  return date + suffix + ', ' + d.getFullYear();
+  return dayLabel(day) + suffix + ', ' + Number(day.slice(0,4));
 }
 export const blankEntry = (date: string): Entry => ({
   date, text:'', goal:GOAL, projectWords:0, timeline:[], revision:0, updatedAt:0, activeMs:0, breaks:0, completedAt:null,
   timeTo750Ms:null, startedAt:null, peakWords:0
 });
-const wordPart = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/u;
-export const wordConnector = /[’'‐‑-]/u;
-const wordPattern = new RegExp(wordPart.source+'(?:'+wordConnector.source+wordPart.source+')*','gu');
 export const plainWords = (text: string): string[] => text.match(wordPattern) || [];
 export const words = (text: string, definitions?: Definitions) => plainWords(bodyText(text,definitions));
 
-// One input checks the goal, records the edit and redraws the totals. Share
-// counts for the day and the two chapter versions only during that event.
-const recentCounts: {text: string, count: number}[] = [];
-export function countWords(text: string, definitions?: Definitions) {
-  if (definitions?.size && text.includes('[')) return words(text,definitions).length;
-  if (!text) return 0;
-  const cached = recentCounts.find(item=>item.text===text);
-  if (cached) return cached.count;
-  const count = words(text).length;
-  if (!recentCounts.length) queueMicrotask(()=>{ recentCounts.length=0; });
-  if (recentCounts.length===3) recentCounts.shift();
-  recentCounts.push({text,count});
-  return count;
+// Keep Markdown context while isolating hand-written prose. Taking
+// substrings can turn a typed link destination into a visible word.
+function typedWords(text:string,ranges:number[],definitions?:Definitions){
+  if(!ranges.length)return [];
+  // Use a letter so mixed words remain one token, then discard them.
+  let mask='ʰ';
+  while(text.includes(mask))mask+=mask;
+  const hide=(s:string)=>s.replace(/[\p{L}\p{M}\p{N}]+/gu,mask);
+  let source='', at=0;
+  for(let i=0;i<ranges.length;i+=2){
+    const from=ranges[i],to=ranges[i+1];
+    if(from===undefined || to===undefined)break;
+    source+=hide(text.slice(at,from))+text.slice(from,to);
+    at=to;
+  }
+  const refs=text.includes(']:')?bookDefinitions([text],definitions):definitions;
+  return words(source+hide(text.slice(at)),refs).filter(token=>!token.includes(mask));
 }
 
-// Only cache counts that cannot depend on a definition in another chapter.
-const counts = new WeakMap<Chapter,{text: string, count: number}>();
-export function chapterSize(c: Chapter, definitions?: Definitions) {
-  if (definitions?.size && c.text.includes('[')) return words(c.text,definitions).length;
+// One input checks the goal, records the edit and redraws the totals. Share
+// counts for the day and the two chapter versions only during that event.
+interface Count {text: string, count: number, body: string, tokens: string[], labels: ReturnType<typeof linkLabels>}
+const recentCounts: Count[] = [];
+const matchesCount=(item: Count,text: string,definitions?: Definitions)=>item.text===text &&
+  item.labels.every(({id,defined})=>defined===!!definitions?.get(id)?.link);
+function measure(text: string, definitions?: Definitions) {
+  const cached=recentCounts.find(item=>matchesCount(item,text,definitions));
+  if (cached) return cached;
+  const body=bodyText(text,definitions), tokens=plainWords(body);
+  const item={text,count:tokens.length,body,tokens,labels:linkLabels(text,definitions)};
+  if (!recentCounts.length) queueMicrotask(()=>{ recentCounts.length=0; });
+  if (recentCounts.length===3) recentCounts.shift();
+  recentCounts.push(item);
+  return item;
+}
+export const countWords=(text: string, definitions?: Definitions)=>text?measure(text,definitions).count:0;
+
+// Only the presence of a referenced link changes visible prose. Destinations,
+// footnotes and unrelated definitions can change without a second parse.
+const counts = new WeakMap<Pick<Chapter,'text'>,Count>();
+function chapterCount(c: Pick<Chapter,'text'>, definitions?: Definitions) {
   let val=counts.get(c);
-  if (!val || val.text!==c.text) counts.set(c,val={text:c.text,count:countWords(c.text)});
-  return val.count;
+  if (!val || !matchesCount(val,c.text,definitions)) counts.set(c,val=measure(c.text,definitions));
+  return val;
+}
+export function chapterSize(c: Pick<Chapter,'text'>, definitions?: Definitions) {
+  return chapterCount(c,definitions).count;
 }
 export function projectSize(p: Project) {
-  const definitions=bookDefinitions(p.chapters.map(c=>c.text));
+  const definitions=p.chapters.length>1?bookDefinitions(p.chapters):undefined;
   return p.chapters.reduce((sum,c)=>sum+chapterSize(c,definitions),0);
 }
 
-// A day's credit is the smaller of (a) the words the writer entered by hand
-// today and (b) how much their writing grew today, never below zero.
-const credit = (entered: number, growth: number) => Math.max(0,Math.min(entered,growth));
+// Older journals and dated drafts used net growth. Only the migration
+// readers need these formulas. A modern document always has runs.
+export const credit = (entered: number, growth: number) => Math.max(0,Math.min(entered,growth));
+// Read a joined draft saved before origins were introduced.
+export function chapterActivity(entered: number, growth: number, {joinedCuts=0,joinedRewrites=0,editGrowth=0}: Pick<Credit,'joinedCuts'|'joinedRewrites'|'editGrowth'>) {
+  growth-=Math.max(0,editGrowth);
+  return {added:credit(entered-joinedRewrites,growth+joinedCuts),removed:Math.max(joinedCuts,-growth)};
+}
 export const PASTE_WORDS = 100;
-type Ledger = Pick<Entry,'text'|'entered'|'projectGrowth'|'projectWords'|'legacyCredit'|'journalBulk'|'projectDeficit'>;
+type Ledger = Pick<Entry,'survivors'|'pageWords'|'ids'|'text'|'date'|'origins'|'floor'|'manuscripts'|'entered'|'projectGrowth'|'projectWords'|'projectEdits'|'journalEdits'|'legacyCredit'|'journalBulk'|'projectDeficit'|'importRanges'>;
 
-// The journal starts empty. A signed running change across manuscripts lets
-// the editor count just the chapter being edited, even for a long book.
-export const journalGrowth = (e: Ledger, size=countWords(e.text)) => e.entered===undefined?size-(e.journalBulk||0):size;
-export const manuscriptGrowth = (e: Ledger) => e.projectGrowth??e.projectWords-(e.projectDeficit||0);
-export function dailyCount(e?: Ledger, size?: number) {
-  if(!e)return 0;
-  const growth=journalGrowth(e,size)+manuscriptGrowth(e);
+function legacyDaily(e:Ledger,size=countWords(e.text)){
+  let page=size;
+  if(e.entered===undefined)page-=e.journalBulk??0;
+  else if(e.importRanges?.length){
+    const rest=e.importRanges.slice();
+    if(rest[0]===0)rest.shift();else rest.unshift(0);
+    if(rest.at(-1)===e.text.length)rest.pop();else rest.push(e.text.length);
+    page=typedWords(e.text,rest).length;
+  }
+  const growth=page+(e.projectGrowth??e.projectWords-(e.projectDeficit??0))-
+    Math.max(0,e.journalEdits??0)-Math.max(0,e.projectEdits??0);
   return Math.max(e.legacyCredit??0,credit(e.entered??growth,growth));
 }
-export const done = (e?: Entry) => Boolean(e && (e.completedAt != null || e.peakWords >= (e.goal || GOAL) || dailyCount(e) >= (e.goal || GOAL)));
+
+const liveCounts=new WeakMap<OriginRun[],{text:string,date:string,live:number}>();
+function pageWords(e:Ledger){
+  if(e.survivors)return e.pageWords??0;
+  if(!e.origins)return 0;
+  const cached=liveCounts.get(e.origins);
+  if(cached?.text===e.text && cached.date===e.date)return cached.live;
+  const {live}=projected(e,e.date);
+  liveCounts.set(e.origins,{text:e.text,date:e.date,live});
+  return live;
+}
+export const manuscriptGrowth=(e:Ledger)=>e.origins?
+  Object.values(e.manuscripts??{}).reduce((sum,n)=>sum+n,0):e.projectWords;
+export function dailyCount(e?: Ledger,size?:number){
+  if(!e)return 0;
+  if(!e.origins)return legacyDaily(e,size);
+  return (e.floor??0)+pageWords(e)+manuscriptGrowth(e)-(e.manuscripts?.legacy??0);
+}
+export const journalGrowth=(e:Ledger,size?:number)=>Math.max(0,dailyCount(e,size)-manuscriptGrowth(e));
+export const badgeCount=dailyCount;
+
+// Main retained the minutes in a monthly text import. With no writing
+// session those minutes belong only to Stats, including after a first edit.
+export function badgeDuration(e:Entry) {
+  if(e.badgeActiveMs!==undefined)return e.badgeActiveMs;
+  return e.entered===0 && e.startedAt==null && !e.timeline.length && !e.peakWords && !e.projectWords?0:e.activeMs;
+}
+export function badgeCredit(c:Credit) {
+  return credit((c.entered??c.words)-(c.nonWriting??0),c.words);
+}
+// Recover the activity recorded in either generation of older split drafts.
+function transfers(c: Credit) {
+  if(c.movedEntered===undefined && c.movedGrowth===undefined && c.chapterEntered!==undefined && c.chapterGrowth!==undefined){
+    return {movedEntered:(c.entered??c.words)-(c.nonWriting??0)-c.chapterEntered,
+      movedGrowth:(c.growth??c.words)-c.chapterGrowth};
+  }
+  return {movedEntered:c.movedEntered??0,movedGrowth:c.movedGrowth??0};
+}
+export function chapterCredit(c: Credit | WritingCounts & {entered:number,growth:number}) {
+  if('words' in c && c.activity!==undefined)return c.activity;
+  const {movedEntered=0,movedGrowth=0}='words' in c?transfers(c):c;
+  const growth=(c.growth??('words' in c?c.words:0))-(c.remainingImport??0)-Math.max(0,c.editGrowth??0);
+  const words='words' in c?c.words:credit(c.entered-(c.joinedRewrites??0),growth);
+  const entered=(c.entered??words)-(c.nonWriting??0);
+  return movedEntered || movedGrowth?credit(entered-movedEntered,growth-movedGrowth):credit(entered,words);
+}
+export function badgeWritten(item:Project|Chapter) {
+  const {written=item.frozen??0,credit:c}=item;
+  if(item.frozen!==undefined)return written;
+  return c?Math.max(0,written-(c.pastNonWriting??0)-c.words+badgeCredit(c)):written;
+}
+export const metGoal = (e: Omit<Entry,'timeline'>, count?: number) =>
+  e.completedAt != null || e.peakWords >= (e.goal || GOAL) || (!holdingProgress(e) && (count ?? dailyCount(e)) >= (e.goal || GOAL));
+export const done = (e?: Entry) => Boolean(e && metGoal(e));
 // A structural save may be the only link to dated drafts. Show it in history,
 // but allow an import to fill its blank journal just as both stores do.
-export const placeholder = (e: Entry) => e.text==='' && !e.title && !e.projectWords && !e.projectDeficit && !e.journalBulk &&
-  !e.entered && !e.projectGrowth && !e.projectEntered && !e.legacyCredit && e.startedAt==null && e.completedAt==null && e.timeTo750Ms==null &&
+export const placeholder = (e: Entry) => !e.survivors && e.text==='' && !e.title && !e.projectWords && !e.floor && !Object.keys(e.manuscripts??{}).length && !e.projectDeficit && !e.journalBulk &&
+  !e.nonWriting && !e.projectNonWriting && !e.badgePeak && !e.badgeTimeline?.length && !e.sessionTimeline?.length && !e.badgeActiveMs &&
+  !e.entered && !e.projectGrowth && !e.projectEdits && !e.journalEdits && !e.projectEntered && !e.legacyCredit && e.startedAt==null && e.completedAt==null && e.timeTo750Ms==null &&
   !e.breaks && e.breaksAtGoal==null && !e.activeMs && !e.peakWords && !e.timeline.length;
 export const hasEntry = (e?: Entry) => Boolean(e && (e.revision || e.text.trim() || e.projectWords || e.startedAt!=null || done(e)));
 export const number = (n: number) => n.toLocaleString('en-US');
@@ -99,165 +192,181 @@ export function duration(ms: number) {
   return m < 60 ? m+' min' : Math.floor(m/60)+' hr '+m%60+' min';
 }
 
-// A destination or note label can look like prose until its final keystroke.
-// Complete trailing fragments in a temporary copy so the same lexer can
-// exclude them. In code the extra punctuation is literal and adds no words.
-function completeFragment(source: string, continuing: boolean) {
-  if (/<\/?[a-z][^<>\n]*$/i.test(source)) source += '>';
-  // Until the closing marker arrives, st**ar looks like two words.
-  source = source.replace(/[\p{L}\p{N}](\*+|~~|==)[\p{L}\p{N}]+([*~=]*)$/u,
-    (raw, mark: string, closing: string)=>mark.startsWith(closing) ? raw+mark.slice(closing.length) : raw);
-  if (!source.includes('[')) return source;
-  // Treat a reference in progress as an inline link until its definition
-  // arrives. Complete possible definition lines and adjacent labels too.
-  const reference = /(\[[^\[\]\n^]*\])\[([^\[\]\n^]+)(?:\]|$)/g;
-  return source
-    .replace(reference, (raw, label: string, id: string, at: number)=>
-      continuing || at+raw.length===source.length ? label+'('+id.replace(/[ \t]+/g,'/')+')' : raw)
-    .replace(/(^|\n)( {0,3}\[[^\n\[\]^]+)(?:\]:?[ \t]*)?$/, '$1$2]: /')
-    .replace(/((?:[-*+]|\d+[.)])[ \t]+\[[xX])\]?[ \t]*$/, '$1] .')
-    .replace(/(\[\^[^\s\]]+)$/, '$1]')
-    .replace(/(\[[^\[\]\n^]+)\]?$/, '$1]()')
-    .replace(/\]\((\S*)[ \t]*(?:(["'])(.*))?$/, (raw, url: string, quote?: string, title?: string)=>{
-      const open = 1 + url.split('(').length - url.split(')').length;
-      if (open < 1 || (quote && title?.includes(quote+')'))) return raw;
-      return raw+(quote && !title?.includes(quote) ? quote : '')+')'.repeat(open);
-    });
+// Freeze the last stored daily result once. Old text is never guessed to
+// be typed, including when a backup contains no ranges at all.
+export function migrateCredit(entry:Entry|undefined,projects:Iterable<Project>){
+  if(entry && !entry.origins){
+    const floor=legacyDaily(entry);
+    if(entry.activeMs && !badgeDuration(entry))entry.badgeActiveMs=0;
+    if(entry.badgeTimeline)entry.sessionTimeline??=sessionSamples(entry.badgeTimeline);
+    if(floor)entry.floor=floor;
+    if(entry.projectWords)entry.manuscripts??={legacy:entry.projectWords};
+    entry.origins=uniform(entry.text,'legacy');
+    entry.projectWords=manuscriptGrowth(entry);
+    for(const key of ['typed','importRanges','entered','journalBulk','legacyCredit','nonWriting','projectNonWriting',
+      'projectEntered','projectGrowth','projectDeficit','journalEdits','projectEdits','badgePeak','badgeTimeline'] as const)delete entry[key];
+  }
+  for(const p of projects){
+    migrateProject(p);
+    if(entry)trackProjects(entry,[p]);
+  }
 }
 
-// Compare successive insertions at the same caret against the original
-// text. A footnote definition can temporarily swallow the entire next
-// paragraph, and a bare number can still turn into a list marker.
-const provisional = new WeakMap<Entry,{
-  doc:Entry | Chapter, text:string, at:number, base:number, count:number, peak:number, completed:boolean
-}>();
-const endingDefinition=/(?:^|\n)[> \t]*\[[^\n\[\]]+\]:[^\n]*$/;
-
-const smallAddition = (growth: number, incoming=growth) => incoming<PASTE_WORDS?Math.max(0,growth):0;
-function measureEdit(entry: Entry, doc: Entry | Chapter, text: string, type: string, data?: string | null, selection?: EditSelection, definitions?: Definitions) {
-  const original=doc.text, before=countWords(original,definitions), size=countWords(text,definitions);
-  const change={before,size,growth:size-before,entered:0};
-  if(text===original && selection?.start===selection?.end)return change;
-  const last=provisional.get(entry);
-  provisional.delete(entry);
-  if(selection?.internal || (type && !type.startsWith('insert')))return change;
-
-  // Keep the two unselected words apart when the selection includes
-  // their separator. A gap inside a single word cannot raise the baseline.
-  const base=selection && selection.start!==selection.end?
-    Math.min(before,countWords(original.slice(0,selection.start)+' '+original.slice(selection.end),definitions)):before;
-  if(type.startsWith('insertFromPaste') || type.startsWith('insertFromDrop')){
-    if(!data && selection)data=text.slice(selection.start,selection.end+text.length-original.length);
-    change.entered=smallAddition(size-base,data?countWords(data,definitions):size-base);
-    return change;
+function migrateChapter(c:Chapter,defs?:Definitions){
+  if(Array.isArray(c.origins))return;
+  c.origins=legacyOrigins(c,defs);
+  c.frozen=Math.max(0,c.written??c.credit?.words??0);
+  if(c.written!==undefined)c.written=c.frozen;
+  if(c.credit){
+    const activity=chapterCredit(c.credit);
+    c.credit=migrated(c.credit,activity);
   }
+  delete c.typed;
+  delete c.writing;
+  delete c.importRanges;
+}
 
-  // Only hand-entered words use the temporary parse. Growth always
-  // compares the two actual, visible documents.
-  // Try the previous caret first. A shared suffix alone can mistake the
-  // second closing asterisk in **Simon** for the first one.
-  const continuation=last?.doc===doc && last.text===original && text.length>original.length &&
-    (!selection || selection.start===last.at && selection.end===last.at) &&
-    text.startsWith(original.slice(0,last.at)) && text.endsWith(original.slice(last.at))?last:undefined;
-  let at=text.length, old=original.length;
-  if(continuation)at+=continuation.at-old;
-  else if(!text.startsWith(original))while(at && old && text[at-1]===original[old-1]){ at--; old--; }
-  let baseline=continuation?.base??base;
-  // After reopening a draft partway through a definition there is no
-  // previous caret. Reveal its untouched suffix on both sides of the edit.
-  if(!continuation && old<original.length && original.includes(']:') && endingDefinition.test(original.slice(0,old))){
-    baseline=Math.max(base,countWords(original.slice(0,old)+'\n'+original.slice(old),definitions));
+function migrated({date,words}:Credit,activity=words):Credit{
+  const result:Credit={date,words};
+  if(words)result.base=words;
+  if(activity!==words)result.activity=result.baseActivity=activity;
+  return result;
+}
+
+function migrateProject(p:Project){
+  let total=0;
+  if(p.frozen===undefined){
+    const first=p.chapters[0];
+    // Before chapter accounting, an only chapter shared the book's credit.
+    // Later formats can have a single untouched chapter after a deletion.
+    if(first && p.chapters.length===1 && p.credit?.entered===undefined && !first.credit && !first.origins){
+      first.written??=p.written??p.credit?.words??0;
+      if(p.credit)first.credit=p.credit;
+    }
+    if(p.written!==undefined)p.written=Math.max(0,p.written);
+    // A damaged book can lose its migration marker. Tracked words are
+    // counted again from origins, so only their frozen share belongs here.
+    const tracked=p.chapters.some(c=>Array.isArray(c.origins));
+    total=p.chapters.reduce((sum,c)=>sum+(Array.isArray(c.origins)?c.frozen??0:Math.max(0,c.written??c.credit?.words??0)),0);
+    p.frozen=tracked?total:p.written??p.credit?.words??total;
+    if(p.credit && !tracked)p.credit=migrated(p.credit);
   }
-  const previous=continuation?.count??baseline;
-  const prefix=text.slice(0,at);
-  let completed=completeFragment(prefix,previous<before);
-  // Complete a definition on its own line even if the writer is inserting
-  // it immediately before existing prose.
-  if(at<text.length && endingDefinition.test(completed))completed+='\n';
-  let count=size;
-  if(prefix!==completed)count=Math.min(size,countWords(completed+text.slice(at),definitions));
-  count=Math.max(baseline,count);
-  change.entered=count-previous;
-
-  // Undo only a peak or goal that depended on newly recognised syntax.
-  // A deletion or undo starts a new run and preserves earned milestones.
-  const peak=continuation?.peak??entry.peakWords;
-  const met=continuation?.completed??(entry.completedAt!=null);
-  if(change.entered<0 && entry.peakWords>peak){
-    entry.peakWords=Math.max(peak,entry.peakWords+change.entered);
-    if(!met && entry.peakWords<entry.goal){
-      entry.completedAt=entry.timeTo750Ms=null;
-      delete entry.breaksAtGoal;
+  // Main capped growth across the entire manuscript. Apportion that
+  // ceiling once, before recording the floors used by version restores.
+  const cap=p.frozen;
+  let defs:Definitions|undefined,at=0;
+  for(const c of p.chapters)if(!Array.isArray(c.origins)){
+    if(c.written || c.credit?.words)defs??=bookDefinitions(p.chapters);
+    migrateChapter(c,defs);
+    if(total>cap){
+      const end=at+(c.frozen??0);
+      c.written=c.frozen=Math.round(end*cap/total)-Math.round(at*cap/total);
+      at=end;
+    }
+    if(c.frozen || c.credit?.base){
+      const floor:Credit={date:c.credit?.date??'0001-01-01',words:c.frozen??0};
+      if(c.credit?.base)floor.base=c.credit.base;
+      if(c.credit?.baseActivity!==undefined)floor.baseActivity=c.credit.baseActivity;
+      (p.legacyFloors??={})[c.id]??=floor;
     }
   }
-  provisional.set(entry,{doc,text,at,base:baseline,count,peak,completed:met});
-  return change;
 }
 
-// Older journals kept paste allowances and deficits per book. On upgrade
-// preserve today's credited total, even if the combined growth was smaller.
-export function migrateCredit(entry: Entry | undefined, projects: Iterable<Project>) {
-  if(!entry || entry.entered!==undefined || entry.projectGrowth!==undefined)return;
-  let pasted=0, removed=0;
-  for(const {credit} of projects){
-    if(credit?.date!==entry.date || credit.growth!==undefined)continue;
-    pasted+=credit.pasted||0;
-    removed+=credit.removed||0;
+function mergeStarts(target:WordSet,starts:WordSet){
+  for(const [id,values] of Object.entries(starts)){
+    const prior=target[id];
+    target[id]=prior?[...new Set([...prior,...values])].sort((a,b)=>a-b):values;
   }
-  if(!pasted && !removed && !entry.projectWords && !entry.projectDeficit && !entry.journalBulk &&
-      !entry.peakWords && entry.startedAt==null && !entry.text.trim())return;
-  const floor=dailyCount(entry);
-  if(floor)entry.legacyCredit=floor;
-  entry.entered=Math.max(0,journalGrowth(entry))+entry.projectWords;
-  entry.projectEntered=entry.projectWords;
-  // Some versions already combined all deficits in the daily entry.
-  entry.projectGrowth=entry.projectWords+pasted-(entry.projectDeficit??removed);
-  delete entry.projectDeficit;
-  delete entry.journalBulk;
 }
 
-function addEntered(entry: Entry, amount: number, size: number, project?: Project) {
-  if(entry.entered===undefined)migrateCredit(entry,project?[project]:[]);
-  entry.entered=(entry.entered??Math.max(0,journalGrowth(entry,size))+entry.projectWords)+amount;
-  delete entry.journalBulk;
+// Freeze the whole day's membership, including words that ended the
+// day in another document. An empty survivor set is still a closed day.
+export function closeEntry(entry:Entry,projects:Iterable<Project>){
+  if(entry.survivors)return;
+  settleProgress(entry);
+  const survivors={...entry.live};
+  for(const p of projects)for(const c of p.chapters){
+    if(c.credit?.date===entry.date && c.credit.live)mergeStarts(survivors,c.credit.live);
+  }
+  entry.survivors=survivors;
 }
 
-function counters(item: Pick<Chapter,'written'|'credit'>, date: string) {
-  const prior=item.credit?.date===date?item.credit:undefined;
-  const words=prior?.words??0;
-  return {
-    entered:prior?.entered??words, growth:prior?.growth??words+(prior?.pasted||0)-(prior?.removed||0),
-    past:Math.max(0,(item.written??0)-words)
-  };
-}
-function creditFields(date: string, {entered,growth,past}: ReturnType<typeof counters>) {
-  const words=credit(entered,growth);
-  return {credit:{date,entered,growth,words},written:past+words};
-}
-function changeCounts(item: Project | Chapter, date: string, entered: number, growth: number) {
-  const old=counters(item,date);
-  return creditFields(date,{entered:old.entered+entered,growth:old.growth+growth,past:old.past});
+// A saved projection remains the closing snapshot if the app quit before
+// midnight. A change in either direction closes the previous writing day.
+const writingDay=new WeakMap<Project,Entry>();
+export function closeDay(p:Project,date?:string){
+  const day=p.credit?.date;
+  if(!day || day===date)return;
+  const previous=writingDay.get(p);
+  if(previous?.date===day)closeEntry(previous,notebooks.get(previous)?.values()??[p]);
+  let bank:WordSet|undefined;
+  for(const c of p.chapters)if(c.credit?.date===day && c.credit.live)
+    mergeStarts(bank??={...p.bank},c.credit.live);
+  if(bank)p.bank=bank;
 }
 
-function changeManuscript(entry: Entry, project: Project, entered: number, growth: number, now: number, previousInput?: number) {
-  const size=countWords(entry.text), prior=dailyCount(entry,size);
-  addEntered(entry,entered,size,project);
-  Object.assign(project,changeCounts(project,entry.date,entered,growth));
-  entry.projectEntered=(entry.projectEntered??entry.projectWords)+entered;
-  entry.projectGrowth=manuscriptGrowth(entry)+growth;
-  entry.projectWords=credit(entry.projectEntered,entry.projectGrowth);
-  delete entry.projectDeficit;
-  // Ordinary edits track time even without growth. A structural operation
-  // only affects the writing timeline when it changes the day's count.
-  const count=dailyCount(entry,size);
-  if(previousInput!==undefined || prior!==count)recordProgress(entry,count,now,previousInput);
+// Only working copies can settle a local move. A tab's other saved
+// documents may be stale, so leave their claims to the write transaction.
+const notebooks=new WeakMap<Entry,Map<string,Project>>();
+const journals=new WeakMap<Entry,{pages:ReadonlyMap<string,Entry>,local:boolean}>();
+const owners=new WeakMap<Chapter,Project>();
+export function beginEdit(entry:Entry,pages:ReadonlyMap<string,Entry>){
+  notebooks.delete(entry);
+  journals.set(entry,{pages,local:false});
+}
+export function trackProjects(entry:Entry,books:Iterable<Project>,pages?:ReadonlyMap<string,Entry>){
+  if(pages)journals.set(entry,{pages,local:true});
+  let known=notebooks.get(entry);
+  if(!known)notebooks.set(entry,known=new Map());
+  for(const p of books)known.set(p.id,p);
+}
+function* otherDocuments(entry:Entry,doc?:Chapter,exclude?:Project){
+  if(doc || exclude)yield entry;
+  const journal=journals.get(entry);
+  if(journal?.local)for(const page of journal.pages.values())if(page.date!==entry.date)yield page;
+  for(const p of notebooks.get(entry)?.values()??[]){
+    if(p.id===exclude?.id)continue;
+    for(const c of p.chapters)if(c!==doc)yield c;
+  }
 }
 
-function prepareChapter(project: Project, chapter: Chapter, date: string) {
-  if(project.removedChapters && project.removedChapters[0]?.credit.date!==date)delete project.removedChapters;
-  // Some early single-chapter books have only a manuscript total.
-  if(!chapter.credit && project.chapters.length===1 && project.credit && project.credit.entered===undefined)
-    chapter.credit=project.credit;
+// Only consult a different book's bank for the IDs that actually moved.
+// An origin date alone cannot establish that the word survived that day.
+function inheritBank(entry:Entry,p:Project,chapter:Chapter){
+  if(!chapter.ids)return;
+  const incoming=new Set(Object.values(chapter.ids).map(([id])=>id));
+  const additions:WordSet={};
+  // A cut can finish the day on the journal page. Its closing snapshot
+  // is already immutable, so use just the addresses that survived there.
+  const pages=journals.get(entry)?.pages;
+  if(pages && Array.isArray(chapter.origins)){
+    for(const [index,[id]] of Object.entries(chapter.ids)){
+      const date=chapter.origins[Number(index)]?.[3];
+      const page=date?pages.get(date):undefined;
+      const offsets=page?.survivors?.[id]??(date!==entry.date?page?.live?.[id]:undefined);
+      if(offsets)additions[id]=offsets;
+    }
+  }
+  for(const other of notebooks.get(entry)?.values()??[]){
+    if(other.id===p.id)continue;
+    closeDay(other,entry.date);
+    for(const id of incoming){
+      const starts=other.bank?.[id];
+      if(starts)mergeStarts(additions,{[id]:starts});
+    }
+  }
+  if(Object.keys(additions).length){
+    const bank={...p.bank};
+    mergeStarts(bank,additions);
+    p.bank=bank;
+  }
+}
+function prepare(entry:Entry,p:Project){
+  migrateCredit(entry,[p]);
+  closeDay(p,entry.survivors?undefined:entry.date);
+  writingDay.set(p,entry);
+  entry.tokens??='';
+  for(const c of p.chapters)owners.set(c,p);
 }
 
 // While typing, parse references in the rest of a novel only once. Keep
@@ -267,235 +376,487 @@ function otherDefinitions(project: Project, chapters: Chapter[]) {
   const cached=background.get(project);
   if(cached?.texts.length===chapters.length && chapters.every((c,i)=>c.text===cached.texts[i]))
     return cached.definitions;
-  const texts=chapters.map(c=>c.text), definitions=bookDefinitions(texts);
+  const texts=chapters.map(c=>c.text), definitions=bookDefinitions(chapters);
   background.set(project,{texts,definitions});
   return definitions;
 }
 
-export function recordManuscriptEdit(entry: Entry, project: Project, chapter: Chapter, text: string, now: number, inputType='', data?: string | null, previousInput=0, selection?: EditSelection) {
-  const others=project.chapters.filter(c=>c!==chapter);
-  const definitions=otherDefinitions(project,others);
-  const {growth,entered}=measureEdit(entry,chapter,text,inputType,data,selection,definitions);
-  prepareChapter(project,chapter,entry.date);
-  Object.assign(chapter,changeCounts(chapter,entry.date,entered,growth));
-  // Changing a definition can change the visible words in other chapters.
-  // Those are changes in growth only, never newly typed words.
-  let total=growth;
-  if(others.length && (chapter.text.includes(']:') || text.includes(']:'))){
-    const before=bookDefinitions([chapter.text],definitions);
-    const after=bookDefinitions([text],definitions);
-    // Destinations don't affect the prose. Only a new or missing label can.
-    const changed=before.size!==after.size || [...before.keys()].some(id=>!after.has(id));
-    if(changed)for(const other of others){
-      if(!other.text.includes('['))continue;
-      const delta=chapterSize(other,after)-chapterSize(other,before);
-      if(!delta)continue;
-      Object.assign(other,changeCounts(other,entry.date,0,delta));
-      total+=delta;
-    }
+// A direct link can open a chapter without first visiting the Library.
+// Prime the same counts before the editor accepts input on either route.
+export function prepareManuscript(project: Project, chapter: Chapter) {
+  projectSize(project);
+  return otherDefinitions(project,project.chapters.filter(c=>c!==chapter));
+}
+
+
+// Changes to one chapter can affect reference labels in another. Reuse
+// projections only while the source, date and those definitions agree.
+const projections=new WeakMap<Chapter,{runs:Chapter['origins'],date:string,bank?:WordSet,count:Count,result:ReturnType<typeof projected>}>();
+function projection(c:Chapter,date:string,defs:Definitions,bank?:WordSet){
+  const cached=projections.get(c);
+  if(cached && cached.runs===c.origins && cached.date===date && matchesCount(cached.count,c.text,defs) &&
+      (cached.bank===bank || Object.values(c.ids??{}).every(([id])=>cached.bank?.[id]===bank?.[id]))){
+    cached.bank=bank;
+    return cached.result;
   }
-  chapter.text=text;
-  changeManuscript(entry,project,entered,total,now,previousInput);
+  const count=chapterCount(c,defs);
+  const result=projected(c,date,defs,bank);
+  projections.set(c,{runs:c.origins,date,bank,count,result});
+  return result;
 }
-
-// Moving chapter boundaries divides the existing counters in proportion
-// to the prose. A split inside a word adds a fragment to growth alone.
-function repartition(before: Chapter[], after: Chapter[], project: Project, entry: Entry, now: number, oldDefs: Definitions, newDefs: Definitions, restored=0) {
-  let entered=0, growth=0, past=0, original=0;
-  for(const chapter of before){
-    const old=counters(chapter,entry.date);
-    entered+=old.entered;
-    growth+=old.growth;
-    past+=old.past;
-    original+=chapterSize(chapter,oldDefs);
-  }
-  const sizes=after.map(c=>chapterSize(c,newDefs));
-  let remaining=sizes.reduce((sum,n)=>sum+n,0);
-  const change=remaining-original;
-  const added=restored?smallAddition(change,restored):0;
-  entered+=added;
-  growth+=change;
-  after.forEach((chapter,i)=>{
-    const size=sizes[i]??0;
-    const share=(n: number)=>remaining?Math.round(n*size/remaining):n;
-    const portion={entered:share(entered),growth:share(growth),past:share(past)};
-    Object.assign(chapter,creditFields(entry.date,portion));
-    entered-=portion.entered;
-    growth-=portion.growth;
-    past-=portion.past;
-    remaining-=size;
-  });
-  if(change)changeManuscript(entry,project,added,change,now);
+function dailyBase(item:Chapter|Project,date:string){
+  return item.credit?.date===date?item.credit.base??0:0;
 }
-
-export function splitChapter(chapter: Chapter, next: Chapter, at: number, project: Project, entry: Entry, parts?: readonly [string,string]) {
-  prepareChapter(project,chapter,entry.date);
-  const before={...chapter};
-  const definitions=bookDefinitions(project.chapters.map(c=>c.text));
-  [chapter.text,next.text]=parts??[chapter.text.slice(0,at),chapter.text.slice(at)];
-  repartition([before],[chapter,next],project,entry,Date.now(),definitions,definitions);
+function subtotal(date:string,base:number,live:number,activity=live,baseActivity=base,starts?:WordSet){
+  const credit:Credit={date,words:base+live};
+  if(base)credit.base=base;
+  if(baseActivity!==base)credit.baseActivity=baseActivity;
+  if(activity+baseActivity!==credit.words)credit.activity=activity+baseActivity;
+  if(starts && Object.keys(starts).length)credit.live=starts;
+  return credit;
 }
-
-// Joining preserves word boundaries. Even an empty chapter can carry a
-// deficit from earlier today or a count from previous days.
-export function joinChapters(chapter: Chapter, next: Chapter, date: string) {
-  const a=counters(chapter,date), b=counters(next,date);
-  chapter.text=combineChapters([chapter.text,next.text].filter(Boolean));
-  Object.assign(chapter,creditFields(date,{entered:a.entered+b.entered,growth:a.growth+b.growth,past:a.past+b.past}));
-}
-
-// Count the restored span, excluding the unchanged words on either end.
-// A large replacement can grow the document by only a few words.
-function restoreSize(before: string, after: string, oldDefs?: Definitions, newDefs?: Definitions) {
-  const old=words(before,oldDefs), next=words(after,newDefs);
-  const shared=Math.min(old.length,next.length);
-  let start=0, end=0;
-  while(start<shared && old[start]===next[start])start++;
-  while(end<shared-start && old.at(-1-end)===next.at(-1-end))end++;
-  return {growth:next.length-old.length, restored:next.length-start-end, size:next.length};
-}
-
-// Compare a split and a merge in the same direction. A surviving chapter
-// must have given some of its prose to a new ID. Ignore changes in markup.
-function movedBoundary(whole: Chapter[], split: Chapter[], oldDefs: Definitions, newDefs: Definitions) {
-  if(whole.length===split.length)return false;
-  if(whole.length>split.length)return movedBoundary(split,whole,newDefs,oldDefs);
-  const originals=new Map(whole.map(c=>[c.id,c]));
-  const fragments=split.filter(c=>!originals.has(c.id)).map(c=>words(c.text,newDefs).join(' ')).filter(Boolean);
-  return split.some(c=>{
-    const old=originals.get(c.id);
-    if(!old || chapterSize(old,oldDefs)<=chapterSize(c,newDefs))return false;
-    const source=' '+words(old.text,oldDefs).join(' ')+' ';
-    return fragments.some(part=>source.includes(' '+part+' '));
-  });
-}
-
-export function restoreChapters(entry: Entry, project: Project, chapters: Chapter[], now=Date.now()) {
-  const oldDefs=bookDefinitions(project.chapters.map(c=>c.text));
-  const newDefs=bookDefinitions(chapters.map(c=>c.text));
-  const previous=new Map(project.chapters.map(c=>[c.id,c]));
-  const removed=new Map(project.removedChapters?.filter(c=>c.credit.date===entry.date).map(c=>[c.id,c]));
-  const unchanged=new Set(chapters.filter(c=>previous.get(c.id)?.text===c.text &&
-    chapterSize(c,oldDefs)===chapterSize(c,newDefs)).map(c=>c.id));
-  const before=project.chapters.filter(c=>!unchanged.has(c.id));
-  let retained=chapters.some(c=>removed.has(c.id));
-  // Even an unchanged chapter can hold a merged chapter's history. Restore
-  // only past credit that hasn't already been carried into the live book.
-  let available=project.written===undefined?Infinity:counters(project,entry.date).past;
-  for(const c of [...project.chapters,...removed.values()])available-=counters(c,entry.date).past;
-  project.chapters=chapters.map(snapshot=>{
-    const {id,title,text}=snapshot;
-    const old=previous.get(id)??removed.get(id);
-    removed.delete(id);
-    if(old)return {...old,id,title,text};
-    const written=Math.max(0,Math.min(available,counters(snapshot,entry.date).past));
-    if(written)retained=true;
-    available-=written;
-    return {id,title,text,written};
-  });
-  const after=project.chapters.filter(c=>!unchanged.has(c.id));
-  // A split or merge can also revise the prose. A surviving chapter already
-  // carries the old counters, so divide them again instead of adding the
-  // snapshot's lifetime totals to them. A returning chapter with retained
-  // counters or recovered history still owns its own balance.
-  const sameText=before.length && after.length && before.map(c=>c.text).join('')===after.map(c=>c.text).join('');
-  if(!retained && (sameText || movedBoundary(before,after,oldDefs,newDefs))){
-    const incoming=sameText?0:after.reduce((n,c)=>n+restoreSize(previous.get(c.id)?.text??'',c.text,oldDefs,newDefs).restored,0);
-    repartition(before,after,project,entry,now,oldDefs,newDefs,incoming);
-  }else if(before.length || after.length){
-    let growth=0, restored=0;
-    const changes=after.map(chapter=>{
-      const change=restoreSize(previous.get(chapter.id)?.text??'',chapter.text,oldDefs,newDefs);
-      growth+=change.growth;
-      restored+=change.restored;
-      return {chapter,delta:change.growth};
-    });
-    // Treat a missing chapter as empty until the day changes. Keep only
-    // its counters so restoring another version can reuse its opening size.
-    const incoming=new Set(after.map(c=>c.id));
-    for(const chapter of before)if(!incoming.has(chapter.id)){
-      const delta=-chapterSize(chapter,oldDefs);
-      removed.set(chapter.id,{id:chapter.id,...changeCounts(chapter,entry.date,0,delta)});
-      growth+=delta;
+function summarize(entry:Entry,p:Project,chapters=p.chapters,defs=bookDefinitions(chapters),changed:Chapter[]=[]){
+  const date=entry.date,liveDate=entry.survivors?'':date,activity=new Map<string,number>();
+  // Main tracked the book independently. A cut between chapters may
+  // leave part of its balance with no chapter, even after a restore.
+  let words=0,written=p.frozen??0;
+  for(const c of chapters){
+    owners.set(c,p);
+    const result=projection(c,liveDate,defs,p.bank);
+    c.tokens=result.tokens;
+    words+=result.live;
+    let own=result.live;
+    for(const [id,n] of result.activity){
+      activity.set(id,(activity.get(id)??0)+n);
+      own-=n;
     }
-    for(const {chapter,delta} of changes){
-      Object.assign(chapter,changeCounts(chapter,entry.date,sameText?0:smallAddition(delta,restored),delta));
-    }
-    changeManuscript(entry,project,sameText?0:smallAddition(growth,restored),growth,now);
+    if(result.live)activity.set(c.id,(activity.get(c.id)??0)+own);
+    const total=(c.frozen??0)+result.past+result.live;
+    if(total || c.written!==undefined || changed.includes(c))c.written=total;
+    written+=result.past+result.live;
   }
-  if(removed.size)project.removedChapters=[...removed.values()];
-  else delete project.removedChapters;
+  for(const c of chapters){
+    if(c.credit?.date!==date && !activity.has(c.id) && !changed.includes(c))continue;
+    const result=projection(c,liveDate,defs,p.bank),base=dailyBase(c,date);
+    const original=c.credit?.date===date?c.credit.baseActivity:undefined;
+    c.credit=subtotal(date,base,result.live,activity.get(c.id)??0,original,result.starts);
+  }
+  p.credit=subtotal(date,dailyBase(p,date),words);
+  p.written=written;
+  if(entry.survivors)return;
+  const books=entry.manuscripts??={};
+  if(words)books[p.id]=words;
+  else delete books[p.id];
+  entry.projectWords=manuscriptGrowth(entry);
 }
 
-export function restoreEntry(entry: Entry, text: string, now=Date.now()) {
-  const {growth,restored,size}=restoreSize(entry.text,text);
-  const prior=dailyCount(entry,size-growth);
-  addEntered(entry,smallAddition(growth,restored),size-growth);
-  entry.text=text;
-  const count=dailyCount(entry,size);
-  if(prior!==count)recordProgress(entry,count,now);
-}
-
-// A file is one import, even when headings divide it into short chapters.
-export function importProject(entry: Entry, project: Project, now=Date.now()) {
-  const definitions=bookDefinitions(project.chapters.map(c=>c.text));
-  const sizes=project.chapters.map(c=>chapterSize(c,definitions));
-  const growth=sizes.reduce((sum,n)=>sum+n,0);
-  if(!growth)return false;
-  const entered=smallAddition(growth);
-  project.chapters.forEach((chapter,i)=>{
-    const size=sizes[i]??0;
-    Object.assign(chapter,changeCounts(chapter,entry.date,entered?size:0,size));
-  });
-  changeManuscript(entry,project,entered,growth,now);
+// Credit and vocabulary always describe the actual text. Only permanent
+// awards wait for the writer to finish the current paragraph.
+const pending=new WeakMap<Omit<Entry,'timeline'>,{from:number,to:number,count:number}>();
+export const holdingProgress=(e:Omit<Entry,'timeline'>)=>pending.has(e);
+export function settleProgress(entry:Entry,caret?:number){
+  const block=pending.get(entry);
+  if(!block || caret!==undefined && caret>=block.from && caret<=block.to)return false;
+  pending.delete(entry);
+  typing.delete(entry);
+  const count=dailyCount(entry),now=entry.timeline.at(-1)?.[0]??Date.now();
+  advance(entry,count,now);
+  if(entry.sessionTimeline && count>block.count)
+    sample(entry.sessionTimeline,now,(entry.sessionTimeline.at(-1)?.[1]??0)+count-block.count);
   return true;
 }
 
-export function recordImport(entry: Entry, now=Date.now()) {
-  const size=countWords(entry.text);
-  entry.entered=smallAddition(size);
-  entry.peakWords=0;
-  if(entry.entered)recordProgress(entry,dailyCount(entry,size),now);
+function unfinished(text:string,old:string,range:ReturnType<typeof spliceRange>,held:boolean,defs?:Definitions){
+  const {start,end,after:at}=range;
+  const left=at<2?-1:text.lastIndexOf('\n\n',at-2),right=text.indexOf('\n\n',at);
+  const from=left<0?0:left+2,to=right<0?text.length:right;
+  const block=text.slice(from,to);
+  if(/^ {0,3}(?:~~~|```)/.test(block))return;
+  // Removing a delimiter can expose the whole old destination, even
+  // when no recognizable syntax remains on the edited side.
+  if(end>start && /[\[\](:]/.test(old.slice(start,end)) &&
+      /\](?:\(|\[|:)/.test(old.slice(from,to+old.length-text.length)))return {from,to};
+  // Ordinary typing before the first marker needs no extra Markdown pass.
+  if(!held && !/[\[<&*]/.test(text.slice(from,at)))return;
+  // A complete destination, title or definition is absent from the
+  // reader's prose. Look on both sides of a correction, including []:.
+  if(block.includes('][') && text.includes(']:'))defs=bookDefinitions([text],defs);
+  const visible=bodyText(block,defs);
+  if(block.includes(']:') && /^\s*\[[^\n]*\]:/m.test(visible) ||
+      /\]\(|\]\[|\[\^[^\s\]]*$/m.test(visible) ||
+      /^\s*\[[^\]]*$/.test(visible) || /(?:<[^<>]*|&#?[\da-z]+)$/i.test(visible) ||
+      /\p{L}\*+\p{L}[^*]*$/u.test(visible) || /[-*+] \[x\]?\s*$/i.test(block))return {from,to};
 }
 
-export function recordEdit(entry: Entry, text: string, now: number, previousInput=0, inputType='', data?: string | null, selection?: EditSelection) {
-  const {size,before,entered}=measureEdit(entry,entry,text,inputType,data,selection);
-  addEntered(entry,entered,before);
+const typing=new WeakMap<Entry,{doc:Entry|Chapter,at:number,peak:number,completed:boolean,sessionBase?:number}>();
+function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string|null,selection?:EditSelection,defs?:Definitions){
+  const original=doc.text;
+  const range=spliceRange(original,text,selection,type),{start,after}=range;
+  const paste=/^insertFrom(Paste|Drop)/.test(type);
+  let kind:OriginKind='pasted';
+  if(!selection?.internal && paste){
+    let incoming=data??text.slice(start,after);
+    const first=incoming.search(/\S/);
+    if(first>=0 && listMarkers(incoming).get(first)===1 && !listMarkers(text,defs).has(start+first))
+      incoming=literalMarker(incoming);
+    if(countWords(incoming,defs)<PASTE_WORDS){
+      kind='short paste';
+      const markers=listMarkers(incoming);
+      if(markers.size){
+        const origins:OriginRun[]=[];
+        let at=0;
+        for(const index of markers.keys()){
+          const marker=/^\d+[.)]/.exec(incoming.slice(index))?.[0];
+          if(!marker)continue;
+          if(index>at)origins.push([at,index,kind,entry.date]);
+          at=index+marker.length;
+          origins.push([index,at,'pasted']);
+        }
+        if(at<incoming.length)origins.push([at,incoming.length,kind,entry.date]);
+        const ids:NonNullable<Entry['ids']>={};
+        for(const [i,run] of origins.entries())if(run[3])ids[i]=[crypto.randomUUID(),0];
+        selection={start,end:start+original.length-text.length+incoming.length,...selection,origins,ids};
+      }
+    }
+  }else if(!selection?.internal && /^insert(FromDictation|DictationText)$/.test(type))kind='dictated';
+  else if(!selection?.internal && (!type || /^insert(Text|FromComposition|CompositionText|Paragraph|LineBreak)$/.test(type)))kind='typed';
+  const date=kind==='pasted'?undefined:entry.date;
+  const last=typing.get(entry);
+  const continuing=last?.doc===doc && last.at===start?last:undefined;
+  const block=unfinished(text,original,range,holdingProgress(entry),defs);
+  if(block && !entry.survivors)pending.set(entry,{...block,count:pending.get(entry)?.count??dailyCount(entry)});
+  else pending.delete(entry);
+  const result=transform(doc,text,kind,date,selection,data,defs,type);
+  setOrigins(doc,result);
+  doc.text=text;
+  typing.delete(entry);
+  if(selection?.restore || selection?.ids)
+    uniqueSource(doc,otherDocuments(entry,'id' in doc?doc:undefined));
+  // Once the writer leaves the paragraph, later syntax can change the
+  // visible count but cannot retract that paragraph's settled peak.
+  if(kind==='typed' && text.length>original.length && !text.slice(Math.max(0,start-1),after).includes('\n\n')){
+    typing.set(entry,{doc,at:after,peak:continuing?.peak??entry.peakWords,
+      completed:continuing?.completed??(entry.completedAt!=null),sessionBase:continuing?.sessionBase});
+  }
+  return kind;
+}
+
+function progress(entry:Entry,doc:Entry|Chapter,now:number,previousInput:number,prior:number,kind:OriginKind,
+    type:string,selection?:EditSelection){
+  const count=dailyCount(entry);
+  if(entry.survivors)return count;
+  if(selection?.internal && /^(insertReplacementText|historyUndo|historyRedo)$/.test(type)){
+    recordBalance(entry,now);
+    return count;
+  }
+  if(!doc.text.trim() && !entry.projectWords && entry.startedAt==null)return count;
+  const run=typing.get(entry);
+  if(run && count<entry.peakWords && entry.peakWords>run.peak){
+    entry.peakWords=Math.max(run.peak,count);
+    if(!run.completed && entry.peakWords<entry.goal){
+      entry.completedAt=entry.timeTo750Ms=null;
+      delete entry.breaksAtGoal;
+    }
+  }
+  const change=holdingProgress(entry) || kind==='pasted' || selection?.restore?0:count-prior;
+  return recordProgress(entry,count,now,previousInput,change);
+}
+
+function settlePage(e:Entry){
+  if(!e.origins)return;
+  const {starts,live,tokens}=projected(e,e.date);
+  e.tokens=tokens;
+  if(e.survivors)return;
+  e.pageWords=live;
+  if(live)e.live=starts;
+  else delete e.live;
+  liveCounts.set(e.origins,{text:e.text,date:e.date,live});
+}
+
+export function recordEdit(entry:Entry,text:string,now:number,previousInput=0,inputType='',data?:string|null,selection?:EditSelection){
+  migrateCredit(entry,[]);
+  if(entry.text===text && selection?.start===selection?.end && !selection?.restore)return dailyCount(entry);
+  const prior=pending.get(entry)?.count??dailyCount(entry);
+  const kind=edit(entry,entry,text,inputType,data,selection);
+  settlePage(entry);
+  return progress(entry,entry,now,previousInput,prior,kind,inputType,selection);
+}
+
+export function recordManuscriptEdit(entry:Entry,project:Project,chapter:Chapter,text:string,now:number,inputType='',
+    data?:string|null,previousInput=0,selection?:EditSelection){
+  prepare(entry,project);
+  const prior=pending.get(entry)?.count??dailyCount(entry);
+  const other=otherDefinitions(project,project.chapters.filter(c=>c!==chapter));
+  const kind=edit(entry,chapter,text,inputType,data,selection,other);
+  if(selection?.ids || selection?.restore)inheritBank(entry,project,chapter);
+  const defs=chapter.text.includes(']:')?bookDefinitions([chapter],other):other;
+  summarize(entry,project,project.chapters,defs,[chapter]);
+  progress(entry,chapter,now,previousInput,prior,kind,inputType,selection);
+}
+
+export function replaceChapters(entry:Entry,project:Project,changes:ReadonlyMap<string,string>,now=Date.now(),
+    plan?:ReadonlyMap<string,Pick<EditSelection,'matches'|'replacement'>>){
+  prepare(entry,project);
+  pending.delete(entry);
+  typing.delete(entry);
+  const changed:Chapter[]=[],defs=bookDefinitions(project.chapters);
+  for(const c of project.chapters){
+    const text=changes.get(c.id);
+    if(text===undefined || text===c.text)continue;
+    const selection={...spliceRange(c.text,text),internal:true,...plan?.get(c.id)};
+    setOrigins(c,transform(c,text,'pasted',undefined,selection,null,defs));
+    c.text=text;
+    changed.push(c);
+  }
+  if(changed.length){
+    summarize(entry,project,project.chapters,undefined,changed);
+    recordBalance(entry,now);
+  }
+  return changed.map(c=>c.id);
+}
+
+function split(project:Project,chapter:Chapter,parts:Chapter[],starts:number[],entry:Entry){
+  const chapters=project.chapters.flatMap(c=>c===chapter?parts:[c]);
+  const defs=bookDefinitions(chapters),before=chapterSize(chapter,defs);
+  // Apportion a legacy balance by the saved location hints when known,
+  // otherwise by visible size. Rounding cumulative shares conserves the sum.
+  const weights=parts.map(part=>projection(part,entry.date,defs,project.bank).legacy);
+  if(!weights.some(Boolean))parts.forEach((part,i)=>{weights[i]=chapterSize(part,defs);});
+  const total=weights.reduce((a,b)=>a+b,0),base=dailyBase(chapter,entry.date);
+  let at=0;
+  for(const [i,part] of parts.entries()){
+    if(i)part.split={from:chapter.id,date:entry.date,at:starts[i]??0,before,words:chapterSize(part,defs)};
+    const end=at+(weights[i]??0);
+    const share=(n:number)=>total?Math.round(end*n/total)-Math.round(at*n/total):i?0:n;
+    part.frozen=share(chapter.frozen??0);
+    if(base)part.credit=subtotal(entry.date,share(base),0,0,i?0:chapter.credit?.baseActivity??base);
+    at=end;
+  }
+  summarize(entry,project,chapters,defs,parts);
+}
+export function applySplit(project:Project,chapter:Chapter,parts:Chapter[],starts:number[],entry:Entry){
+  prepare(entry,project);
+  splitSceneTyping(chapter,parts,starts,entry.date,chapter.text.includes(']:')?bookDefinitions(project.chapters):undefined);
+  split(project,chapter,parts,starts,entry);
+}
+export function splitChapter(chapter:Chapter,next:Chapter,at:number,project:Project,entry:Entry,parts?:readonly [string,string]){
+  const [left,right]=parts??[chapter.text.slice(0,at),chapter.text.slice(at)];
+  // Moving a definition can turn the next paragraph into literal code.
+  // Compare the reader's blocks, links and shared notes before assigning credit.
+  const references=chapter.text.includes('[');
+  if(parts || references){
+    const chapters=references?project.chapters:[chapter];
+    const before=chapters.map(c=>c.text);
+    const after=chapters.flatMap(c=>c===chapter?[left,right]:[c.text]);
+    if(renderMarkdown(before)!==renderMarkdown(after))
+      throw Error('Move the cursor to the start of another paragraph to keep the text and formatting intact.');
+  }
+  prepare(entry,project);
+  const first={...chapter,text:left};
+  next.text=right;
+  const defs=bookDefinitions(project.chapters);
+  splitTyping(chapter,first,next,at,entry.date,defs);
+  // Splitting through a single word must not manufacture a second award.
+  if(chapterSize(first,defs)+chapterSize(next,defs)>chapterSize(chapter,defs)){
+    const word=next.text.matchAll(wordPattern).next().value;
+    if(word)setOrigins(next,transform(next,next.text,'pasted',undefined,{start:word.index,end:word.index+word[0].length}));
+  }
+  split(project,chapter,[first,next],[0,at],entry);
+  Object.assign(chapter,first);
+  if(!first.ids)delete chapter.ids;
+  if(!first.sources)delete chapter.sources;
+}
+
+export function joinChapters(chapter: Chapter, next: Chapter, date: string, chapters: readonly Chapter[] = [chapter,next],project=owners.get(chapter)) {
+  const index=chapters.indexOf(chapter);
+  if(index<0 || chapters[index+1]!==next)throw Error('These chapters are no longer adjacent.');
+  // A list can absorb an indented paragraph as a hidden definition.
+  // Check the joined Markdown before changing either chapter.
+  const text=joinChapterText(chapters,index), definitions=bookDefinitions(chapters);
+  const left=chapterCount(chapter,definitions), right=chapterCount(next,definitions);
+  const joined=measure(text,bookDefinitions([...chapters.slice(0,index),text,...chapters.slice(index+2)]));
+  const visible=(s: string)=>s.trim().replace(/\s+/g,' ');
+  if(joined.count!==left.count+right.count || visible(joined.body)!==visible(left.body+' '+right.body))
+    throw Error('Couldn’t join safely. Markdown would change the text. Check the lines where the chapters meet.');
+  const ids=new Set([...(chapter.joinedIds??[]),...(next.joinedIds??[]),next.id]);
+  ids.delete(chapter.id);
+  chapter.joinedIds=[...ids].slice(-10000);
+  migrateChapter(chapter,definitions);
+  migrateChapter(next,definitions);
+  if(project)closeDay(project,date);
+  chapter.frozen=(chapter.frozen??0)+(next.frozen??0);
+  const base=dailyBase(chapter,date)+dailyBase(next,date);
+  const baseActivity=chapter.credit?.date===date?chapter.credit.baseActivity??chapter.credit.base??0:0;
+  joinTyping(chapter,next,text,date);
+  chapter.text=text;
+  const entry=project && writingDay.get(project);
+  const result=projected(chapter,entry?.date===date && entry.survivors?'':date,definitions,project?.bank);
+  chapter.tokens=result.tokens;
+  const activity=result.live-[...result.activity].reduce((n,[id,count])=>n+(id===chapter.id?0:count),0);
+  chapter.credit=subtotal(date,base,result.live,activity,baseActivity,result.starts);
+  chapter.written=chapter.frozen+result.past+result.live;
+}
+
+export function restoreChapters(entry:Entry,project:Project,chapters:Chapter[],now=Date.now()){
+  prepare(entry,project);
+  pending.delete(entry);
+  typing.delete(entry);
+  const previous=new Map(project.chapters.map(c=>[c.id,c]));
+  const incoming=new Set(chapters.map(c=>c.id));
+  const removed=new Map(project.removedChapters?.map(c=>[c.id,c]));
+  const defs=bookDefinitions(chapters);
+  // A snapshot records the distribution of the legacy floor at its own
+  // boundaries. A later joined balance must never be applied to that layout.
+  const other=[...otherDocuments(entry,undefined,project)];
+  let remaining=project.frozen??0;
+  project.chapters=chapters.map(snapshot=>{
+    const c={...snapshot};
+    migrateChapter(c,defs);
+    if(!Array.isArray(snapshot.origins)){
+      // A version from before migration may have completely different
+      // counters. Only the floor saved for this ID at upgrade can apply.
+      const floor=project.legacyFloors?.[c.id];
+      const base=floor?.date===entry.date?floor.base??0:0;
+      c.frozen=floor?.words??0;
+      c.credit=subtotal(entry.date,base,0,0,floor?.date===entry.date?floor.baseActivity:undefined);
+    }
+    c.frozen=Math.min(remaining,c.frozen??0);
+    remaining-=c.frozen;
+    uniqueSource(c,other);
+    inheritBank(entry,project,c);
+    other.push(c);
+    removed.delete(c.id);
+    if(c.split && !incoming.has(c.split.from))delete c.split;
+    return c;
+  });
+  for(const old of previous.values()){
+    if(incoming.has(old.id))continue;
+    if(project.chapters.some(c=>c.joinedIds?.includes(old.id) ||
+        old.split?.from===c.id && c.text!==previous.get(c.id)?.text))continue;
+    // Old stores use these tombstones to retain dated deletion activity.
+    // They are never a source of credit when a chapter reappears.
+    removed.set(old.id,{id:old.id,written:Math.max(0,old.written??0),credit:{date:entry.date,words:0}});
+  }
+  if(removed.size)project.removedChapters=[...removed.values()];
+  else delete project.removedChapters;
+  const changed=project.chapters.filter(c=>{
+    const old=previous.get(c.id);
+    return !old || old.text!==c.text || c.frozen!==old.frozen || c.written!==old.written || old.credit?.date===entry.date;
+  });
+  summarize(entry,project,project.chapters,defs,changed);
+  recordBalance(entry,now);
+}
+
+export function restoreEntry(entry:Entry,text:string,now=Date.now(),origins?:OriginRun[],ids?:Entry['ids']){
+  migrateCredit(entry,[]);
+  pending.delete(entry);
+  typing.delete(entry);
   entry.text=text;
-  if(!text.trim() && !entry.projectWords && entry.startedAt==null)return dailyCount(entry,size);
-  return recordProgress(entry,dailyCount(entry,size),now,previousInput);
+  entry.origins=origins??uniform(text,'legacy');
+  if(ids)entry.ids=ids;else delete entry.ids;
+  uniqueSource(entry,otherDocuments(entry));
+  settlePage(entry);
+  recordBalance(entry,now);
+}
+export function importProject(entry:Entry,project:Project){
+  delete project.bank;
+  delete project.legacyFloors;
+  const size=projectSize(project);
+  for(const c of project.chapters){
+    c.origins=uniform(c.text,'imported');
+    delete c.tokens;
+    c.frozen=c.written=0;
+    c.credit={date:entry.date,words:0};
+    delete c.sources;
+    delete c.ids;
+    delete c.typed;
+    delete c.importRanges;
+    delete c.writing;
+  }
+  project.credit={date:entry.date,words:0};
+  project.frozen=project.written=0;
+  return size>0;
+}
+export function recordImport(entry:Entry){
+  entry.origins=uniform(entry.text,'imported');
+  delete entry.tokens;
+  delete entry.survivors;
+  delete entry.ids;
+  delete entry.pageWords;
+  delete entry.live;
+  entry.badgeActiveMs=entry.peakWords=0;
 }
 
-function recordProgress(entry: Entry, count: number, now: number, previousInput=0) {
+function sample(timeline:TimelinePoint[],now:number,count:number) {
+  // Keep both ends of each minute so the pause before typing resumed
+  // doesn't grow by up to a minute as the writer continues.
+  const sameMinute=(p?:TimelinePoint)=>p && Math.floor(p[0]/60000)===Math.floor(now/60000);
+  if(timeline.at(-1)?.[0]===now || (sameMinute(timeline.at(-1)) && sameMinute(timeline.at(-2))))timeline[timeline.length-1]=[now,count];
+  else if(timeline.length<5000)timeline.push([now,count]);
+}
+function sessionSamples(timeline:TimelinePoint[]):TimelinePoint[]{
+  let peak=0;
+  return timeline.map(([time,n])=>[time,peak=Math.max(peak,n)]);
+}
+// A restore or replacement changes the pace chart, but isn't a writing
+// sample. Keep it out of hourly gains, writing runs and break timing.
+function recordBalance(entry:Entry,now:number){
+  const count=dailyCount(entry);
+  if(entry.survivors || count===(entry.timeline.at(-1)?.[1]??0))return;
+  entry.sessionTimeline??=sessionSamples(entry.timeline);
+  sample(entry.timeline,now,count);
+}
+function recordProgress(entry:Entry,count:number,now:number,previousInput:number,change:number) {
   entry.startedAt ??= now;
-  const prev = previousInput || (entry.timeline.at(-1)?.[0] ?? entry.startedAt);
+  const prev = previousInput || ((entry.sessionTimeline??entry.timeline).at(-1)?.[0] ?? entry.startedAt);
   const pause = Math.max(0,now - prev);
   if (pause >= 180000) entry.breaks++;
-  else if (previousInput) entry.activeMs += pause;
+  else if (previousInput) {
+    entry.activeMs += pause;
+    if(entry.badgeActiveMs!==undefined)entry.badgeActiveMs+=pause;
+  }
+  // A cut followed by fresh input can earn the same level of credit
+  // in another sitting. Undo and restored text add no entered words.
+  entry.sessionTimeline??=sessionSamples(entry.timeline);
+  let prior=entry.sessionTimeline.at(-1)?.[1]??0;
+  const run=typing.get(entry);
+  if(run)run.sessionBase??=prior;
+  if(change<0 && run?.sessionBase!==undefined){
+    // Newly recognized syntax can span samples. Retract its gains
+    // only as far back as this uninterrupted sequence of insertions.
+    prior=Math.max(run.sessionBase,prior+change);
+    for(let i=entry.sessionTimeline.length-1;i>=0;i--){
+      const point=entry.sessionTimeline[i];
+      if(!point || point[1]<=prior)break;
+      entry.sessionTimeline[i]=[point[0],prior];
+    }
+  }
+  sample(entry.sessionTimeline,now,prior+Math.max(0,change));
+  sample(entry.timeline,now,count);
+  if(!holdingProgress(entry))advance(entry,count,now);
+  return count;
+}
+function advance(entry:Entry,count:number,now:number){
   const previousPeak=entry.peakWords;
-  entry.peakWords = Math.max(count,previousPeak);
-  const point: TimelinePoint = [now,count];
-  const last = entry.timeline.at(-1);
-  if (last && Math.floor(last[0]/60000) === Math.floor(now/60000)) entry.timeline[entry.timeline.length-1] = point;
-  else if (entry.timeline.length < 5000) entry.timeline.push(point);
+  entry.peakWords=Math.max(count,previousPeak);
   if (entry.completedAt==null && previousPeak < entry.goal && count >= entry.goal) {
     entry.completedAt = now;
     entry.timeTo750Ms = entry.activeMs;
     entry.breaksAtGoal = entry.breaks;
   }
-  return count;
 }
-export function points(entries: Entries, day: string) {
-  function base(d: string) {
+export function points(entries: Entries, day: string, count?: number, history?: Map<string,HabitRow>) {
+  function base(d: string, measured?: number) {
     const e = entries.get(d);
-    if (done(e)) return 2;
-    return e && dailyCount(e)>=Math.min(100,e.goal) ? 1 : 0;
+    if (!e) return 0;
+    const total=measured ?? history?.get(d)?.count ?? dailyCount(e);
+    return metGoal(e,total) ? 2 : total>=Math.min(100,e.goal) ? 1 : 0;
   }
-  const b = base(day);
+  const b = base(day,count);
   return b + (b>0 ? base(shift(day,-1)) : 0) + (b===2 ? base(shift(day,-2)) : 0);
 }
-export function streaks(entries: Entries, today: string) {
-  const dates = [...entries.values()].filter(e=>done(e) && e.date<=today).map(e=>e.date).sort();
+// The summary already has the dates that met their goal in calendar order.
+export function streaks(dates: string[], today: string) {
   let current = 0, longest = 0, previous;
   for (const day of dates) {
     current = previous && shift(previous,1)===day ? current+1 : 1;

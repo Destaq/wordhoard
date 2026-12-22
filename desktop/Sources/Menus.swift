@@ -23,6 +23,8 @@ extension AppDelegate {
         let app = menu("Wordhoard")
         app.item("About Wordhoard", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         app.addItem(.separator())
+        app.item("Settings…", #selector(showSettings), ",").target = self
+        app.addItem(.separator())
         app.item("Hide Wordhoard", #selector(NSApplication.hide(_:)), "h")
         app.item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
         app.item("Show All", #selector(NSApplication.unhideAllApplications(_:)))
@@ -67,6 +69,7 @@ extension AppDelegate {
         NSApp.helpMenu = help
     }
 
+    @objc private func showSettings(_ sender: NSMenuItem) { native.openSettings() }
     @objc private func reloadPage(_ sender: NSMenuItem) {
         if privacy?.isCovered != true { finishWriting() }
     }

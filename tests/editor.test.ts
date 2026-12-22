@@ -44,6 +44,12 @@ test('things that only look like emphasis stay plain', () => {
     assert.doesNotMatch(renderLine(line).html, /<(em|strong)>/, line)
 })
 
+test('one line with more inline runs than the argument limit can be split and deleted', () => {
+  const text = '**word** '.repeat(70_000)
+  assert.equal(editMarkdown(text, text.length, text.length, '\n').text, text + '\n')
+  assert.equal(editMarkdown(text, 0, text.length, '').text, '')
+})
+
 test('block kinds', () => {
   assert.equal(renderLine('# Title').kind, 'ln h1')
   assert.equal(renderLine('### Small').kind, 'ln h3')
@@ -459,6 +465,7 @@ test('straight, curly and Czech quotes hug replacements but stay separated from 
 function writer(t: TestContext, beforeEdit?: () => void) {
   class TextNode { data = '' }
   class Control extends EventTarget {
+    dataset: Record<string,string> = {}
     classList = {contains: () => false, toggle() {}}
     children = []
     childNodes = [new TextNode()]
@@ -475,7 +482,9 @@ function writer(t: TestContext, beforeEdit?: () => void) {
       Object.assign(this, {inputType: init.inputType, data: init.data, isComposing: init.isComposing})
     }
   }
-  const document = Object.assign(new EventTarget(), {createElement: () => new Control(), getSelection: () => null})
+  const document = Object.assign(new EventTarget(), {
+    createElement: () => new Control(), createDocumentFragment: () => new Control(), getSelection: () => null,
+  })
   for (const [key, value] of Object.entries({document, Text: TextNode, InputEvent: EditEvent, HTMLInputElement: Control})) {
     const original = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, {value, configurable: true})
@@ -483,7 +492,7 @@ function writer(t: TestContext, beforeEdit?: () => void) {
   }
   // The DOM tests exercise sanitization with a browser DOM.
   Object.assign(purify, {sanitize: (html: string) => html})
-  const editor = createEditor(undefined, [], beforeEdit), entry = blankEntry('2026-12-21')
+  const entry = blankEntry('2026-12-21'), editor = createEditor(undefined, [], beforeEdit, undefined, () => entry)
   editor.addEventListener('input', ev => recordEdit(entry, editor.value, 1, 0, ev.inputType, ev.data, editor.selectionBeforeInput))
   function transfer(action: string, data = new Map<string,string>(), target: EventTarget = editor) {
     const clipboard = {getData: (type: string) => data.get(type) ?? '', setData: (type: string, text: string) => data.set(type, text)}
@@ -503,11 +512,13 @@ test('typed and dictated replacements use the selection before native input', t 
     editor.dispatchEvent(new InputEvent('beforeinput', {inputType, data}))
     editor.textContent = data + editor.value.slice(4)
     editor.dispatchEvent(new InputEvent('input', {inputType, data}))
-    assert.equal(dailyCount(entry), i + 1, inputType)
+    assert.equal(dailyCount(entry), 1, inputType)
+    assert.deepEqual(entry.origins?.[0], [0, 4, i ? 'dictated' : 'typed', entry.date])
   }
   editor.setSelectionRange(0, 4)
   editor.insertText('said')
-  assert.equal(dailyCount(entry), 3)
+  assert.equal(dailyCount(entry), 1)
+  assert.deepEqual(entry.origins?.[0], [0, 4, 'typed', entry.date])
 })
 
 test('speech replaces its reserved range while typing is locked and the selection has moved', t => {
@@ -582,23 +593,36 @@ test('short cuts, copies and drops from Wordhoard cannot turn a bulk paste into 
   editor.setSelectionRange(0, 5)
   const copied = transfer('copy')
   assert.equal(copied.get('text/plain'), 'word ')
-  assert.equal(copied.get('text/html')?.trimEnd(), '<p>word </p>')
+  assert.equal(copied.get('text/html')?.trimEnd(), '<p dir="auto">word </p>')
   editor.setSelectionRange(0)
   transfer('paste', copied)
   transfer('drop', copied)
-  assert.equal(entry.entered, 0)
+  assert.equal(dailyCount(entry), 0)
   for (const action of ['paste', 'drop']) {
     external('outside '.repeat(99), action)
     external('outside '.repeat(100), action)
   }
-  assert.equal(entry.entered, 198)
+  assert.equal(dailyCount(entry), 198)
+})
+
+test('a native paste delivered through beforeinput keeps the clipboard origins', t => {
+  const {editor, entry, transfer} = writer(t)
+  editor.insertText('rain')
+  editor.setSelectionRange(0, 4)
+  const data = transfer('cut')
+  const dataTransfer = {getData:(type: string) => data.get(type) ?? ''}
+  const event = new InputEvent('beforeinput', {inputType:'insertFromPaste', cancelable:true})
+  editor.dispatchEvent(Object.assign(event, {dataTransfer}))
+  assert.ok(event.defaultPrevented)
+  assert.equal(entry.text, 'rain')
+  assert.deepEqual(entry.origins, [[0, 4, 'typed', entry.date]])
 })
 
 test('copying and dragging from past writing also preserves the source', t => {
   const {entry, transfer} = writer(t)
   installClipboard()
   const text = 'past writing '
-  const element = {nodeType:1, closest: () => element, matches: () => false}
+  const element = {nodeType:1, closest: (selector: string) => selector.includes('.prose') ? element : null, matches: () => false}
   const range = {commonAncestorContainer:element, cloneContents: () => text}
   const selection = {rangeCount:1, getRangeAt: () => range, toString: () => text}
   Object.assign(document, {getSelection: () => selection})
@@ -608,7 +632,7 @@ test('copying and dragging from past writing also preserves the source', t => {
   transfer('paste', copy)
   transfer('drop', drag)
   assert.equal(entry.text, text.repeat(2))
-  assert.equal(entry.entered, 0)
+  assert.equal(dailyCount(entry), 0)
 })
 
 test('copies and cuts from a title field retain their source in the editor', t => {
@@ -627,7 +651,7 @@ test('copies and cuts from a title field retain their source in the editor', t =
   transfer('paste', copied)
   transfer('paste', cut)
   assert.equal(editor.value, 'First First ')
-  assert.equal(entry.entered, 0)
+  assert.equal(dailyCount(entry), 0)
 })
 
 test('Enter balances spans while chapter splits move back to the paragraph start', () => {

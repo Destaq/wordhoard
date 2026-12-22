@@ -13,35 +13,59 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/write-night.webp">
-  <img src="docs/write.webp" alt="The Write view: today's date, a calendar of finished days, and a page of morning writing">
+  <img src="docs/write.webp" alt="A sample morning entry with a check on each day the writer met their goal">
 </picture>
 
-Wordhoard is a quiet writing app for the Mac. You write your daily pages, keep your manuscript beside them, and the habit builds one morning at a time. It is free, it has no account, and nothing you write leaves your computer.
+Wordhoard is a free Mac app for writing fiction and keeping a journal. New words in your manuscript count toward the same daily goal as your journal entries. You can write offline without an account.
 
-- **Daily pages.** A 750-word goal (or your own), a calendar of finished days, streaks, a sprint timer and prompts. Words you add to your manuscript count toward the day.
-- **Manuscripts.** Novels as chapters, stories as scenes. Italics and bold show as you type and the asterisks stay hidden. Earlier versions are kept, and every past day is one click away.
-- **Stats for the craft.** Sentence rhythm, dialogue share, who appears most, tone by chapter, adverbs, repeated phrases and tense, worked out locally.
-- **Badges.** Fifty-nine painted plates, from a robin for three days in a row to a quetzal for a thousand, earned only by writing in the app.
-- **Sounds.** Rain, fire, ocean, forest, night, café and brown noise, plus long piano, ambient and lo-fi tracks that crossfade.
-- **Yours.** One SQLite file in your Library folder. Export plain text, Markdown, HTML or a full JSON backup at any time. Import a plain-text journal export (one file per month, entries separated by ENTRY lines), Markdown files or a Wordhoard backup.
+The goal starts at 750 words. Change it in Settings and use the calendar to see your streak. If you’re stuck, try a writing prompt or set a sprint timer.
+
+Each manuscript is one scrolling page. Click anywhere to write, or use the outline to jump to a chapter or scene. Wordhoard shows italics and bold as you type and hides the asterisks. You can read earlier versions of both manuscripts and journal entries.
+
+Open **Stats → Craft** to compare chapters. See how long your sentences run, which names come up most and how much of the text is in quotes. The report also shows repeated phrases, adverbs and estimates of tone and tense. Wordhoard does the counting on your Mac.
 
 <p>
-  <img src="docs/book.webp" width="49%" alt="A chapter of a sample novel open in the manuscript editor">
-  <img src="docs/craft.webp" width="49%" alt="Craft stats for a sample novel: word counts, dialogue share and tone by chapter">
+  <img src="docs/book.webp" width="49%" alt="The opening chapter of The Glass Orchard in the manuscript editor">
+  <img src="docs/craft.webp" width="49%" alt="Word counts, dialogue and tone by chapter in The Glass Orchard">
 </p>
+
+There are 68 illustrated badges. Meet your goal three days running for a robin or a thousand days running for a quetzal.
+
+For background sound, choose rain, fire, ocean, forest, night, café or brown noise. The piano, ambient and lo-fi tracks fade into one another.
+
+## Your files
+
+Wordhoard saves your writing in a SQLite database in your Mac’s Library folder. Export journal entries as text or download Markdown, HTML or a Word manuscript. You can import Markdown files, a plain-text journal with `ENTRY` separators or a Wordhoard backup.
+
+**Settings → Full backup** saves a JSON file with your entries, manuscripts, dated drafts, earlier versions, badges and daily goal. The backup is unencrypted. Earlier versions can contain text you’ve deleted.
+
+## Optional Spotify controls
+
+Spotify needs an internet connection. To control playback you also need Spotify Premium.
+
+1. In Wordhoard, open **Settings → Spotify → Set up Spotify**. Copy the redirect URI.
+2. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), choose **Create app**. Name the app, select **Web API** and paste the redirect URI into the app settings.
+3. Save the app. Copy its **Client ID** into Wordhoard and choose **Connect**. Finish signing in through your browser.
+4. Open Spotify on the device you want to listen on. In Wordhoard, go to **Write → Ambient sounds**. You can choose one playlist for daily pages and a different one for each manuscript.
+
+The Mac app needs port 43821 during sign-in. The browser version uses the port Wordhoard runs on (7500 by default).
+
+In Settings you can start playback when you type and pause it when you leave Write or reach your goal.
+
+Spotify plays the audio on your device. Wordhoard sends playback requests to Spotify and keeps your writing local. The Mac app saves the refresh token in Keychain. The browser version saves it in the local, unencrypted SQLite database. Wordhoard leaves tokens out of exports and daily backups. Disconnect in Settings to remove the saved token.
 
 ## Run from source
 
-You need macOS 14 or later, the Xcode command line tools, Node 24 and Python 3.9 or later.
+The Mac app runs on macOS 14 or later. To build it, you need a full installation of Xcode 26 or later and Node.js 24 with npm. The browser server and Python tests need Python 3.9 or later.
 
 ```sh
 npm ci
 desktop/build.sh       # compiles the TypeScript, then builds desktop/build/Wordhoard.app
 ```
 
-For browser use, double-click `Open Wordhoard.command` or run `npm start` and open the full private link it prints. The link includes a fresh key each time the server starts. Keep it private. The page removes the key from the address bar, verifies the journal, saves the key in the tab’s session storage and sends it with API requests to that server.
+For browser use, double-click `Open Wordhoard.command` or run `npm start` and open the full private link it prints. The link includes a fresh key each time the server starts. Keep it private. The page removes the key from the address bar and verifies the journal. It keeps the key in the tab’s session storage and sends it with API requests to that server.
 
-If you reopen the launcher, a tab waiting for recovery can take the fresh key from the new tab on the same browser origin. Wordhoard checks the journal’s ID before retrying a save. If you see **This is a different journal**, keep the original tab open. You can download your draft there or reopen the original journal and try again.
+If a tab is waiting to reconnect, reopen the launcher. The old tab can get the new key from the new tab if both use the same browser origin. Wordhoard checks the journal’s ID before retrying a save. If you see **This is a different journal**, keep the original tab open. You can download your draft there or reopen the original journal and try again.
 
 Run `npm run watch` to rebuild as you edit. The browser server and the Mac app share the journal in `~/Library/Application Support/Wordhoard`. To experiment with an empty journal on a separate port, run
 
@@ -49,17 +73,17 @@ Run `npm run watch` to rebuild as you edit. The browser server and the Mac app s
 WORDS_HOME="$(mktemp -d)" npm start -- --port 7590
 ```
 
-`npm test` type-checks everything and runs the TypeScript and Python tests. `desktop/build.sh --test` runs the Swift tests, and once the app is built, `npm test` also checks that the Swift and Python stores answer every request the same way.
+`npm test` checks the TypeScript and runs the TypeScript and Python tests. `desktop/build.sh --test` builds the Mac app and runs the Swift tests. After that, `npm test` also compares the Swift and Python stores on a shared set of requests.
 
 ## How it fits together
 
 | Path | What it is |
 | --- | --- |
-| `src/` | The web app in strict TypeScript: editor, journal, stats, badges, sounds |
+| `src/` | The editor, journal, stats, badges and sounds in strict TypeScript |
 | `public/` | The page, styles, fonts, badge art and sounds |
-| `desktop/` | The Mac app: AppKit, WKWebView and a native SQLite store served on a private `wordhoard://` scheme |
-| `server.py` | The same store for running in a browser |
-| `tests/`, `scripts/` | Tests and the build script, also TypeScript |
+| `desktop/` | The Mac app uses AppKit, WKWebView and a native SQLite store served over `wordhoard://` with a loopback HTTP fallback |
+| `server.py` | The Python server and SQLite store for browser use |
+| `tests/`, `scripts/` | TypeScript and Python tests, build scripts and screenshot tools |
 | `site/` | wordhoard.simonilincev.com |
 
 ## License and credits

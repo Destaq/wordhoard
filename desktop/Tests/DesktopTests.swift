@@ -3,16 +3,6 @@ import WebKit
 
 @main
 struct DesktopTests {
-    // The parent can commit through the old path on either side of the syscall,
-    // while startup still holds the lock and before it opens the journal.
-    static func pausedSwap(_ old: URL, _ home: URL) throws {
-        FileHandle.standardOutput.write(Data("pending\n".utf8))
-        guard readLine() == "swap" else { throw POSIXError(.ENOTSUP) }
-        try DataFolder.swapFolders(old, home)
-        FileHandle.standardOutput.write(Data("swapped\n".utf8))
-        _ = readLine()
-    }
-
     @MainActor
     static func main() async throws {
         // Exercise both folder selection and opening the store under a temporary HOME.
@@ -22,14 +12,8 @@ struct DesktopTests {
             environment["WORDS_HOME"] = ProcessInfo.processInfo.environment["WORDS_HOME"]
             do {
                 let root = URL(filePath: args[2]).appending(component: "public")
-                let pause = ProcessInfo.processInfo.environment["PAUSE_SWAP"] == "1"
-                let journal = try DataFolder.open(environment: environment, publicRoot: root,
-                                                  swap: pause ? pausedSwap : DataFolder.swapFolders) { target, path in
-                    if ProcessInfo.processInfo.environment["RACE_LEGACY"] == "1" { _ = mkdir(path, 0o700) }
-                    return symlink(target, path)
-                }
-                let result: [Any] = try [journal.home.path, journal.settings(),
-                    journal.settings(includeNotice: true), journal.settings(includeNotice: true)]
+                let journal = try DataFolder.open(environment: environment, publicRoot: root)
+                let result: [Any] = try [journal.home.path, journal.settings()]
                 print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
             } catch {
                 FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
@@ -45,6 +29,7 @@ struct DesktopTests {
         testExternalLinks()
         testNativeRequests()
         testReminders()
+        try await testDeclinedNotifications()
         try await testReminderCancellation()
         try await testDictation()
         testPrivacyLock()
@@ -53,9 +38,12 @@ struct DesktopTests {
         let home = folder.appending(component: "data")
         let service = try WebService(home: home, publicRoot: root)
         try testPrivacy(in: folder, root: root)
+        try testSQLiteText(in: folder.appending(component: "damaged"), root: root)
         try testJournal(service.journal, home: home)
+        try testBackupReadback(service.journal)
         try testAssets(service)
-        try testRequests(service)
+        try await testRequests(service)
+        try await testSpotify(in: root)
         print("Desktop tests passed")
     }
 
@@ -155,6 +143,24 @@ struct DesktopTests {
         }
     }
 
+    static func testSQLiteText(in home: URL, root: URL) throws {
+        let service = try WebService(home: home, publicRoot: root)
+        _ = try service.journal.save("2024-02-29", ["text": "Private winter novel. Café.", "revision": 0])
+        let db = try SQLite(service.journal.home.appending(component: "journal.sqlite3").path)
+        try db.run("UPDATE entries SET body=replace(body, 'é', CAST(x'C3' AS TEXT))")
+        let entries = Request(method: "GET", target: "/api/entries", headers: [])
+        let failure = service.respond(to: entries)
+        precondition(failure.status == 500 && failure.body == Response.fileError.body)
+        do {
+            _ = try Journal(home: home, publicRoot: root)
+            preconditionFailure("Opened an entry with invalid UTF-8")
+        } catch JournalError.database {}
+
+        // A zero byte is part of the text, not the end of the column.
+        let text = try db.scalar("SELECT 'a' || char(0) || '📝'")
+        precondition(text == "a\0📝")
+    }
+
     static func testJournal(_ journal: Journal, home: URL) throws {
         let day = "2024-02-29"
         let initial = try journal.read()
@@ -182,6 +188,27 @@ struct DesktopTests {
         precondition(imported["imported"] as? Int == 1 && imported["skipped"] as? Int == 1)
         let entries = try journal.read()["entries"] as? [Journal.Record]
         precondition(entries?.count == 2 && entries?.last?["text"] as? String == "Druhá")
+    }
+
+    static func testBackupReadback(_ journal: Journal) throws {
+        let folder = journal.home.appending(component: "damaged-backup")
+        let db = try SQLite(journal.home.appending(component: "journal.sqlite3").path)
+        do {
+            _ = try Backups().publish(db, in: folder, day: "2024-02-29", protected: []) {
+                // Simulate damage beyond the end of the expected file.
+                let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                guard let temporary = files.first else { preconditionFailure("Snapshot missing") }
+                let handle = try FileHandle(forWritingTo: temporary)
+                try handle.truncate(atOffset: 1024 * 1024)
+                try handle.close()
+                return #"{"version":2}"#
+            }
+            preconditionFailure("Published an invalid snapshot")
+        } catch let error as Backups.Damage {
+            precondition(error.item == "automatic backup")
+        }
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(remaining.isEmpty)
     }
 
     static func testAssets(_ service: WebService) throws {
@@ -236,7 +263,7 @@ struct DesktopTests {
         }
     }
 
-    static func testRequests(_ service: WebService) throws {
+    static func testRequests(_ service: WebService) async throws {
         let host = "127.0.0.1:\(Loopback.port)"
         let session = HTTPSession(port: Loopback.port)
         let launch = session.launchURL
@@ -287,10 +314,12 @@ struct DesktopTests {
         put.httpMethod = "PUT"
         put.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         put.httpBodyStream = InputStream(data: Data(#"{"goal":900}"#.utf8))
-        precondition(service.respond(to: put).status == 200)
+        let saved = await service.respond(to: put)
+        precondition(saved.status == 200)
         let goal = try service.journal.settings()["goal"] as? Int
         precondition(goal == 900)
         put.httpBody = Data(#"{"goal":2.0}"#.utf8)
-        precondition(service.respond(to: put).status == 400)
+        let invalid = await service.respond(to: put)
+        precondition(invalid.status == 400)
     }
 }

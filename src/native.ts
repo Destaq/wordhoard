@@ -36,8 +36,14 @@ export function nativeProgress(day = iso(), dailyCredit?: number) {
   bridge.postMessage(message).catch(() => { lastProgress = '' })
 }
 
+export function printPage() {
+  if (bridge) bridge.postMessage({action: 'print'}).catch(() => tell('Couldn’t open the print window. Try again.'))
+  else window.print()
+}
+
 interface Settings {
   reminder: boolean
+  reminderError?: boolean
   minutes: number
   nudge: boolean
   denied: boolean
@@ -47,6 +53,7 @@ interface Settings {
 }
 function validSettings(value: unknown): value is Settings {
   return isRecord(value) && typeof value.reminder === 'boolean' && typeof value.nudge === 'boolean' &&
+    (value.reminderError === undefined || typeof value.reminderError === 'boolean') &&
     typeof value.lock === 'boolean' && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
     typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 0 && value.minutes < 1440 &&
     typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay)
@@ -70,6 +77,9 @@ export function showNativeSettings(main: HTMLElement) {
         <input type="checkbox" id="streak-reminder"></label>
     </div>
     <p id="permission" role="status" hidden>Allow notifications in System Settings → Notifications → Wordhoard.</p>
+    <p id="reminder-error" role="status" hidden>Wordhoard couldn’t schedule all your reminders.
+      <button type="button" class="text-btn" id="retry-reminders">Try again</button></p>
+    <p id="reminder-change-error" role="status" hidden>Couldn’t save your reminder settings. Try again.</p>
     <label class="pref"><span>Lock Wordhoard with Touch ID<small>You can also unlock with your Mac password. Files and backups stay unencrypted.</small></span>
       <input type="checkbox" id="lock"></label>
     <label class="pref" id="lock-options" hidden><span>Lock after</span><select id="lock-delay">
@@ -79,15 +89,18 @@ export function showNativeSettings(main: HTMLElement) {
   $('section', main).after(section)
   const input = (id: string) => $<HTMLInputElement>(id, section)
   const reminder = input('#reminder'), time = input('#reminder-time'), nudge = input('#streak-reminder')
+  const retry = $<HTMLButtonElement>('#retry-reminders', section)
+  const scheduleError = $('#reminder-error', section), changeError = $('#reminder-change-error', section)
   const lock = input('#lock'), delay = $<HTMLSelectElement>('#lock-delay', section)
-  const controls = [reminder, time, nudge, lock, delay]
-  let last: Settings | undefined, busy = false
+  const controls = [reminder, time, nudge, retry, lock, delay]
+  let last: Settings | undefined, busy = false, pending = false
   function render(prefs: Settings) {
     reminder.checked = prefs.reminder
     time.value = pad(Math.floor(prefs.minutes / 60)) + ':' + pad(prefs.minutes % 60)
     nudge.checked = prefs.nudge
     $('#reminder-options', section).hidden = !prefs.reminder
     $('#permission', section).hidden = !prefs.denied
+    scheduleError.hidden = !prefs.reminder || prefs.denied || !prefs.reminderError
     lock.checked = prefs.lock
     delay.value = String(prefs.delay)
     $('#lock-options', section).hidden = !prefs.lock
@@ -97,23 +110,35 @@ export function showNativeSettings(main: HTMLElement) {
     }
     last = prefs
   }
-  async function refresh(message?: Record<string, unknown>) {
+  async function refresh(message?: Record<string, unknown>, retrying = false) {
     if (busy || !section.isConnected) return
     busy = true
     const focused = controls.find(control => control === document.activeElement)
     for (const control of controls) control.disabled = true
     try {
       const result = await settings(message)
+      if (message?.action === 'reminders') changeError.hidden = true
       if (section.isConnected) render(result)
     } catch (error) {
       if (!section.isConnected) return
       if (last) render(last)
-      tell(error instanceof Error ? error.message : 'Couldn’t save Mac settings.', 6000)
+      if (message?.action === 'reminders') changeError.hidden = retrying
+      else tell(error instanceof Error ? error.message : 'Couldn’t save Mac settings.', 6000)
     } finally {
       busy = false
       for (const control of controls) control.disabled = !last
-      if (document.activeElement === document.body) focused?.focus({preventScroll: true})
+      if (document.activeElement === document.body) {
+        const target = focused === retry && scheduleError.hidden ? reminder : focused
+        target?.focus({preventScroll: true})
+      }
+      if (pending) {
+        pending = false
+        void refresh()
+      }
     }
+  }
+  retry.onclick = () => {
+    if (last) return refresh({action: 'reminders', reminder: last.reminder, minutes: last.minutes, nudge: last.nudge}, true)
   }
   section.onchange = event => {
     if (event.target === delay || event.target === lock) {
@@ -126,7 +151,10 @@ export function showNativeSettings(main: HTMLElement) {
     return refresh({action: 'reminders', reminder: reminder.checked,
       minutes: time.valueAsNumber / 60000, nudge: nudge.checked})
   }
-  refreshSettings = () => refresh()
+  refreshSettings = () => {
+    if (busy) pending = true
+    else void refresh()
+  }
   refreshSettings()
 }
 
@@ -283,13 +311,15 @@ function installDictation(host: Bridge, getTarget: GetTarget) {
   })
 }
 
-export function setupNative(openToday: () => void, getTarget: GetTarget) {
+export function setupNative(openToday: () => void, getTarget: GetTarget, openSettings: () => void) {
   if (!bridge) return
   const host = bridge
   window.addEventListener('focus', () => refreshSettings?.())
   window.addEventListener('wordhoard-native', event => {
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
     if (isRecord(detail) && detail.kind === 'today') openToday()
+    if (isRecord(detail) && detail.kind === 'settings') openSettings()
+    if (isRecord(detail) && detail.kind === 'reminders') refreshSettings?.()
   })
   settings().then(prefs => { if (prefs.dictation) installDictation(host, getTarget) })
     .catch(() => tell('Couldn’t load Mac settings.'))

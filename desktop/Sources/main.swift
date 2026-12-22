@@ -23,7 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         startup = Task {
             do {
                 let service = try await Task.detached {
-                    try WebService(publicRoot: WebService.assets(), openImmediately: false)
+                    let root = try WebService.assets()
+                    return try WebService(publicRoot: root, openImmediately: false, spotify: Spotify(publicRoot: root))
                 }.value
                 try Task.checkCancellation()
                 appURL = try await loopback.selectTransport(for: service, selfTest: false).url
@@ -146,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static func confirmQuit() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Wordhoard couldn’t confirm the save."
-        alert.informativeText = "Quitting now could lose your latest changes. Cancel to keep your writing open and check the save status."
+        alert.informativeText = "You may lose your latest edits if you quit now. Choose Cancel to keep writing and check the save status."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
         return alert.runModal() == .alertSecondButtonReturn

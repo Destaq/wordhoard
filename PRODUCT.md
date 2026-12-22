@@ -8,56 +8,58 @@ web
 
 ## Users
 
-Fiction writers, novelists and short-story writers, who want to write every day and keep their manuscripts in one private place. Journaling and morning pages are a side benefit, not the lead.
+Wordhoard is for people who write novels or short stories and want to write every day. They can keep a journal or write morning pages alongside their fiction.
 
 ## Product Purpose
 
-Wordhoard is a quiet place to write every day: a daily page with a word goal, a manuscript editor for books and stories, and statistics about the writing itself. It exists so a writer can keep a daily habit and work on real manuscripts without an account, a subscription or anyone else's server. Success is a writer who opens it every day and keeps going.
+A writer who spends the morning on a chapter has already done the day’s writing. Wordhoard counts those words toward the same goal as a journal entry. The writer can pick up the manuscript again tomorrow or start with a blank daily page.
 
 ## Positioning
 
-Everything stays on the writer's own Mac: no account, no cloud, no subscription, no AI, no tracking. The daily practice and the manuscripts live in the same app, and the statistics read the prose itself (cast, dialogue, tone by chapter, sentence rhythm, readability, style flags), not just word counts. It is free, and the code will be open source.
+Wordhoard is free. Writers can work offline without an account or a subscription. Their writing stays on their Mac.
+
+A writer revising a book can compare chapters in Stats. For example, they can check which chapter has the most dialogue, where a character disappears or how often a phrase turns up. Wordhoard calculates these figures locally.
 
 ## Operating Context
 
-- A native Mac app (macOS 14 or later), downloaded from wordhoard.simonilincev.com. The app is a Swift/AppKit shell around the web app in a WKWebView.
-- It also runs in a browser from a small local server (`server.py`) on the writer's own machine.
-- Both versions store the journal in `~/Library/Application Support/Wordhoard` by default.
-- Writers can import a plain-text journal export (one file per month, entries separated by ENTRY lines), Markdown files or a Wordhoard backup. They can also paste from Google Docs or Word (italics and bold are kept).
-- Daily rituals it supports: a word goal (750 by default), streaks, writing sprints, prompts, ambient sound and music while writing, focus mode, and badges for milestones.
+- The Mac app requires macOS 14 or later. It uses Swift and AppKit to display the web app in a WKWebView. The download is at wordhoard.simonilincev.com.
+- Writers can also run the web app in a browser with the local Python server (`server.py`).
+- Both versions use `~/Library/Application Support/Wordhoard` by default. The database and backups are unencrypted. Full backups include earlier versions and the daily goal.
+- Wordhoard imports Markdown, its own backups and monthly plain-text journals with `ENTRY` separators. It keeps bold and italics when pasting from Google Docs or Word.
 
 ## Capabilities and Constraints
 
-- Daily pages with a calendar, streaks and a word goal; books with chapters and short stories with scenes; search and browsing across all past writing.
-- Live formatting while writing: italics and bold show as formatting and never as asterisks; headings, quotes and scene breaks render in place.
-- Stats: an overview of all writing, daily habit charts, and a Craft report per manuscript or chapter.
-- 59 badges, each illustrated, with progress and earned dates; a shareable profile exported as a PNG card or a standalone HTML page (no server).
-- Recorded ambience (rain, fireplace, ocean, forest, night, café), brown noise, and six-minute piano, ambient and lo-fi pieces.
-- Themes: White, Parchment and Night.
-- Constraints: no social features, no hosted backend and no running costs (free tiers only), no AI features, no analytics. The writer's text never leaves their Mac.
-- Distribution: a zip of the signed and notarized Mac app attached to the repository's GitHub releases; the website is static and served by Cloudflare.
-- Open decisions: the license (the repository is private for now and will be published soon), and whether the name stays "Wordhoard" given an unrelated iOS vocabulary app with the same name.
+- The daily goal starts at 750 words. Writers can change it, check their streak on the calendar or set a sprint timer. Prompts and focus mode are optional.
+- Each manuscript is one scrolling page. The outline lists chapters and scenes. Library search covers journal entries and manuscripts.
+- The editor shows bold and italics as you type and hides the asterisks. Headings, quotes and scene breaks appear in place.
+- Stats covers the whole library, daily habits and a book’s growth. The Craft report shows sentence rhythm, readability, tone and style flags for a manuscript or chapter.
+- Writers can check progress and earned dates for 68 illustrated badges. They can save a profile as a PNG or a standalone HTML page.
+- Background sounds include rain, a fireplace, ocean, forest, night, café and brown noise. The music includes six-minute piano, ambient and lo-fi tracks.
+- The paper themes are White, Parchment and Night.
+- Keep the app free of tracking, social features and automated writing tools. Keep the app local, with no hosted backend. Use free hosting for the static site.
+- Distribute the signed and notarized Mac app as a ZIP file on GitHub Releases. Cloudflare serves the website.
+- The code is under the MIT license. The badge art, icon and sounds are reserved.
 
 ## Brand Commitments
 
-- Wordhoard takes its name from the Old English *wordhord*, a store of words. Avoid the previous brand in the product, repository and website except where required for compatibility.
-- Assets: the app icon (a small sleeping dragon curled around a stack of books, `desktop/icon-1024.png`) and the badge illustrations in a naturalist storybook-plate style (`public/collection*.png`).
-- The app's own look: calm ink on paper, a deep green accent, Source Serif 4, Lora and DM Sans.
+The name comes from the Old English *wordhord*, a store of words.
+
+The icon shows a sleeping dragon curled around a stack of books (`desktop/icon-1024.png`). The badges look like illustrations in a field guide (`public/collection*.webp`). The app uses a deep green accent on paper with Source Serif 4, Lora and DM Sans.
 
 ## Evidence on Hand
 
-- The app itself, screenshots taken from sample writing (a sample book, *The Glass Orchard*, and a sample story, *Slow Sheep*), the badge art and the icon.
-- No testimonials, user numbers, press, ratings or download counts exist. Never invent them.
-- Never show anyone's real journal or manuscripts in screenshots or copy.
+Use the app, badge illustrations and icon. For screenshots, use invented journal entries and the sample manuscripts *The Glass Orchard* and *Slow Sheep*. Keep real writing out of screenshots and copy.
+
+There are no testimonials, user figures, press quotes, ratings or download counts to cite.
 
 ## Product Principles
 
-1. The writing is private by default and by design: it stays on the writer's machine.
-2. The page comes first. Everything else (stats, badges, sound) waits quietly until asked for.
-3. Reward the habit gently: progress and milestones, never guilt.
-4. Respect long work: a 100,000-word novel must feel as fast as a 750-word morning.
-5. Cost nothing to run, so it can stay free.
+1. Keep the writer’s work on their own machine.
+2. Give the page most of the screen. Let writers open stats, badges and sound controls when they want them.
+3. Mark progress without scolding anyone for a missed day.
+4. A 100,000-word novel should feel as fast as a 750-word entry.
+5. Keep running costs at zero so the app can stay free.
 
 ## Accessibility & Inclusion
 
-Real buttons and labels throughout, keyboard use, and every view working in all three themes and from 375 px wide.
+Use real buttons and labels. Check keyboard access in all three themes and make sure each view works at widths of 375 px and up.

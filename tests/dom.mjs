@@ -12,7 +12,7 @@ if (!Reflect.get(node, 'nodeName', page.document.body)) {
     get() { return this.tagName ?? names[this.nodeType] ?? '' },
   })
 }
-for (const name of ['window','document','NodeFilter','Node','Element','HTMLElement','Text','HTMLInputElement',
+for (const name of ['window','document','NodeFilter','Node','Element','HTMLElement','Text','HTMLInputElement','HTMLSelectElement',
   'InputEvent','KeyboardEvent','ClipboardEvent','DataTransfer','DOMParser']) {
   Object.defineProperty(globalThis, name, {value: page[name], configurable: true})
 }

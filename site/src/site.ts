@@ -1,5 +1,6 @@
 import { countLabel, pageDate, wordCount } from './writing.ts'
 import { celebrate } from './celebrate.ts'
+import { setupRobin } from './robin.ts'
 
 function get<T extends HTMLElement = HTMLElement>(selector: string) {
   const element = document.querySelector<T>(selector)
@@ -75,3 +76,4 @@ function setupSounds() {
 
 setupPage()
 setupSounds()
+setupRobin(get('.robin'), get('.demo .sheet'), get('.requirements'))

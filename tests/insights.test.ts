@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {threadCpuUsage} from 'node:process'
 import type { Entry, Project } from '../src/types.ts'
 import { blankEntry } from '../src/journal.ts'
-import { inspectProse, summarize, timelineSamples, compactAnalysis, analyzeParts, writingSources, writtenToday, takeaway } from '../src/insights.ts'
+import { inspectProse, summarize, timelineSamples, compactAnalysis, analyzeParts, writingSources, daily, writtenToday, takeaway } from '../src/insights.ts'
 
 const today = '2026-12-20'
 const entry = (date: string, overrides: Partial<Entry>): Entry => ({...blankEntry(date),...overrides})
@@ -52,6 +53,34 @@ test('habit totals use the local day, custom goals and shared journal/manuscript
   assert.deepEqual(result.weekdays,[[],[],[],[],[99],[100],[17]])
   assert.equal(result.best?.e.date,'2026-12-19')
   assert.deepEqual(result.starts,[0,0,0,0,0,0])
+})
+
+test('goal and streak calculations reuse worker counts even below a custom goal',()=>{
+  const days=records(
+    entry('2026-12-18',{goal:1000}),
+    entry('2026-12-19',{goal:1000,projectWords:250}),
+    entry(today,{goal:1000,peakWords:1000})
+  )
+  for (const e of days.values()) Object.defineProperty(e,'text',{get:()=>assert.fail('read journal text twice')})
+  const counts=new Map([...days.keys()].map(date=>[date,750]))
+  const data=summarize(days,today,counts)
+  assert.deepEqual(data.rows.map(r=>r.met),[false,true,true])
+  assert.deepEqual(data.streak,{current:2,longest:2,total:2})
+})
+
+test('Daily reuses the displayed count and previously measured days when scoring below-goal pages',()=>{
+  const yesterday=entry('2026-12-19',{goal:1000}), current=entry(today,{goal:1000})
+  const entries=records(yesterday,current)
+  let reads=0
+  for (const e of entries.values()) Object.defineProperty(e,'text',{get:()=>{reads++; return 'word '.repeat(750)}})
+  const state: Parameters<typeof daily>[0]={entries,projects:new Map(),today,day:today,month:today.slice(0,7),
+    sources:[],source:'day',chapter:'',tab:'daily',reports:new Map(),summaries:new Map(),request:null}
+  assert.match(daily(state),/2 points/)
+  assert.equal(reads,3,'one count per day plus the selected page’s tag scan')
+  state.data=summarize(entries,today,new Map([[today,750],[yesterday.date,750]]))
+  reads=0
+  assert.match(daily(state),/2 points/)
+  assert.equal(reads,1,'only the tag scan needs the text after visiting Habit')
 })
 
 test('meeting the goal before revision retains the day without padding the word count',()=>{
@@ -262,6 +291,28 @@ test('ranked lists do not discard late strong matches or inflate the count of di
   assert.equal(a.top.length,10)
 })
 
+test('a single 3,840-word chapter uses the prose worker and can be cancelled',t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'Worker')
+  t.after(()=>{
+    if (original) Object.defineProperty(globalThis,'Worker',original)
+    else Reflect.deleteProperty(globalThis,'Worker')
+  })
+  let posted=false, cancelled=false
+  const parts=['She ran. '.repeat(1920)]
+  class Worker {
+    postMessage(job: object) {
+      assert.deepEqual(job,{parts,byChapter:true})
+      posted=true
+    }
+    terminate(){ cancelled=true }
+  }
+  Object.defineProperty(globalThis,'Worker',{value:Worker,configurable:true})
+  const stop=analyzeParts(parts,()=>assert.fail('synchronous analysis'),()=>assert.fail('analysis failed'))
+  assert.ok(posted)
+  stop()
+  assert.ok(cancelled)
+})
+
 test('cancelled full-book requests never write an outdated report',async()=>{
   let called=false
   const stop=analyzeParts(['word '.repeat(12500)],()=>{called=true},()=>{called=true})
@@ -289,10 +340,11 @@ function syntheticNovel() {
 
 test('120,000-word manuscript produces a bounded report and accurate chapter statistics', t=>{
   const book=syntheticNovel()
-  const before=performance.now()
+  const before=threadCpuUsage()
   const a=compactAnalysis(book)
-  const elapsed=performance.now()-before
-  t.diagnostic('120,000 words, 30 chapters, '+Math.round(elapsed)+' ms for local analysis')
+  const {user,system}=threadCpuUsage(before)
+  const elapsed=(user+system)/1000
+  t.diagnostic('120,000 words, 30 chapters, '+Math.round(elapsed)+' ms of CPU time for local analysis')
   assert.ok(elapsed<1500,'Expected a full novel to take less than 1.5 seconds')
   assert.equal(a.total,120000)
   assert.equal(a.quoted,24000)
@@ -421,4 +473,14 @@ test('Craft calls equal leading dialogue shares a tie and gives the sample size'
 test('a day revised down to zero keeps the goal but does not supply a start time',()=>{
   const e=entry(today,{startedAt:1,peakWords:750})
   assert.equal(summarize(records(e),today).starts.reduce((n,c)=>n+c,0),0)
+})
+
+test('Stats counts journal days with visible words after the worker parses Markdown',()=>{
+  const entries=records(entry('2026-12-18',{text:'[^1]: A note alone'}),
+    entry('2026-12-19',{text:'## Rain'}),entry(today,{text:'<!-- Still here -->'}))
+  const journal=writingSources(entries,new Map(),today)[0]
+  assert.ok(journal)
+  const analysis=compactAnalysis(journal.parts,false)
+  assert.equal(analysis.journalDays,2)
+  assert.equal(analysis.total,3)
 })

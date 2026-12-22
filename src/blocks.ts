@@ -1,4 +1,4 @@
-import { lexMarkdown } from './markdown.ts'
+import { blockRows, lexMarkdown } from './markdown.ts'
 import type { Definitions } from './references.ts'
 import type { Token, Tokens } from './vendor/marked.esm.ts'
 
@@ -19,13 +19,23 @@ export interface Block {
   cells?: Cell[]
 }
 
+// The common case on a long manuscript is an unchanged line of plain
+// prose. Compare its spelling without serializing both token arrays.
+function sameTokens(a?: Token[], b?: Token[]) {
+  if (a === b) return true
+  const first = a?.[0], second = b?.[0]
+  if (a?.length === 1 && b?.length === 1 && first?.type === 'text' && second?.type === 'text' &&
+      !first.tokens && !second.tokens) return first.raw === second.raw
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 // Even with identical source, adding a definition or extending a block
 // elsewhere in the chapter can change an inline token on this line.
 export function sameBlock(a?: Block, b?: Block) {
   return a === b || !!a && !!b && a.kind === b.kind && a.prefix === b.prefix && a.suffix === b.suffix &&
     a.separator === b.separator && a.quote === b.quote && a.item === b.item && a.task === b.task &&
     a.heading === b.heading && a.note === b.note && a.definition === b.definition &&
-    JSON.stringify(a.tokens) === JSON.stringify(b.tokens) && JSON.stringify(a.cells) === JSON.stringify(b.cells)
+    sameTokens(a.tokens, b.tokens) && (a.cells === b.cells || JSON.stringify(a.cells) === JSON.stringify(b.cells))
 }
 
 // Keep untrimmed, source-relative cells. The table lexer strips spaces,
@@ -62,12 +72,16 @@ function withSpaces(tokens: Token[], text: string, start: number, length: number
   return result
 }
 
+export function inlineStyle(token: Token) {
+  return token.type === 'strong' || token.type === 'highlight' ? token.raw.slice(0, 2) :
+    token.type === 'em' ? token.raw.slice(0, 1) :
+    token.type === 'del' || token.type === 'codespan' ? token.raw.match(/^`+|^~+/)?.[0] : ''
+}
+
 // Emphasis and code can span several lines. Each fragment owns only
 // the delimiters that actually fall on its line.
 function fragment(token: Token, raw: string, first: boolean, last: boolean, children?: Token[]): Token {
-  const style = token.type === 'strong' || token.type === 'highlight' ? token.raw.slice(0, 2) :
-    token.type === 'em' ? token.raw.slice(0, 1) :
-    token.type === 'del' || token.type === 'codespan' ? token.raw.match(/^`+|^~+/)?.[0] : ''
+  const style = inlineStyle(token)
   if (!style) return literal(raw)
   return {type:'fragment', raw, style, open:first ? style : '', close:last ? style : '', tokens:children}
 }
@@ -88,23 +102,13 @@ function splitInline(tokens: Token[]) {
   return rows
 }
 
-// Count newlines in the block tokens, descending into a container at the
-// same starting line. Marked strips its list or quote prefixes, so recover
-// each exact prefix from the original row and the corresponding inline body.
+// Recover each exact prefix from the original row and the inline body.
 function layout(lines: string[], tokens: Token[]) {
   const rows: (Block & {paragraph?: boolean})[] = lines.map(() => ({prefix:''}))
-  function walk(tokens: Token[], at: number, nested = false) {
-    let occupied = false
-    for (const token of tokens) {
-      // In a lazy continuation of a quote, adjacent blocks sometimes
-      // omit the newline between them from both raw token strings.
-      if (occupied && token.type !== 'space') at++
-      const first = at, raw = token.raw.split('\n')
-      at += raw.length - 1
-      occupied = token.type !== 'space' && token.type !== 'checkbox' && raw.at(-1) !== ''
-      while (raw.at(-1) === '') raw.pop()
+  function walk(tokens: Token[], start: number, nested = false) {
+    for (const {token, first, raw, at} of blockRows(tokens, start)) {
       const head = rows[first]
-      if (!head || !raw.length || token.type === 'space' || token.type === 'checkbox') continue
+      if (!head) continue
       if (!nested && token.type === 'paragraph') head.paragraph = true
       if (token.type === 'list') { walk(token.items, first, true); continue }
       if (token.type === 'list_item') {

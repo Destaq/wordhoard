@@ -23,10 +23,11 @@ struct Request: Sendable {
     }
 
     enum Write {
-        case settings, entry(String), project(String), batch
+        case settings, badges, entry(String), close(String), project(String), batch, spotify
         var limit: Int {
             switch self {
-            case .settings: 4096
+            case .settings, .spotify, .close: 4096
+            case .badges: 32 * 1024
             case .entry: 6 * Journal.textLimit + 256 * 1024
             case .project, .batch: Journal.importLimit
             }
@@ -35,9 +36,14 @@ struct Request: Sendable {
 
     var write: Write? {
         if method == "POST" && path == "/api/import" { return .batch }
+        if method == "POST" && ["/api/spotify/connect", "/api/spotify/token", "/api/spotify/disconnect"].contains(path) {
+            return .spotify
+        }
         guard method == "PUT" else { return nil }
         if path == "/api/settings" { return .settings }
+        if path == "/api/badges" { return .badges }
         if let day = key(in: "entries", matching: Journal.dayPattern) { return .entry(day) }
+        if let day = key(in: "entries", matching: Journal.dayPattern, suffix: "/close") { return .close(day) }
         if let id = key(in: "projects", matching: Journal.idPattern) { return .project(id) }
         return nil
     }
@@ -62,7 +68,7 @@ struct Request: Sendable {
             return .failure(.error(400, "Expected one Content-Length."))
         }
         let raw = lengths[0].trimmingCharacters(in: .whitespaces)
-        guard Journal.matches(raw, #"[+-]?[0-9]+"#) else { return .failure(.invalid) }
+        guard Journal.matches(raw, #"[0-9]+"#) else { return .failure(.invalid) }
         guard let size = Int(raw), (0...write.limit).contains(size) else {
             return .failure(.error(413, "Request too large."))
         }
@@ -113,10 +119,10 @@ struct Response: Error, Sendable {
             "X-Frame-Options": "DENY",
             "Cross-Origin-Resource-Policy": "same-origin",
             "Referrer-Policy": "no-referrer",
-            "Content-Security-Policy": "default-src 'self'; connect-src 'self'; base-uri 'none'; " +
+            "Content-Security-Policy": "default-src 'self'; connect-src 'self' https://accounts.spotify.com https://api.spotify.com; base-uri 'none'; " +
                 "frame-ancestors 'none'; form-action 'none'; object-src 'none'; " +
                 "style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
-                "img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:"
+                "img-src 'self' data: blob: https://i.scdn.co; media-src 'self' blob: data:; worker-src 'self' blob:"
         ]) { _, value in value }
     }
 
@@ -132,17 +138,22 @@ struct Response: Error, Sendable {
 
     static var invalid: Response { error(400, "Invalid JSON, date or field values.") }
     static var forbidden: Response { error(403, "Only same-origin local access is allowed.") }
+    static var differentJournal: Response {
+        try! .json(403, ["error": JournalError.differentJournal.localizedDescription, "differentJournal": true])
+    }
     static var missing: Response { error(404, "Not found.") }
-    static var fileError: Response { error(500, "Could not read or write the local files.") }
+    static var fileError: Response { error(500, "Wordhoard couldn’t read or write the local files.") }
 }
 
 struct WebService: Sendable {
     private let opened = OSAllocatedUnfairLock<Journal?>(initialState: nil)
     private let home: URL?
+    private let spotify: Spotify?
     let publicRoot: URL
 
-    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true) throws {
+    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true, spotify: Spotify? = nil) throws {
         self.home = home
+        self.spotify = spotify
         self.publicRoot = publicRoot.resolvingSymlinksInPath()
         if openImmediately { _ = try journal }
     }
@@ -158,8 +169,8 @@ struct WebService: Sendable {
                     if let home { result = try Journal(home: home, publicRoot: publicRoot) }
                     else { result = try DataFolder.open(publicRoot: publicRoot) }
                 } catch let error as DataFolder.Failure {
-                    // Keep migration guidance (both paths or the newest backup)
-                    // on the recovery page without forwarding system errors.
+                    // Keep recovery advice (such as the newest backup) on the
+                    // recovery page without forwarding system errors.
                     throw Response.error(500, error.localizedDescription)
                 }
                 current = result
@@ -180,13 +191,47 @@ struct WebService: Sendable {
         return folder
     }
 
+    private func checkJournal(_ request: Request) -> Response? {
+        guard request.path.hasPrefix("/api/"), request.path != "/api/health" else { return nil }
+        let expected = request.values("X-Wordhoard-Journal")
+        guard !expected.isEmpty else { return nil }
+        do {
+            let journal = try self.journal
+            guard expected == [journal.journalID] else { return .differentJournal }
+            // Keychain operations have no SQLite transaction to recheck the file.
+            if request.path.hasPrefix("/api/spotify/") { _ = try journal.health() }
+            return nil
+        } catch JournalError.differentJournal {
+            return .differentJournal
+        } catch JournalError.readOnly {
+            return .error(500, JournalError.readOnly.localizedDescription)
+        } catch let error as Response {
+            return error
+        } catch {
+            return .fileError
+        }
+    }
+
+    // Only the real web view has a Keychain-backed Spotify session. The
+    // stdio transport and startup probes never read the writer's tokens.
+    func webResponse(to request: Request, body: Data = Data()) async -> Response {
+        if request.path.hasPrefix("/api/spotify/") {
+            guard let spotify else { return .missing }
+            if let error = checkJournal(request) { return error }
+            guard let journal = try? self.journal else { return .fileError }
+            return await spotify.respond(to: request, body: body, journal: journal)
+        }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: respond(to: request, body: body))
+            }
+        }
+    }
+
     func respond(to request: Request, body: Data = Data(), decoded: Any? = nil) -> Response {
         var response: Response
         do {
-            if request.path.hasPrefix("/api/"), request.path != "/api/health" {
-                let expected = request.values("X-Wordhoard-Journal")
-                if !expected.isEmpty, expected != [try journal.journalID] { throw JournalError.differentJournal }
-            }
+            if let error = checkJournal(request) { throw error }
             if request.method == "GET" || request.method == "HEAD" {
                 response = try read(request)
             } else if let write = request.write {
@@ -196,9 +241,12 @@ struct WebService: Sendable {
                 let result: (Int, [String: Any])
                 switch write {
                 case .settings: result = try journal.setGoal(raw)
+                case .badges: result = (200, try journal.saveBadges(raw))
                 case .entry(let day): result = try journal.save(day, raw)
+                case .close(let day): result = (200, try journal.closeDay(day, raw))
                 case .project(let id): result = try journal.saveProject(id, raw)
                 case .batch: result = (200, try journal.importEntries(raw))
+                case .spotify: return .missing
                 }
                 response = try .json(result.0, result.1)
             } else {
@@ -207,9 +255,14 @@ struct WebService: Sendable {
         } catch let error as Response {
             response = error
         } catch JournalError.differentJournal {
-            response = try! .json(403, ["error": JournalError.differentJournal.localizedDescription, "differentJournal": true])
+            response = .differentJournal
+        } catch JournalError.readOnly {
+            response = .error(500, JournalError.readOnly.localizedDescription)
         } catch let error as JournalError where error == .invalid || error == .goalChanged {
             response = .error(400, error.localizedDescription)
+        } catch let error as Backups.Damage {
+            let message = request.path == "/api/day-drafts" ? error.warning : error.message
+            response = try! .json(500, ["error": message, "backupWarning": error.warning])
         } catch {
             response = .fileError
         }
@@ -248,7 +301,7 @@ struct WebService: Sendable {
     private func read(_ request: Request) throws -> Response {
         switch request.path {
         case "/api/health": return try .json(200, journal.health())
-        case "/api/settings": return try .json(200, journal.settings(includeNotice: request.method == "GET"))
+        case "/api/settings": return try .json(200, journal.settings())
         case "/api/backup": return try .json(200, journal.backup())
         case "/api/entries": return try .json(200, journal.read())
         case "/api/projects": return try .json(200, journal.projects())

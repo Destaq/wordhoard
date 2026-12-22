@@ -2,7 +2,8 @@
 // Only the DOM surface used by the writer is needed; the store and editor are real.
 import assert from 'node:assert/strict'
 import test, {type TestContext} from 'node:test'
-import {blankEntry,dailyCount,iso,placeholder,shift} from '../src/journal.ts'
+import {badgeWritten,blankEntry,closeEntry,dailyCount,iso,placeholder,shift} from '../src/journal.ts'
+import {parseProjects} from '../src/transfer.ts'
 import type {Entry,ImportBatch,Project,ProjectUpdate} from '../src/types.ts'
 import purify from '../src/vendor/purify.es.mts'
 
@@ -17,6 +18,7 @@ class Control extends EventTarget {
   declare selectionStart:number
   declare selectionEnd:number
   declare undo:()=>void
+  declare redo:()=>void
   declare insertText:(text:string)=>void
   declare setSelectionRange:(start:number,end?:number)=>void
   private html=''
@@ -42,7 +44,12 @@ class Control extends EventTarget {
   querySelectorAll(){return []}
   getBoundingClientRect(){return {top:0}}
   closest(selector:string){return selector==='button'?this:null}
+  parentElement:Control|null=null
+  firstElementChild:Control|null=null
+  nextElementSibling:Control|null=null
   replaceChildren(){}
+  insertBefore(){}
+  contains(){return false}
   insertAdjacentHTML(){}
   click(){}
   focus(){}
@@ -61,18 +68,24 @@ const modal=new Control(), formBody=new Control()
 const journalId=crypto.randomUUID()
 const opening='Opening words.\n\n'
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
-async function writer(t:TestContext,startup?:'link'|'retry'){
+async function writer(t:TestContext,startup?:'link'|'retry'|'replacement',spotifyStatus?:Promise<void>){
   modal.onclose=undefined
   modal.close()
+  // Each writer installs its own Spotify listener on the shared dialog.
+  modal.addEventListener=(type,listener,options)=>{
+    EventTarget.prototype.addEventListener.call(modal,type,listener,options)
+    if(type==='close')t.after(()=>modal.removeEventListener(type,listener,options))
+  }
   delete modal.dataset.saving
   const day={...blankEntry(iso()),text:'Private journal',revision:1}
-  const chapter={id:'first',title:'One',text:opening+'Last words.',written:4}
-  const book: Project={id:'book',title:'Story',kind:'book',archived:false,chapters:[chapter],revision:2,updatedAt:2,written:4}
-  const old={...book,revision:1,chapters:[{...chapter,text:'Old version'}]}
+  const chapter={id:crypto.randomUUID(),title:'One',text:opening+'Last words.',written:4}
+  const book: Project={id:crypto.randomUUID(),title:'Story',kind:'book',archived:false,chapters:[chapter],revision:2,updatedAt:2,written:4}
+  const old:Project={...book,revision:1,chapters:[{...chapter,text:'Old version'}]}
   const books=new Map([[book.id,book]]), days=new Map([[day.date,day]])
   const state={
-    journalId, rejected:0, reject:false, offline:startup==='retry', loseReply:false, pause:Promise.resolve(),
+    journalId, rejected:0, reject:false, offline:startup==='retry', loseReply:false, pause:Promise.resolve(), backupWarning:'', readOnly:false, damagedDraft:false,
     settingsPause:Promise.resolve(), draftPause:Promise.resolve(), goal:750, failGoal:false, interruptAt:0, concurrentText:'',
+    badgePause:Promise.resolve(), badgeOffline:false, earned:{} as Record<string,string>,
     storageFull:false, rejectImport:false, commit:undefined as (()=>void)|undefined, lateCommitted:false,
     backup:undefined as Blob|undefined,writes:[] as string[], drafts:new Map<string,string>(), imports:0, failRefresh:false, delayCommit:false,
   }
@@ -84,16 +97,21 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
   const released=Promise.withResolvers<void>()
   const file=Object.assign(new Control(),{isConnected:true,files:[] as File[],onchange:async()=>{}})
   const source=Object.assign(new Control(),{files:[] as File[]})
-  const progress=new Control(), results=new Control(), toast=new Control()
+  const progress=new Control(), results=new Control(), toast=new Control(), prompts=new Control()
   let editor=new Control()
-  const main=Object.assign(new Control(),{append(el:Control){editor=Object.assign(el,{caretRect:()=>({top:0,bottom:0})})}})
+  // Only a manuscript's page wraps its editor, along with the pinned prompt.
+  const append=(...items:Control[])=>{
+    for(const el of items)if(el.id==='editor')editor=Object.assign(el,{caretRect:()=>({top:0,bottom:0})})
+  }
+  const main=Object.assign(new Control(),{append})
   const document=Object.assign(doc,{
     documentElement:new Control(),body:new Control(),fonts:{ready:Promise.resolve()},
-    createElement:()=>new Control(),getSelection:()=>null,
+    createElement:()=>Object.assign(new Control(),{append}),createDocumentFragment:()=>({append(){}}),getSelection:()=>null,
     querySelector(selector:string){
       if(selector==='[data-action="reopen"]' && !main.innerHTML.includes('data-action="reopen"'))return null
       if(selector==='#mast')return mast
       if(selector==='#toast')return toast
+      if(selector==='#tool-prompt-list')return prompts
       if(selector==='#source')return source
       return selector==='#results'?results:selector==='#goal'?goal:selector==='#change-status'?status:selector==='#file'?file:selector==='#import-result'?progress:selector==='#main'?main:selector==='#modal'?modal:selector==='#title'?title:
         selector==='#editor'?(editor.id?editor:null):new Control()
@@ -112,6 +130,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
   const location=new URL(startup==='link'?'http://127.0.0.1:7590/':'wordhoard://app/')
   let key=crypto.randomUUID().replaceAll('-','').repeat(2)
   const replies:object[]=[]
+  const playback:string[]=[]
   class Channel {
     onmessage?:(event:MessageEvent)=>void
     constructor(name:string){if(name==='wordhoard-launch')channel=this}
@@ -136,6 +155,10 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
     URL:{createObjectURL(blob:Blob){state.backup=blob;return 'blob:backup'},revokeObjectURL(){}},
     scrollY:0,innerHeight:800,matchMedia:()=>({matches:false}),requestAnimationFrame(){},setInterval(){},
     async fetch(path:string,init:RequestInit){
+      if(path.startsWith('https://api.spotify.com/v1/me/player')){
+        if(init.method==='PUT')playback.push(path.split('/').at(-1)??'')
+        return new Response(null,{status:204})
+      }
       if(startup==='link' && new Headers(init.headers).get('X-Wordhoard-Key')!==key)
         return Response.json({error:'Launch link required'},{status:403})
       if(state.offline)throw Error('Offline')
@@ -143,6 +166,23 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
       const expected=new Headers(init.headers).get('X-Wordhoard-Journal')
       if(expected && expected!==state.journalId)
         return Response.json({error:'This is a different journal',differentJournal:true},{status:403})
+      if(path==='/api/spotify/status'){
+        await spotifyStatus
+        return Response.json({connected:true,pending:false})
+      }
+      if(path==='/api/spotify/token')return Response.json({accessToken:'temporary',expiresIn:90})
+      if(path.endsWith('/badges')){
+        await state.badgePause
+        if(state.badgeOffline)throw Error('Badge save failed')
+        const {earned}: {earned:Record<string,string>}=JSON.parse(String(init.body))
+        for(const [name,date] of Object.entries(earned))state.earned[name]??=date
+        return Response.json({earned:state.earned})
+      }
+      if(path.endsWith('/close') && init.method==='PUT'){
+        const entry=days.get(path.split('/')[3]??'')
+        if(entry)closeEntry(entry,books.values())
+        return Response.json({survivors:entry?.survivors??null})
+      }
       if(path.endsWith('/settings') && init.method==='PUT'){
         await state.settingsPause
         if(state.failGoal)throw Error('Settings offline')
@@ -157,26 +197,28 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
         return Response.json({goal,entry:days.get(date)??null})
       }
       if(init.method==='PUT'){
+        if(state.readOnly)return Response.json({error:'journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard.'},{status:500})
         if(state.reject){state.rejected++;return Response.json({error:'Rejected'}, {status:400})}
         state.writes.push(String(init.body))
         await state.pause
-        const {checkGoal,...data}:(ProjectUpdate|Entry)&{checkGoal?:boolean}=JSON.parse(String(init.body))
+        const {checkGoal,saveId,...data}:(ProjectUpdate|Entry)&{checkGoal?:boolean,saveId?:string}=JSON.parse(String(init.body))
         const activity='chapters' in data?data.activity:data
         if(checkGoal && activity && !days.has(activity.date) && activity.goal!==state.goal)
           return Response.json({goal:state.goal},{status:412})
         let result:Response
         if('chapters' in data){
-          const {activity,editedChapter,editedChapters,...body}=data
+          const {activity,editedChapter,editedChapters,joinedChapter,projectSize,...body}=data
           const current=books.get(body.id), entry=activity && days.get(activity.date)
           if((current?.revision??0)!==body.revision || (activity && (entry?.revision??0)!==activity.revision))
             return Response.json({project:current??null,entry},{status:409})
           body.revision++
           books.set(body.id,body)
           if(activity){activity.revision++;days.set(activity.date,activity)}
+          const hasDraft=!joinedChapter || state.drafts.has(joinedChapter) || editedChapters?.some(id=>state.drafts.has(id))
           if(editedChapters)for(const prior of current?.chapters??[]){
             if(!body.chapters.some(c=>c.id===prior.id))state.drafts.delete(prior.id)
           }
-          for(const id of editedChapters??(editedChapter?[editedChapter]:[])){
+          if(hasDraft)for(const id of editedChapters??(editedChapter?[editedChapter]:[])){
             const chapter=body.chapters.find(c=>c.id===id)
             assert.ok(chapter && activity)
             state.drafts.set(id,chapter.text)
@@ -187,7 +229,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
           if((entry?.revision??0)!==data.revision)return Response.json({entry},{status:409})
           data.revision++
           days.set(data.date,data)
-          result=Response.json(data)
+          result=Response.json(state.backupWarning?{...data,backupWarning:state.backupWarning}:data)
         }
         if(state.loseReply){state.loseReply=false;throw Error('Lost after commit')}
         return result
@@ -209,6 +251,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
         }
         function publish(){
           let imported=0, projectsImported=0
+          for(const [name,date] of Object.entries(data.earned??{}))state.earned[name]??=date
           for(const {plainText,...e} of data.entries){
             const saved=days.get(e.date)
             if(saved && (!placeholder(saved) || placeholder(e)))continue
@@ -234,9 +277,14 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
         return response
       }
       if(state.imports && state.failRefresh)throw Error('Refresh failed')
-      if(path.endsWith('/settings'))return Response.json({goal:state.goal,moved:startup==='retry'})
+      if(path.endsWith('/settings'))return Response.json({goal:state.goal,earned:state.earned})
+      if(state.damagedDraft && (path.endsWith('/backup') || path.endsWith('/day-drafts'))){
+        const error='The dated manuscript draft is damaged. Wordhoard kept your earlier backups.'
+        return Response.json({error,backupWarning:error},{status:500})
+      }
       if(path.endsWith('/backup')){
-        const snapshot=Response.json({entries:[...days.values()],projects:[...books.values()],dayDrafts:[]})
+        const snapshot=Response.json({version:2,entries:[...days.values()],projects:[...books.values()],dayDrafts:[],
+          earned:state.earned,goal:state.goal,revisions:[],projectRevisions:[old]})
         await state.draftPause
         return snapshot
       }
@@ -248,6 +296,13 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
       return Response.json({})
     },
   }
+  if(startup==='replacement'){
+    days.clear()
+    books.clear()
+    overrides.localStorage.setItem('wordhoard:badges-seen','[0,2,21,23,31]')
+  }
+  // Let the final save's badge check settle before tearing down the DOM and timers.
+  t.after(async()=>{await tick()})
   for(const [key,value] of Object.entries(overrides)){
     const original=Object.getOwnPropertyDescriptor(globalThis,key)
     Object.defineProperty(globalThis,key,{value,configurable:true})
@@ -255,9 +310,16 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
   }
   // No browser HTML parser is present in Node. Only exercise preview navigation.
   Object.assign(purify,{sanitize:()=>''})
+  if(spotifyStatus){
+    localStorage.setItem('ink:spotify-linked','true')
+    localStorage.setItem('ink:spotify',JSON.stringify({
+      options:{typing:true,goal:true},choices:{daily:{id:'sun',name:'Early light'}},
+    }))
+  }
   await import('../src/app.ts?instance='+crypto.randomUUID())
   const store=await import('../src/store.ts')
   t.after(store.discardLocal)
+  t.after(()=>{for(const key of Object.keys(store.earned))delete store.earned[key]})
   const click=async(action:string,data:Record<string,string>={})=>{
     doc.disabled=false
     doc.dataset={action,...data}
@@ -276,7 +338,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
     ed.insertText(text)
   }
   await tick()
-  if(startup){
+  if(startup && startup!=='replacement'){
     assert.equal(mast.hidden,true)
     await click('',{go:'settings'})
     await click('settings')
@@ -300,9 +362,241 @@ async function writer(t:TestContext,startup?:'link'|'retry'){
     assert.equal(routes.length,1)
   }
   assert.equal(mast.hidden,false)
-  assert.equal(editor.value,day.text,main.innerHTML)
-  return {restart(){key=crypto.randomUUID().replaceAll('-','').repeat(2);return ()=>sendKey(key)},store,book,chapter,day,old,days,books,state,file,source,main,click,submit,type,title,goal,status,progress,results,toast,pop,routes,get editor(){return editor}}
+  assert.equal(editor.value,startup==='replacement'?'':day.text,main.innerHTML)
+  return {restart(){key=crypto.randomUUID().replaceAll('-','').repeat(2);return ()=>sendKey(key)},playback,store,book,chapter,day,old,days,books,state,file,source,main,click,submit,type,title,goal,status,progress,results,toast,pop,routes,get editor(){return editor}}
 }
+
+test('a damaged backup warns once and leaves the saved writing clean',async t=>{
+  const w=await writer(t)
+  w.state.backupWarning='The dated manuscript draft is damaged. Wordhoard saved your changes and kept your earlier backups.'
+  w.type(w.editor,' one')
+  await w.click('save')
+  await tick()
+  assert.equal(w.toast.textContent,w.state.backupWarning)
+  w.toast.textContent=''
+  w.type(w.editor,' two')
+  assert.ok(await w.store.flush())
+  await tick()
+  assert.equal(w.toast.textContent,'')
+  assert.equal(w.store.dirty(),false)
+  assert.ok(w.state.writes.every(body=>!body.includes('backupWarning')))
+})
+
+for(const finish of ['correct','move','leave','quit'])test('autosave during a reference correction waits to award badges until '+finish,async t=>{
+  const w=await writer(t)
+  w.type(w.editor,' '+'rain '.repeat(740)+'A [west][r]\n\n[r]: https://ex.com/path "A title"')
+  const page=w.store.entryFor(),at=w.editor.value.lastIndexOf('[r]')+1
+  assert.equal(dailyCount(page),744)
+  w.editor.setSelectionRange(at,at+1)
+  w.editor.insertText('')
+  await w.click('save')
+  assert.equal(w.days.get(page.date)?.text,w.editor.value)
+  assert.equal(dailyCount(page),751)
+  assert.equal(page.peakWords,744)
+  assert.equal(page.completedAt,null)
+  assert.equal(w.state.earned.hatchling,undefined)
+  if(finish==='correct')w.editor.insertText('r')
+  if(finish==='move'){
+    w.editor.setSelectionRange(0)
+    Object.defineProperty(document,'activeElement',{value:w.editor,configurable:true})
+    document.dispatchEvent(new Event('selectionchange'))
+    assert.equal(page.peakWords,751)
+  }
+  if(finish==='leave')await w.click('settings')
+  assert.ok(await window.wordhoard?.flush())
+  const saved=w.days.get(page.date)
+  assert.equal(saved?.peakWords,finish==='correct'?744:751)
+  assert.equal(saved?.completedAt!=null,finish!=='correct')
+  assert.equal(w.state.earned.hatchling,finish==='correct'?undefined:page.date)
+})
+
+test('each acknowledged revision earns its milestones even if the next edit is already queued',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59)})
+  const w=await writer(t)
+  w.type(w.editor,' two more')
+  await w.click('open',{id:w.book.id})
+  const gate=Promise.withResolvers<void>()
+  w.state.pause=gate.promise
+  w.type(w.editor,' rain'.repeat(996))
+  const saving=w.store.flush()
+  w.editor.setSelectionRange(w.editor.value.length-5,w.editor.value.length)
+  w.editor.insertText('')
+  t.mock.timers.tick(2000)
+  gate.resolve()
+  assert.ok(await saving)
+  assert.deepEqual(w.state.writes.slice(1).map(body=>JSON.parse(body).written),[1000,999])
+  assert.ok(await window.wordhoard?.flush())
+  assert.equal(w.state.earned.acorn,w.day.date)
+  assert.equal(w.state.earned.mushroom,w.day.date)
+})
+
+for(const action of ['Quit','backup']){
+  test(action+' waits for permanent badges independently of the celebration timer',async t=>{
+    const w=await writer(t)
+    const gate=Promise.withResolvers<void>()
+    w.state.badgePause=gate.promise
+    w.type(w.editor,' rain'.repeat(998))
+    let quit:Promise<boolean>|undefined, finished=false
+    if(action==='Quit')quit=window.wordhoard?.flush().finally(()=>{finished=true})
+    else{
+      await w.click('settings')
+      await w.click('backup')
+    }
+    await tick()
+    gate.resolve()
+    assert.equal(finished,false)
+    assert.equal(!!w.state.backup,false)
+    if(quit)assert.ok(await quit)
+    await tick()
+    assert.equal(w.state.earned.mushroom,w.day.date)
+    if(action==='backup')assert.equal(JSON.parse(await w.state.backup?.text()??'{}').earned.mushroom,w.day.date)
+  })
+}
+
+function unloadBlocked(){
+  const event=new Event('beforeunload',{cancelable:true})
+  Object.defineProperty(event,'returnValue',{writable:true})
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+test('a failed prompt save protects Quit and reload until retry or Cancel',async t=>{
+  const w=await writer(t)
+  const prompts=()=>document.querySelector<HTMLTextAreaElement>('#tool-prompt-list')
+  for(const retry of [true,false]){
+    await w.click('tool-warmup')
+    await w.click('tool-reading',{reading:'mine'})
+    if(!retry)await w.click('tool-editList')
+    const input=prompts()
+    assert.ok(input)
+    const text=retry?'Write a letter\nA rainy day':''
+    input.value=text
+    w.state.storageFull=true
+    await w.click('tool-saveList')
+    assert.match(w.status.innerHTML,/Couldn’t save your prompts/)
+    assert.equal(await window.wordhoard?.flush(),false)
+    assert.ok(unloadBlocked())
+    await w.click('close')
+    input.value='Dialog removed'
+    assert.equal(await window.wordhoard?.flush(),false)
+    await w.click('tool-warmup')
+    assert.equal(prompts()?.value,text)
+    w.state.storageFull=false
+    await w.click(retry?'tool-saveList':'tool-cancelList')
+    assert.deepEqual(JSON.parse(localStorage.getItem('ink:daily-prompts')??'{}').lines,['Write a letter','A rainy day'])
+    assert.ok(await window.wordhoard?.flush())
+    assert.equal(unloadBlocked(),false)
+    await w.click('close')
+  }
+})
+
+test('a failed award write blocks Quit and backup until the original date can be saved',async t=>{
+  const w=await writer(t)
+  w.state.badgeOffline=true
+  w.type(w.editor,' rain'.repeat(998))
+  assert.equal(await window.wordhoard?.flush(),false)
+  assert.equal(w.store.dirty(),false)
+  await w.click('settings')
+  await w.click('backup')
+  assert.equal(w.state.backup,undefined)
+  assert.match(w.status.innerHTML,/Couldn’t save your backup/)
+  w.state.badgeOffline=false
+  assert.ok(await window.wordhoard?.flush())
+  assert.equal(w.state.earned.mushroom,w.day.date)
+})
+
+test('closing a browser tab warns while a saved milestone still needs a retry',async t=>{
+  const w=await writer(t,'link')
+  w.state.badgeOffline=true
+  w.type(w.editor,' rain'.repeat(998))
+  await w.click('save')
+  assert.equal(w.store.dirty(),false)
+  assert.ok(unloadBlocked())
+  w.state.badgeOffline=false
+  await tick()
+  assert.ok(await window.wordhoard?.flush())
+  assert.equal(unloadBlocked(),false)
+})
+
+test('a failed award can be recovered by the same journal after the crossing was edited away',async t=>{
+  const w=await writer(t)
+  w.state.badgeOffline=true
+  w.type(w.editor,' rain'.repeat(998))
+  await w.click('save')
+  w.editor.setSelectionRange(w.editor.value.length-5,w.editor.value.length)
+  w.editor.insertText('')
+  await w.click('save')
+  assert.equal(dailyCount(w.store.entryFor()),999)
+  w.state.badgeOffline=false
+  // A fresh module has lost its in-memory pending awards.
+  const fresh:typeof import('../src/badge-records.ts')=await import('../src/badge-records.ts?tab='+crypto.randomUUID())
+  const {badgeStats}=await import('../src/badges.ts')
+  await fresh.permanentBadges(badgeStats(w.days,w.books,shift(w.day.date,1)))
+  assert.equal(w.state.earned.mushroom,w.day.date)
+  assert.ok(await window.wordhoard?.flush())
+})
+
+test('a replacement journal cannot claim unscoped celebrations without identifying their owner',async t=>{
+  const w=await writer(t,'replacement')
+  assert.ok(await window.wordhoard?.flush())
+  assert.deepEqual(w.state.earned,{})
+  assert.equal(localStorage.getItem('wordhoard:badges-seen'),'[0,2,21,23,31]')
+  await w.click('settings')
+  assert.match(w.main.innerHTML,/data-action="earlier-badges"/)
+  await w.click('earlier-badges')
+  assert.deepEqual(w.state.earned,{})
+  await w.click('claim-badges')
+  assert.ok(await window.wordhoard?.flush())
+  assert.deepEqual(w.state.earned,{'the-nest':w.day.date,robin:w.day.date})
+  assert.equal(localStorage.getItem('wordhoard:badges-seen'),null)
+})
+
+test('restoring a backup waits for a pending badge and retries with its original date',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,19,23,59,59)})
+  const w=await writer(t)
+  w.state.badgeOffline=true
+  w.type(w.editor,' rain'.repeat(998))
+  await w.click('settings')
+  const pending='ink:badge-pending:'+journalId+':mushroom'
+  assert.equal(localStorage.getItem(pending),JSON.stringify(w.day.date))
+  t.mock.timers.tick(2000)
+  await w.click('import')
+  const earned={mushroom:iso(),robin:iso()}
+  w.file.files=[new File([JSON.stringify({entries:[],earned})],'backup.json')]
+  await w.file.onchange()
+  await w.click('do-import')
+  assert.equal(w.state.imports,0)
+  assert.match(w.status.innerHTML,/data-action="retry-import"/)
+  assert.equal(localStorage.getItem(pending),JSON.stringify(w.day.date))
+  const gate=Promise.withResolvers<void>()
+  w.state.badgeOffline=false
+  w.state.badgePause=gate.promise
+  await w.click('retry-import')
+  assert.equal(w.state.imports,0)
+  gate.resolve()
+  await tick()
+  assert.equal(w.state.imports,1)
+  assert.equal(w.state.earned.mushroom,w.day.date)
+  assert.equal(w.state.earned.robin,earned.robin)
+  assert.equal(localStorage.getItem(pending),null)
+  assert.match(w.status.innerHTML,/1 badge retained/)
+})
+
+test('a badge-only backup reports restored names and retained dates, even after a lost reply',async t=>{
+  const w=await writer(t)
+  await w.click('settings')
+  await w.click('import')
+  const earned={robin:'2025-05-06','the-nest':'2025-05-03'}
+  w.file.files=[new File([JSON.stringify({entries:[],earned})],'badges.json')]
+  await w.file.onchange()
+  w.state.loseReply=true
+  await w.click('do-import')
+  assert.equal(w.state.earned['the-nest'],w.day.date)
+  assert.equal(w.state.earned.robin,earned.robin)
+  assert.match(w.status.innerHTML,/2 items matched on disk/)
+  assert.match(w.status.innerHTML,/1 badge restored/)
+  assert.match(w.status.innerHTML,/1 badge retained/)
+})
 
 test('a launch broadcast recovers the same tab and a backup includes writing saved elsewhere',async t=>{
   const w=await writer(t,'link')
@@ -411,7 +705,6 @@ for(const operation of ['import','backup','versions']){
 
 test('Try again opens the notebook after a temporary startup failure',async t=>{
   const w=await writer(t,'retry')
-  assert.match(w.toast.textContent,/Your journal moved to Wordhoard/)
   await w.click('open',{id:w.book.id})
   assert.equal(w.editor.value,w.chapter.text)
 })
@@ -485,6 +778,142 @@ test('a conflict can be rechecked in place and the saved version opened with a d
   assert.equal(w.store.drafts().length,0)
 })
 
+for(const size of [500,5,3])test('recovering a '+size+'-word manuscript keeps its optional target and protects the original credit',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  const original=crypto.randomUUID(), date=w.day.date, word='pear '
+  const journal=dailyCount(w.store.entryFor())
+  book.frozen=book.written=0
+  book.chapters=[{id:original,title:'Morning',text:''},
+    {id:crypto.randomUUID(),title:'Evening',text:'[^1]: Notes',split:{from:original,date,at:1,before:1,words:0}}]
+  if(size!==3)book.target={words:85000,mode:'atMost',deadline:'2027-05-01'}
+  await w.click('open',{id:book.id})
+  w.type(w.editor,word.repeat(size))
+  assert.ok(await w.store.flush())
+  assert.equal(w.store.entryFor().projectWords,size)
+  w.books.set(book.id,{...book,revision:book.revision+1,title:'Changed elsewhere'})
+  w.store.mark(book)
+  await w.click('save')
+  assert.ok(w.store.problem()?.conflict)
+  if(book.target)assert.match(w.status.innerHTML,/includes your word target/)
+  await w.click('reload-version')
+  assert.equal(w.store.unsaved(),null)
+  assert.equal(w.store.projects.get(book.id)?.title,'Changed elsewhere')
+  assert.ok(w.state.backup)
+  const [copy]=parseProjects('draft.json',await w.state.backup.text())
+  assert.ok(copy)
+  assert.notEqual(copy.id,book.id,'import skips an existing manuscript ID')
+  assert.deepEqual(copy,{id:copy.id,title:book.title,kind:book.kind,archived:false,revision:0,updatedAt:0,...(book.target?{target:book.target}:{}),
+    chapters:book.chapters.map(({title,text},i)=>({id:copy.chapters[i]?.id,title,text}))})
+  for(const c of copy.chapters)assert.ok(!book.chapters.some(old=>old.id===c.id))
+  const file=new File([w.state.backup],'draft.json')
+  async function recover(){
+    await w.click('settings')
+    await w.click('import')
+    w.file.files=[file]
+    await w.file.onchange()
+    await w.click('do-import')
+  }
+  assert.ok(await window.wordhoard?.flush())
+  const earned={...w.state.earned}
+  await recover()
+  assert.equal(w.editor.dataset.project,copy.id)
+  assert.ok(await window.wordhoard?.flush())
+  assert.deepEqual(w.state.earned,earned)
+  assert.deepEqual(w.books.get(copy.id)?.credit,{date,words:0})
+  assert.equal(w.books.get(copy.id)?.written,0)
+  assert.deepEqual(w.books.get(copy.id)?.chapters[0]?.origins,[[0,word.length*size,'imported']])
+  assert.equal(w.store.entryFor().projectWords,size)
+  const left=Math.ceil(size/5)
+  w.editor.setSelectionRange(0,word.length*(size-left))
+  w.editor.insertText('')
+  assert.ok(await w.store.flush())
+  assert.equal(w.books.get(copy.id)?.chapters[0]?.text,word.repeat(left))
+  assert.equal(w.books.get(copy.id)?.chapters[0]?.written,0)
+  assert.equal(w.store.entryFor().projectWords,size)
+  assert.equal(dailyCount(w.store.entryFor()),journal+size)
+  w.type(w.editor,'orchard')
+  await w.click('open',{id:book.id})
+  assert.equal(w.editor.value,word.repeat(size))
+  w.type(w.editor,'tree')
+  assert.ok(await w.store.flush())
+  assert.equal(w.books.get(copy.id)?.written,1)
+  assert.deepEqual(w.books.get(copy.id)?.chapters[0]?.origins,[
+    [0,word.length*left,'imported'],[word.length*left,word.length*left+'orchard'.length,'typed',date],
+  ])
+  assert.equal(w.books.get(book.id)?.written,size+1)
+  assert.equal(dailyCount(w.store.entryFor()),journal+size+2)
+  const before=dailyCount(w.store.entryFor())
+  await recover()
+  assert.equal(w.books.size,2)
+  assert.equal(w.books.get(copy.id)?.written,1)
+  assert.equal(dailyCount(w.store.entryFor()),before)
+})
+
+test('offline manuscript recovery across midnight keeps separate, selectable copies and their targets',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59)})
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  book.target={words:75000,mode:'atLeast'}
+  await w.click('open',{id:w.book.id})
+  w.state.offline=true
+  w.type(w.editor,' Late.')
+  t.mock.timers.tick(2000)
+  w.type(w.editor,' Early.')
+  await w.click('save')
+  await w.click('draft')
+  const blob=w.state.backup
+  assert.ok(blob)
+  assert.equal(blob.type,'application/json')
+  const [first,last]=parseProjects('draft.json',await blob.text())
+  assert.ok(first && last)
+  assert.notEqual(first.id,last.id)
+  assert.deepEqual([first.target,last.target],[book.target,book.target])
+  assert.equal(first.chapters[0]?.text,w.chapter.text+' Late.')
+  assert.equal(last.chapters[0]?.text,w.chapter.text+' Late. Early.')
+  w.state.offline=false
+  await w.click('retry')
+  const before=dailyCount(w.store.entryFor())
+  await w.click('settings')
+  await w.click('import')
+  w.file.files=[new File([blob],'draft.json')]
+  await w.file.onchange()
+  assert.ok(w.progress.innerHTML.includes(w.day.date) && w.progress.innerHTML.includes(iso()))
+  await w.click('do-import',{i:'1'})
+  assert.equal(w.editor.dataset.project,last.id)
+  assert.equal(w.books.has(first.id),false)
+  assert.equal(w.editor.value,w.chapter.text+' Late. Early.')
+  assert.equal(dailyCount(w.store.entryFor()),before)
+})
+
+test('an oversized manuscript offers verbatim plain text alongside the JSON in Review and Settings',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  book.target={words:90000,mode:'atMost'}
+  const text='é'.repeat(8*1024**2)+'!'
+  book.chapters=[{...w.chapter,text}]
+  w.state.reject=true
+  w.store.mark(book)
+  await w.click('save')
+  assert.match(w.status.innerHTML,/16 MiB/)
+  assert.doesNotMatch(w.status.innerHTML,/Import it/)
+  assert.match(w.status.innerHTML,/data-action="draft-text"/)
+  await w.click('draft-text')
+  assert.equal((await w.state.backup?.text())?.endsWith(text),true)
+  w.store.discardLocal()
+  await w.click('close')
+  const key='ink:draft-'+crypto.randomUUID()
+  localStorage.setItem(key,JSON.stringify({project:book,when:Date.now()}))
+  w.store.projects.clear()
+  await w.click('settings')
+  assert.match(w.main.innerHTML,/data-action="recover-text"/)
+  await w.click('recover-text',{key})
+  assert.equal((await w.state.backup?.text())?.endsWith(text),true)
+})
+
 test('Settings can discard a conflict left behind before Open saved version',async t=>{
   const w=await writer(t)
   const key='ink:draft-'+crypto.randomUUID()
@@ -555,7 +984,7 @@ test('failed changes leave the writer attached to the displayed document',async 
   const {day,book,chapter,state,main,store,click,submit,type}=w
   const retired=w.editor
   const opened=structuredClone(store.entryFor())
-  assert.equal(opened.legacyCredit,2)
+  assert.equal(opened.floor,2)
   for(const action of ['name-day','restore']){
     if(action==='restore'){
       await click('versions')
@@ -687,6 +1116,107 @@ for(const action of ['rename','name-day','create']){
   })
 }
 
+for(const action of ['join','delete','restore'])test(action+' retires a missing source from a legacy split',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  const source={id:'source',title:'Two',text:'The orchard'}
+  const child={id:'child',title:'Three',text:'Afterwards'}
+  book.chapters.push(source,{...child,split:{from:source.id,date:w.day.date,at:1,before:3,words:1}})
+  await w.click('open',{id:book.id,chapter:action==='delete'?source.id:w.chapter.id})
+  if(action==='restore'){
+    w.old.chapters.push({...child,written:0})
+    await w.click('versions')
+    await w.click('version',{i:'1'})
+    await w.click('restore')
+  }else{
+    await w.click('chapters')
+    await w.click(action)
+    if(action==='delete')await w.click('confirm-delete')
+  }
+  const saved=w.books.get(book.id)?.chapters
+  assert.deepEqual(saved?.map(c=>c.id),[w.chapter.id,child.id])
+  assert.equal(saved?.[1]?.split,undefined)
+})
+
+test('joining chapters edited today retires the second draft before further writing',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  const next={id:crypto.randomUUID(),title:'Two',text:'Another chapter.'}
+  book.chapters.push(next)
+  await w.click('open',{id:book.id})
+  w.type(w.editor,' Morning.')
+  await w.click('open',{id:book.id,chapter:next.id})
+  w.type(w.editor,' Good evening.')
+  await w.click('open',{id:book.id,chapter:w.chapter.id})
+  assert.equal(w.state.drafts.size,2)
+  await w.click('chapters')
+  await w.click('join')
+  const merged=w.chapter.text+' Morning.\n\nAnother chapter. Good evening.'
+  assert.deepEqual([...w.state.drafts],[[w.chapter.id,merged]])
+  assert.equal(w.store.entryFor().projectWords,3)
+  w.type(w.editor,' Later.')
+  assert.ok(await w.store.flush())
+  assert.deepEqual([...w.state.drafts],[[w.chapter.id,merged+' Later.']])
+  assert.equal(w.store.entryFor().projectWords,4)
+  assert.equal(w.books.get(book.id)?.chapters[0]?.credit?.words,4)
+})
+
+test('joining after a title-only restore never leaves the right chapter twice in reading view',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  const next={id:'second',title:'Two',text:'three four'}
+  book.chapters.push(next)
+  w.old.title='Original manuscript'
+  w.old.chapters=[w.chapter,{...next,written:0}]
+  await w.click('open',{id:book.id})
+  await w.click('versions')
+  await w.click('version',{i:'1'})
+  await w.click('restore')
+  assert.equal(w.state.drafts.size,2)
+  await w.click('chapters')
+  await w.click('join')
+  w.type(w.editor,' five')
+  assert.ok(await w.store.flush())
+  assert.deepEqual([...w.state.drafts],[[w.chapter.id,w.chapter.text+'\n\nthree four five']])
+  assert.equal(w.store.entryFor().projectWords,1)
+})
+
+test('joining three untouched chapters does not create a dated draft',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  book.chapters.push({id:'second',title:'Two',text:'Second'},{id:'third',title:'Three',text:'Third'})
+  for(const chapter of ['second',w.chapter.id]){
+    await w.click('open',{id:book.id,chapter})
+    await w.click('chapters')
+    await w.click('join')
+  }
+  assert.equal(w.books.get(book.id)?.chapters.length,1)
+  assert.equal(w.state.drafts.size,0)
+})
+
+test('joining untouched chapters preserves the recorded lifetime credit for badges',async t=>{
+  const w=await writer(t)
+  const book=w.store.projects.get(w.book.id)
+  assert.ok(book)
+  const credit={date:shift(w.day.date,-1),words:1,entered:1,growth:1,nonWriting:1}
+  book.chapters.push({id:'second',title:'Two',text:'Restored',typed:[],written:1,credit})
+  book.frozen=book.written=5
+  book.credit=credit
+  await w.click('open',{id:book.id})
+  await w.click('chapters')
+  await w.click('join')
+  await w.click('confirm-join')
+  const chapter=w.books.get(book.id)?.chapters[0]
+  assert.ok(chapter)
+  assert.equal(chapter.written,5)
+  assert.equal(badgeWritten(chapter),5)
+  assert.equal(w.state.drafts.size,0)
+})
+
 test('a split saves both dated drafts before the next edit',async t=>{
   const w=await writer(t)
   const {book,click,submit,store,state}=w
@@ -711,20 +1241,142 @@ test('a split saves both dated drafts before the next edit',async t=>{
   assert.equal('activity' in (store.projects.get(book.id)??{}),false)
 })
 
+test('a Spotify token request can detect a different journal before the first autosave',async t=>{
+  const w=await writer(t,undefined,Promise.resolve())
+  w.state.journalId=crypto.randomUUID()
+  w.type(w.editor,' Private draft.')
+  await tick()
+  assert.match(w.status.innerHTML,/This is a different journal/)
+  assert.equal(w.store.unsaved()?.entry?.text,w.editor.value)
+  assert.deepEqual(w.playback,[])
+  assert.deepEqual(w.state.writes,[])
+  w.state.journalId=journalId
+  await w.click('retry')
+  assert.equal(w.days.get(w.day.date)?.text,w.editor.value)
+})
+
+test('a manuscript restore never pauses Spotify, and the next typed word does',async t=>{
+  const w=await writer(t,undefined,Promise.resolve())
+  w.type(w.editor,' word'.repeat(747))
+  await w.click('open',{id:w.book.id})
+  const earlier=w.old.chapters[0]
+  assert.ok(earlier)
+  earlier.text=w.chapter.text+' Restored.'
+  await w.click('versions')
+  await w.click('version',{i:'1'})
+  await w.click('restore')
+  // Restored words were written before, so the goal stays one word away.
+  assert.equal(dailyCount(w.store.entryFor()),749)
+  assert.deepEqual(w.playback,['play'])
+  w.type(w.editor,' More.')
+  await w.click('save')
+  assert.equal(dailyCount(w.store.entryFor()),750)
+  assert.deepEqual(w.playback,['play','pause'])
+})
+
+test('a goal reached during Spotify startup pauses once before the next keystroke',async t=>{
+  const status=Promise.withResolvers<void>()
+  const w=await writer(t,undefined,status.promise)
+  w.type(w.editor,' word'.repeat(748))
+  assert.equal(dailyCount(w.store.entryFor()),750)
+  assert.deepEqual(w.playback,[])
+  status.resolve()
+  await tick()
+  w.type(w.editor,' More.')
+  await w.click('save')
+  assert.deepEqual(w.playback,['pause'])
+})
+
+test('Spotify pauses once when the first save adopts a goal already reached in this tab',async t=>{
+  const w=await writer(t,undefined,Promise.resolve())
+  w.days.clear()
+  w.store.entries.clear()
+  await w.click('today')
+  assert.equal(w.store.entryFor().goal,750)
+  w.state.goal=50
+  w.type(w.editor,'word '.repeat(50))
+  await w.click('save')
+  const saved=w.days.get(w.day.date)
+  assert.equal(saved?.goal,50)
+  assert.equal(dailyCount(saved),50)
+  assert.deepEqual(w.playback,['play','pause'])
+  w.type(w.editor,'More.')
+  await w.click('save')
+  assert.deepEqual(w.playback,['play','pause'])
+})
+
+test('restoring a version with identical text also updates the dated draft’s origins',async t=>{
+  const w=await writer(t)
+  await w.click('open',{id:w.book.id})
+  w.type(w.editor,' rain')
+  assert.ok(await w.store.flush())
+  const text=w.editor.value, live=w.books.get(w.book.id)?.chapters[0], snapshot=w.old.chapters[0]
+  assert.ok(live && snapshot)
+  Object.assign(snapshot,structuredClone(live))
+  w.editor.setSelectionRange(text.length-4,text.length)
+  clipboard(w.editor,'paste','rain')
+  assert.ok(await w.store.flush())
+  assert.equal(w.editor.value,text)
+  assert.equal(w.books.get(w.book.id)?.chapters[0]?.origins?.at(-1)?.[2],'short paste')
+  await w.click('versions')
+  await w.click('version',{i:'1'})
+  await w.click('restore')
+  assert.deepEqual(JSON.parse(w.state.writes.at(-1)??'{}').editedChapters,[live.id])
+  assert.deepEqual(w.books.get(w.book.id)?.chapters[0]?.origins,live.origins)
+  assert.equal(w.editor.value,text)
+})
+
+for(const reply of ['success','rejection','lost reply','delayed verification']){
+  test('Spotify pauses once when a lower goal is confirmed in Settings ('+reply+')',async t=>{
+    const w=await writer(t,undefined,Promise.resolve())
+    w.type(w.editor,' word'.repeat(48))
+    await w.click('settings')
+    assert.equal(dailyCount(w.store.entryFor()),50)
+    const save=Promise.withResolvers<void>()
+    w.state.settingsPause=save.promise
+    w.state.failGoal=reply==='rejection'
+    w.state.loseReply=reply==='lost reply' || reply==='delayed verification'
+    w.goal.value='50'
+    await w.submit('goal-form')
+    assert.deepEqual(w.playback,['play'])
+    w.state.offline=reply==='delayed verification'
+    save.resolve()
+    await tick()
+    if(w.state.failGoal){
+      assert.match(w.status.innerHTML,/retry-change/)
+      assert.deepEqual(w.playback,['play'])
+      w.state.failGoal=false
+      await w.click('retry-change')
+    }else if(w.state.offline){
+      assert.match(w.status.innerHTML,/check-goal/)
+      assert.deepEqual(w.playback,['play'])
+      w.state.offline=false
+      await w.click('check-goal')
+    }
+    assert.equal(w.store.entryFor().goal,50)
+    assert.deepEqual(w.playback,['play','pause'])
+    w.goal.value='49'
+    await w.submit('goal-form')
+    assert.equal(w.store.entryFor().goal,49)
+    assert.deepEqual(w.playback,['play','pause'])
+  })
+}
+
 test('restoring the pre-split version lets deleting the prose remove all its credit',async t=>{
   const w=await writer(t)
   const {book,click,submit,store}=w
   const live=store.projects.get(book.id)
   assert.ok(live?.chapters[0])
-  live.written=live.chapters[0].written=0
+  live.frozen=live.chapters[0].frozen=live.written=live.chapters[0].written=0
   live.chapters[0].text=''
+  live.chapters[0].origins=[]
   await click('open',{id:book.id})
   const head='word '.repeat(100)+'\n\n'
   w.editor.insertText(head+'word '.repeat(100))
   const first=w.old.chapters[0]
   assert.ok(first)
-  first.text=w.editor.value
   assert.equal(await store.flush(),true)
+  Object.assign(first,structuredClone(live.chapters[0]))
   w.editor.setSelectionRange(head.length)
   await click('chapters')
   await click('split')
@@ -835,13 +1487,14 @@ test('an offline split keeps the displayed chapter intact until a successful ret
   const {store,book,click,submit,state}=w
   await click('open',{id:book.id})
   const original=w.editor
+  const saved=structuredClone(store.projects.get(book.id))
   w.editor.setSelectionRange(opening.length)
   await click('chapters')
   await click('split')
   state.offline=true
   await submit('split')
   assert.equal(store.dirty(),true)
-  assert.deepEqual(store.projects.get(book.id),book)
+  assert.deepEqual(store.projects.get(book.id),saved)
   assert.equal(w.editor,original)
   const cancel=new Event('cancel',{cancelable:true})
   modal.dispatchEvent(cancel)
@@ -1075,11 +1728,11 @@ test('a failed goal change retries on the latest revision without overwriting ot
   assert.equal(w.editor.value,'Newer writing')
 })
 
-function clipboard(editor:Control,type:'cut'|'copy'|'paste',text=''){
-  const values=new Map([['text/plain',text]])
+function clipboard(editor:Control,type:'cut'|'copy'|'paste',source:string|Map<string,string>=''){
+  const values=typeof source==='string'?new Map([['text/plain',source]]):source
   const clipboardData={setData:(kind:string,value:string)=>values.set(kind,value),getData:(kind:string)=>values.get(kind)??''}
   editor.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),{clipboardData}))
-  return clipboardData.getData('text/plain')
+  return values
 }
 
 test('the editor earns 750 after typing 600, undoing a 500-word paste and typing 150',async t=>{
@@ -1096,11 +1749,13 @@ test('the editor earns 750 after typing 600, undoing a 500-word paste and typing
   assert.ok(await w.store.flush())
   const saved=w.days.get(w.day.date)
   assert.equal(dailyCount(saved),750)
-  assert.equal(saved?.entered,750)
+  assert.ok(saved?.origins)
+  assert.ok(saved.origins.every(([, ,kind,date])=>kind==='typed' && date===w.day.date))
+  assert.equal(saved.origins.at(-1)?.[1],saved.text.length)
   assert.ok(saved?.completedAt)
 })
 
-test('a selected replacement earns a word and moving it to another surface earns none',async t=>{
+test('typing over a pasted word and moving it to the journal preserves its origin',async t=>{
   const w=await writer(t)
   await w.click('open',{id:w.book.id})
   w.editor.setSelectionRange(w.editor.value.length)
@@ -1108,7 +1763,7 @@ test('a selected replacement earns a word and moving it to another surface earns
   const start=w.chapter.text.length+1
   w.editor.setSelectionRange(start,start+4)
   w.editor.insertText('blue')
-  assert.equal(w.store.entryFor().projectEntered,1)
+  assert.equal(w.store.entryFor().projectWords,1)
   const clipboardData=new Map<string,string>()
   const data={setData:(k:string,v:string)=>clipboardData.set(k,v),getData:(k:string)=>clipboardData.get(k)??''}
   w.editor.setSelectionRange(start,start+5)
@@ -1118,12 +1773,13 @@ test('a selected replacement earns a word and moving it to another surface earns
   w.editor.dispatchEvent(Object.assign(new Event('paste'),{clipboardData:data}))
   assert.ok(await w.store.flush())
   assert.equal(w.days.get(w.day.date)?.text,w.day.text+' blue ')
-  assert.equal(w.days.get(w.day.date)?.entered,3)
+  assert.equal(dailyCount(w.days.get(w.day.date)),3)
+  assert.equal(w.days.get(w.day.date)?.projectWords,0)
 })
 
 test('moving a formatted heading and 128 words across manuscripts conserves daily credit',async t=>{
   const w=await writer(t)
-  const other={...w.book,id:'another',chapters:[{...w.chapter,id:'another-chapter',text:''}]}
+  const other={...w.book,id:crypto.randomUUID(),chapters:[{...w.chapter,id:crypto.randomUUID(),text:''}]}
   w.store.projects.set(other.id,other)
   w.books.set(other.id,other)
   await w.click('open',{id:w.book.id})
@@ -1133,17 +1789,22 @@ test('moving a formatted heading and 128 words across manuscripts conserves dail
   assert.equal(earned,131)
   w.editor.setSelectionRange(w.chapter.text.length+1,w.editor.value.length)
   const pasted=clipboard(w.editor,'cut')
-  assert.equal(pasted,passage.slice(2))
+  assert.equal(pasted.get('text/plain'),passage.slice(2))
   await w.click('open',{id:other.id})
   clipboard(w.editor,'paste',pasted)
   assert.equal(dailyCount(w.store.entryFor()),earned)
+  assert.equal(w.editor.value,passage)
+  // The cut has already moved. Its other pastes are uncredited copies.
   clipboard(w.editor,'paste',pasted)
+  assert.equal(dailyCount(w.store.entryFor()),earned)
+  w.editor.undo()
+  clipboard(w.editor,'paste',pasted.get('text/plain'))
   assert.equal(dailyCount(w.store.entryFor()),earned)
   await w.click('today')
   clipboard(w.editor,'paste',' '+'external '.repeat(500))
   assert.equal(dailyCount(w.store.entryFor()),earned)
   assert.equal(await w.store.flush(),true)
-  assert.equal(w.days.get(w.day.date)?.entered,earned)
+  assert.equal(dailyCount(w.days.get(w.day.date)),earned)
 })
 
 test('a lost final import reply reports a different document at the requested date as a conflict',async t=>{
@@ -1187,17 +1848,18 @@ test('a split on a blank day is visible, and a journal import can fill that day'
   const text='Journal entry '.repeat(30)
   w.file.files=[new File([text],'draft.md')]
   await w.file.onchange()
-  assert.match(w.progress.innerHTML,/0 existing/)
+  assert.match(w.progress.innerHTML,/Already in your Library · 0/)
   await w.click('do-import')
   assert.match(w.status.innerHTML,/Imported 1 journal day/)
   assert.equal(w.store.entryFor().text,text)
   assert.equal(w.store.entryFor().goal,50)
-  assert.ok(w.store.entryFor().completedAt)
+  assert.equal(w.store.entryFor().completedAt,null)
+  assert.equal(dailyCount(w.store.entryFor()),0)
   assert.equal(w.store.entryFor().revision,2)
   assert.equal(w.state.drafts.size,2)
 })
 
-test('short imports use submission time through lost replies and verification, without a break for preview',async t=>{
+test('short imports start no writing session, including after a lost reply and verification',async t=>{
   t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,7,58)})
   const w=await writer(t)
   w.days.clear()
@@ -1207,7 +1869,6 @@ test('short imports use submission time through lost replies and verification, w
   w.file.files=[new File(['word '.repeat(40)],'draft.md')]
   await w.file.onchange()
   t.mock.timers.tick(360000)
-  const submitted=Date.now()
   w.state.loseReply=w.state.failRefresh=true
   await w.click('do-import')
   t.mock.timers.tick(1000)
@@ -1215,14 +1876,16 @@ test('short imports use submission time through lost replies and verification, w
   await w.click('refresh')
   assert.match(w.status.innerHTML,/1 item matched/)
   const day=w.store.entryFor()
-  assert.deepEqual([day.startedAt,day.timeline], [submitted,[[submitted,40]]])
+  assert.deepEqual([day.startedAt,day.timeline,dailyCount(day)], [null,[],0])
   await w.click('close')
   await w.click('today')
   w.type(w.editor,'more')
   assert.equal(day.breaks,0)
+  assert.equal(dailyCount(day),1)
+  assert.deepEqual(day.timeline,[[Date.now(),1]])
 })
 
-test('retrying an import after a goal change recalculates completion without reselecting the file',async t=>{
+test('retrying an import picks up a changed goal without awarding completion',async t=>{
   const w=await writer(t)
   w.days.clear()
   w.store.entries.clear()
@@ -1240,8 +1903,8 @@ test('retrying an import after a goal change recalculates completion without res
   assert.equal(w.goal.value,'50')
   const day=w.days.get(w.day.date)
   assert.equal(day?.goal,50)
-  assert.ok(day?.completedAt)
-  assert.equal(day?.breaksAtGoal,0)
+  assert.equal(day?.completedAt,null)
+  assert.equal(day?.breaksAtGoal,undefined)
 })
 
 test('a blank journal can receive a backup with manuscript activity alone',async t=>{
@@ -1254,7 +1917,7 @@ test('a blank journal can receive a backup with manuscript activity alone',async
   await w.click('import')
   w.file.files=[new File([JSON.stringify({entries:[activity]})],'backup.json')]
   await w.file.onchange()
-  assert.match(w.progress.innerHTML,/0 existing/)
+  assert.match(w.progress.innerHTML,/Already in your Library · 0/)
   await w.click('do-import')
   assert.match(w.status.innerHTML,/1 item matched on disk/)
   assert.equal(w.store.entryFor().completedAt,123)
@@ -1281,6 +1944,101 @@ test('Back already waiting on autosave does not dismiss a blocked rename',async 
   await w.submit('rename')
   assert.equal(w.books.get(w.book.id)?.title,w.title.value)
 })
+
+test('a full backup includes the goal and previous versions returned by the store',async t=>{
+  const w=await writer(t)
+  await w.click('settings')
+  w.state.goal=1234
+  await w.click('backup')
+  const backup=JSON.parse(await w.state.backup?.text()??'{}')
+  assert.deepEqual([backup.version,backup.goal,backup.revisions,backup.projectRevisions],[2,1234,[],[w.old]])
+})
+
+test('journal and monthly text exports read another tab’s edits without changing the open page',async t=>{
+  const w=await writer(t)
+  await w.click('settings')
+  for(const action of ['all-text','export-month']){
+    const text='Written in a different tab · '+action
+    w.days.set(w.day.date,{...w.day,revision:2,text})
+    await w.click(action)
+    assert.ok((await w.state.backup?.text())?.endsWith(text))
+    assert.equal(w.store.entryFor().text,w.day.text)
+  }
+})
+
+test('a future-dated backup asks once and restores all dates together',async t=>{
+  const w=await writer(t)
+  const entries=[-1,1].map(offset=>({date:shift(w.day.date,offset),text:'Day '+offset}))
+  const project={...w.book,id:crypto.randomUUID()}
+  await w.click('settings')
+  await w.click('import')
+  w.file.files=[new File([JSON.stringify({version:1,entries,projects:[project]})],'backup.json')]
+  await w.file.onchange()
+  assert.match(w.progress.innerHTML,/do-import/)
+  await w.click('do-import')
+  assert.match(w.status.innerHTML,/future date.*confirm-import/)
+  assert.equal(w.state.imports,0)
+  await w.click('confirm-import')
+  assert.equal(w.state.imports,1)
+  for(const day of entries)assert.equal(w.days.get(day.date)?.text,day.text)
+  assert.equal(w.books.get(project.id)?.title,project.title)
+})
+
+test('future dates require consent for each backup but no second confirmation on retry',async t=>{
+  const w=await writer(t)
+  const date=shift(w.day.date,1)
+  await w.click('settings')
+  await w.click('import')
+  w.file.files=[new File(['Mistyped date'],date+'.md')]
+  await w.file.onchange()
+  assert.match(w.progress.textContent,/future date/)
+  assert.doesNotMatch(w.progress.innerHTML,/do-import/)
+  const backup={version:2,entries:[{...blankEntry(date),revision:1,text:'Tomorrow'}],revisions:[],projectRevisions:[]}
+  for(const action of ['close','confirm-import']){
+    if(!modal.open)await w.click('import')
+    w.file.files=[new File([JSON.stringify(backup)],'tomorrow.json')]
+    await w.file.onchange()
+    await w.click('do-import')
+    assert.match(w.status.innerHTML,/confirm-import/)
+    assert.equal(w.state.imports,0)
+    w.state.rejectImport=true
+    await w.click(action)
+    assert.equal(w.days.has(date),false)
+  }
+  assert.match(w.status.innerHTML,/retry-import/)
+  w.state.rejectImport=false
+  await w.click('retry-import')
+  assert.equal(w.days.get(date)?.text,'Tomorrow')
+  assert.doesNotMatch(w.status.innerHTML,/confirm-import/)
+})
+
+for(const path of ['backup','manuscript','midnight']){
+  test('invalid UTF-8 names the file and blocks the '+path+' import before saving',async t=>{
+    t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59)})
+    const w=await writer(t)
+    const invalid=new Uint8Array([0xe9])
+    const bad=path==='backup'?new File(['{"version":1,"entries":[{"date":"2020-10-01","text":"Caf',invalid,'"}]}'],'winter.json'):
+      new File(['Caf',invalid],'winter.md')
+    await w.click('settings')
+    if(path==='manuscript'){
+      await w.click('new')
+      w.source.files=[bad]
+      await w.submit('create')
+    }else{
+      await w.click('import')
+      w.file.files=[path==='midnight'?new File(['Café'],bad.name):bad]
+      await w.file.onchange()
+      if(path==='midnight'){
+        t.mock.timers.tick(2000)
+        w.file.files=[bad]
+      }
+      await w.click('do-import')
+    }
+    assert.match(w.progress.textContent+w.status.textContent,/winter\.(json|md).*UTF-8/)
+    assert.equal(w.state.imports,0)
+    assert.deepEqual(w.state.writes,[])
+  })
+}
 
 test('a backup failure offers a fresh snapshot without downloading a partial file',async t=>{
   const w=await writer(t)
@@ -1316,13 +2074,16 @@ test('a backup started before an import cannot download an outdated snapshot aft
   assert.equal(backup.entries.length,2)
 })
 
-test('a small manuscript file credits the day and saves its dated chapters with the project',async t=>{
+test('a small manuscript file saves its dated chapters without daily credit',async t=>{
   const w=await writer(t)
   await w.click('settings')
   await w.click('new')
   w.source.files=[new File(['## One\nFirst part.\n## Two\nSecond part.'],'draft.md')]
   await w.submit('create')
-  assert.equal(w.store.entryFor().projectWords,4)
+  assert.equal(w.store.entryFor().projectWords,0)
+  assert.deepEqual(w.books.get(w.editor.dataset.project??'')?.chapters.map(c=>c.origins),[
+    [[0,'First part.\n'.length,'imported']],[[0,'Second part.'.length,'imported']],
+  ])
   assert.deepEqual([...w.state.drafts.values()],['First part.\n','Second part.'])
   assert.match(w.toast.textContent,/Imported one manuscript · 4 words/)
 })
@@ -1363,7 +2124,7 @@ for(const rejected of [false,true]){
       assert.equal(w.days.size,0)
     }else{
       assert.equal(w.days.get(w.day.date)?.goal,50)
-      assert.ok(w.days.get(w.day.date)?.completedAt)
+      assert.equal(w.days.get(w.day.date)?.completedAt,null)
       assert.match(w.status.innerHTML,/1 item matched/)
     }
     assert.equal(w.goal.value,'50')
@@ -1374,6 +2135,47 @@ for(const rejected of [false,true]){
     assert.ok(await window.wordhoard?.flush())
   })
 }
+
+test('undoing punctuation on yesterday’s import leaves today’s manuscript writing intact',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59,900)})
+  const w=await writer(t), source='imported '.repeat(200).trim()
+  await w.click('new')
+  w.source.files=[new File([source],'draft.md')]
+  await w.submit('create')
+  const id=w.editor.dataset.project
+  assert.ok(id)
+  w.type(w.editor,'!')
+  assert.ok(await w.store.flush())
+  t.mock.timers.tick(200)
+  w.editor.undo()
+  assert.equal(w.editor.value,source)
+  assert.equal(dailyCount(w.store.entryFor()),0)
+  w.type(w.editor,' fresh'.repeat(200))
+  assert.ok(await w.store.flush())
+  const book=w.books.get(id), today=iso()
+  assert.deepEqual(book?.chapters[0]?.origins,[
+    [0,source.length,'imported'],[source.length,w.editor.value.length,'typed',today],
+  ])
+  assert.deepEqual([dailyCount(w.days.get(today)),book?.written,book?.chapters[0]?.written],[200,200,200])
+})
+
+test('typing across midnight starts a new undo group even without a pause',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59,900)})
+  const w=await writer(t)
+  await w.click('open',{id:w.book.id})
+  w.type(w.editor,' Late.')
+  assert.ok(await w.store.flush())
+  t.mock.timers.tick(200)
+  w.type(w.editor,' Early.')
+  w.editor.undo()
+  assert.equal(w.editor.value,w.chapter.text+' Late.')
+  assert.equal(dailyCount(w.store.entryFor()),0)
+  w.editor.redo()
+  assert.equal(w.editor.value,w.chapter.text+' Late. Early.')
+  assert.ok(await w.store.flush())
+  assert.equal(w.days.get(w.day.date)?.projectWords,1)
+  assert.equal(w.days.get(iso())?.projectWords,1)
+})
 
 for(const action of ['goal','project','import','manuscript','journal']){
   test('midnight before '+action+' activity uses the new day even before the clock check',async t=>{
@@ -1408,7 +2210,10 @@ for(const action of ['goal','project','import','manuscript','journal']){
       assert.equal(w.editor.dataset.date,next)
     }else if(action==='project'){
       await w.submit('create')
-      assert.equal(w.days.get(next)?.projectWords,3)
+      assert.equal(w.days.get(next)?.projectWords,0)
+      const imported=w.books.get(w.editor.dataset.project??'')
+      assert.deepEqual(imported?.credit,{date:next,words:0})
+      assert.deepEqual(imported?.chapters[0]?.origins,[[0,'First morning words.'.length,'imported']])
       assert.equal(w.days.get(old)?.projectWords,0)
       assert.equal(JSON.parse(w.state.writes[0]??'{}').activity.date,next)
     }else if(action==='import'){
@@ -1467,4 +2272,38 @@ test('a rejected save from yesterday can be set aside with both drafts intact',a
   w.state.reject=false
   w.type(w.editor,'Continue.')
   assert.ok(await w.store.flush())
+})
+
+test('a read-only journal explains why the live save failed',async t=>{
+  const w=await writer(t)
+  w.state.readOnly=true
+  w.type(w.editor,' one')
+  await w.click('save')
+  assert.match(w.status.innerHTML,/journal.sqlite3 is read-only/)
+  assert.equal(w.store.dirty(),true)
+})
+
+test('a damaged dated draft warns the writer without trapping a confirmed restore or Quit',async t=>{
+  const w=await writer(t)
+  w.state.damagedDraft=true
+  await w.store.loadAll()
+  assert.ok(await window.wordhoard?.flush())
+  await tick()
+  assert.match(w.toast.textContent,/dated manuscript draft is damaged/)
+  w.type(w.editor,' again')
+  assert.ok(await window.wordhoard?.flush())
+  await w.click('settings')
+  await w.click('backup')
+  assert.equal(w.state.backup,undefined)
+  assert.match(w.status.innerHTML,/dated manuscript draft is damaged/)
+  await w.click('close')
+  await w.click('import')
+  const entry={...w.day,date:'2001-01-01',revision:2}
+  const backup={version:2,entries:[entry],revisions:[{...entry,revision:1,text:'Earlier'}],projectRevisions:[]}
+  w.file.files=[new File([JSON.stringify(backup)],'backup.json')]
+  await w.file.onchange()
+  await w.click('do-import')
+  assert.equal(w.days.get(entry.date)?.text,entry.text)
+  assert.match(w.status.innerHTML,/couldn’t verify/i)
+  assert.ok(await window.wordhoard?.flush())
 })

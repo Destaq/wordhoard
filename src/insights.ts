@@ -1,13 +1,16 @@
 import type {
-  Chapter, Entries, Entry, Project, Projects, TimelinePoint, HabitRow, HabitStats,
+  Chapter, Entries, Entry, Project, Projects, TimelinePoint, BadgeStats, HabitRow, HabitStats,
   Frequency, SectionStats, ProseStats, ProseAnalysis, WorkSummary
 } from './types.ts'
 import {
-  plainWords, dailyCount, hasEntry, journalGrowth, manuscriptGrowth, dateOf, daysInMonth, monthShift, monthTitle,
-  shift, fullDate, duration, number, plural, pad, done, streaks, points
+  iso, countWords, plainWords, dailyCount, hasEntry, journalGrowth, manuscriptGrowth, dateOf, daysInMonth, monthShift, monthTitle, calendarLabel,
+  shift, fullDate, duration, number, plural, pad, metGoal, streaks, points
 } from './journal.ts'
+import { chapterTitle } from './scenes.ts'
 import { bodyText } from './prose.ts'
-import { bookDefinitions, chapterMarkdown } from './references.ts'
+import type {EchoSelection} from './editor.ts'
+import { chapterProse, type ChapterProse } from './scenes.ts'
+import { bookDefinitions } from './references.ts'
 import {
   STOPWORDS, PRONOUNS, SENSORY_SIGHT, SENSORY_SOUND, SENSORY_TOUCH,
   SENSORY_TASTE, SENSORY_SMELL
@@ -17,6 +20,15 @@ import {
   notNames, pastVerbs, presentVerbs, pastMarkers, presentMarkers, futureMarkers
 } from './lexicon/prose.ts'
 import {positive, negative, feelings} from './lexicon/sentiment.ts'
+import {bookTab, fillBook, type SaveTarget} from './bookstats-view.ts'
+import {statsLoader} from './stats-loader.ts'
+import type {HabitAnalysis} from './habitstats.ts'
+import {renderHabitStats} from './habitstats-view.ts'
+import {craftStats} from './craftstats.ts'
+import {quotationSpans, type Quotations, type Span} from './quotations.ts'
+import {cachedSamples, rememberSamples, type Samples} from './density.ts'
+import {bindDensity, densityChart} from './density-view.ts'
+import {castConnections, craftReport} from './craftstats-view.ts'
 
 const senses = { Sight: SENSORY_SIGHT, Sound: SENSORY_SOUND, Touch: SENSORY_TOUCH, Taste: SENSORY_TASTE, Smell: SENSORY_SMELL }
 const pronouns = { 'I': PRONOUNS.firstSingular, 'We': PRONOUNS.firstPlural, 'You': PRONOUNS.secondPerson, 'He': PRONOUNS.thirdMasculine, 'She': PRONOUNS.thirdFeminine, 'It': PRONOUNS.thirdNeuter, 'They': PRONOUNS.thirdPlural }
@@ -29,7 +41,11 @@ const pct = (n: number, d: number) => d ? Math.round(n / d * 100) + '%' : '—'
 const decimalFormatter = new Intl.NumberFormat('en-US', {maximumFractionDigits:1})
 const decimal = (n: number) => decimalFormatter.format(n)
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
-const shortDate = (date: string) => dateOf(date).toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric'})
+const shortDate = calendarLabel('en-US', {month:'short', day:'numeric', year:'numeric'})
+function utcOffset(minutes: number) {
+  const n=Math.abs(minutes)
+  return ' UTC'+(minutes>0?'-':'+')+Math.floor(n/60)+(n%60?':'+pad(n%60):'')
+}
 const norm = (s: string) => s.toLowerCase().replaceAll('’', "'")
 const freq = (m: Counts, word: string) => m.set(word, (m.get(word) ?? 0) + 1)
 // Keep only the best few candidates while scanning the frequency tables. Sorting
@@ -82,7 +98,7 @@ function wordStats(counts: Counts, total: number, sentences: number, passives: C
   const readability=total ? {
     ease:206.835 - 1.015*total/sentences - 84.6*sounds/total,
     grade:0.39*total/sentences + 11.8*sounds/total - 15.59,
-    wordLength:letters/total
+    wordLength:letters/total, syllables:sounds/total
   } : null
   const time={past:tally(counts,pastMarkers), present:tally(counts,presentMarkers), future:tally(counts,futureMarkers)}
   return {flags,readability,time}
@@ -100,33 +116,13 @@ function findTags(gap: string, after: boolean, before: boolean, tags: Counts) {
   }
 }
 
-// After an elision like 'em or '89, a plural possessive can look like the
-// end of speech, even at the end of a sentence ("at my parents'.").
-// A number or a word like "cross" can also open dialogue after a speech tag
-// or punctuation, or at the start of the paragraph.
-const speechLead=String.raw`(?:^|[.,:!?]|\b(?:${[...plainTags,...otherTags].join('|')}))\s*'`
-const elision=String.raw`(?:til|em|tis|twas|bout|fore|tween|neath|twixt|gainst|cept|(?<!${speechLead})(?:\d{2}|cross|round|cause))(?![\p{L}\p{M}\p{N}])`
-const possessive=/s'(?![\p{L}\p{M}\p{N}])/u.source
-const singlePart=/(?:[^']|(?<=[\p{L}\p{M}])'(?=\p{L})|(?<=\p{N})'(?=\s?\p{N}))/u.source
-// Speech can start with a pause or dash. Skip rock 'n' roll and decades ('90s).
-const straightSingle=/(?<![^\s\p{P}])'(?!n')(?=(?:[.…!?\p{Pd}]+\s*)?(?:\p{L}|\p{N}+(?![\p{L}\p{N}])))/u.source+
-  `(?!${elision}${singlePart}*${possessive})${singlePart}+`+
-  /(?<=[\p{L}\p{M}\p{N}\p{P}])'(?![\p{L}\p{M}\p{N}])/u.source
-// A mark after a digit cannot open speech. Inside double quotes it can
-// close speech ("at 5"). Skip heights and dimensions, including successive
-// inch marks before the closing quote ("Bring a 3" bolt and a 4" nut.").
-const quotations=new RegExp([
-  /(?<!\p{N})"(?:[^"]|(?<=\p{N}['′] ?\p{N}{1,2})"|(?<=\p{N})"(?=\s*(?:by|x|×)\s*\p{N}|(?:[^"]*\p{N}")*[^"]*[^\s"\p{N}]"))+"/u.source,
-  /„[^„“”]+[“”]|“[^“”]+”|«[^«»]+»/.source,
-  /(?<![\p{L}\p{M}\p{N}])‘(?:[^’‘]|’(?=[\p{L}\p{M}\p{N}]))+’(?![\p{L}\p{M}\p{N}])/u.source,
-  straightSingle,
-].join('|'),'giu')
-function dialogue(paragraph: string, tags: Counts) {
+function dialogue(paragraph: string, spans: Span[], tags: Counts) {
   let end=0, quoted=0
-  for (const match of paragraph.matchAll(quotations)) {
-    findTags(paragraph.slice(end,match.index),end>0,true,tags)
-    quoted+=plainWords(match[0]).length
-    end=match.index+match[0].length
+  for (const [from,to] of spans) {
+    if (to===Infinity) break
+    findTags(paragraph.slice(end,from),end>0,true,tags)
+    quoted+=plainWords(paragraph.slice(from,to)).length
+    end=to
   }
   if (end) findTags(paragraph.slice(end),true,false,tags)
   return quoted
@@ -154,8 +150,13 @@ function* distinctiveScores(counts: Counts, documents: Counts, size: number): Ge
 }
 
 // Do not combine sentence fragments, quotes, or phrases across chapters or days.
-export function inspectProse(parts: string[], byChapter=true): ProseStats & { lengths: number[] } {
+export function inspectProse(parts: string[], byChapter=true) {
   const definitions=byChapter && parts.length>1 ? bookDefinitions(parts) : undefined
+  return inspectBody(parts.map(part=>bodyText(part,definitions)),byChapter)
+}
+
+function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: ChapterProse[], cached?: Samples): ProseStats & { lengths: number[] } {
+  const quotations: Quotations[]=[]
   const lexicon=frequencies(), phrases=frequencies(), openers=frequencies(), passives=frequencies(), speech=frequencies()
   const names=frequencies(), candidates=new Set<string>(), documents=frequencies()
   const lengths: number[]=[], examples=new Map<string,string[]>(), chapters=[]
@@ -168,10 +169,13 @@ export function inspectProse(parts: string[], byChapter=true): ProseStats & { le
     const distinct=new Set<string>()
     let passageWords=0
     const startWords=total, startQuoted=quoted, startSentences=lengths.length
-    for (const paragraph of bodyText(part,definitions).split(/[\r\n]+/)) {
+    const quotes=quotationSpans(part,chaptersWithOffsets?.[partIndex])
+    if (chaptersWithOffsets) quotations.push(quotes)
+    for (const {0:paragraph,index} of part.matchAll(/[^\r\n]+/g)) {
       if (!paragraph.trim()) continue
       const start=total
-      quoted+=dialogue(paragraph,speech)
+      const spans=quotes.get(index)
+      if (spans) quoted+=dialogue(paragraph,spans,speech)
       const segments=sentenceBreaker ? sentenceBreaker.segment(paragraph) : paragraph.split(/(?<=[.!?…])\s+/u)
       for (const segment of segments) {
         const sentence=(typeof segment==='string' ? segment : segment.segment).trim()
@@ -268,14 +272,30 @@ export function inspectProse(parts: string[], byChapter=true): ProseStats & { le
   const voice=Object.entries(pronouns).map<Frequency>(([name,set])=>[name,tally(lexicon,set)])
   const variety=passages ? distinctInPassages/passages : null
   return {total, quoted, paragraphs, unique:lexicon.size, lengths, top, repeated, sensory, examples, voice,
+    ...(chaptersWithOffsets ? {craft:craftStats(chaptersWithOffsets,cast,sections,nameKeys,quotations,measureNarration,cached)} : {}),
     sections, longest, variety, passages, recurring, paragraphLengths, openers:ranked(openers,6),
     cast, tags, tense, tone, feelings:emotions, ...wordStats(lexicon,total,lengths.length,passives,nameKeys)}
 }
 
+// Use the same English measures on the narration alone. The non-chapter
+// path doesn't run Craft again, and name detection stays local to the sample.
+function measureNarration(text: string) {
+  const {total,lengths,readability,flags}=inspectBody([text],false)
+  if (!readability) return null
+  return {sentence:total/lengths.length,syllables:readability.syllables,adverbs:flags.adverbs.rate,
+    filters:flags.filters.rate,hedges:flags.hedges.rate,passive:flags.passive.rate}
+}
+
 // Keep work and memory in the worker. A long novel still returns at most
 // 96 strokes, sampled in consecutive groups of approximately equal length.
-export function compactAnalysis(parts: string[], byChapter=true): ProseAnalysis {
-  const {lengths,...report}=inspectProse(parts,byChapter)
+export function compactAnalysis(parts: string[], byChapter=true, cached?: Samples, index?: number): ProseAnalysis {
+  // Supply the other chapters' definitions to the lexer without rewriting
+  // labels in the source to which editor offsets refer.
+  const definitions=byChapter && parts.length>1 ? bookDefinitions(parts) : undefined
+  const selected=index===undefined?parts:[parts[index] ?? '']
+  const chapters=byChapter?selected.map(part=>chapterProse(part,definitions)):undefined
+  const bodies=chapters?chapters.map(c=>c.body):parts.map(part=>bodyText(part)).filter(hasWords)
+  const {lengths,...report}=inspectBody(bodies,byChapter,chapters,cached)
   const count=lengths.length, samples=Math.min(count,96)
   const strokes=[]
   for (let i=0;i<samples;i++) {
@@ -285,54 +305,62 @@ export function compactAnalysis(parts: string[], byChapter=true): ProseAnalysis 
   lengths.sort((a,b)=>a-b)
   const median=((lengths[Math.floor(count/2)] ?? 0)+(lengths[Math.ceil(count/2)-1] ?? 0))/2
   const rhythm={count,strokes,median,mean:count?report.total/count:0,min:lengths[0],max:lengths.at(-1)}
-  return {...report,rhythm}
+  return {...report,rhythm,...(byChapter?{}:{journalDays:bodies.length})}
 }
 
 // This module doubles as the local, short-lived analysis worker. Only computed
 // statistics and the three short excerpts cross back to the writing interface.
 if (typeof DedicatedWorkerGlobalScope !== 'undefined' && self instanceof DedicatedWorkerGlobalScope) {
   const scope=self
-  scope.onmessage = ({data}: MessageEvent<{ parts:string[], byChapter:boolean }>) =>
-    scope.postMessage(compactAnalysis(data.parts,data.byChapter))
+  scope.onmessage = ({data}: MessageEvent<{ parts:string[], byChapter:boolean, cached?:Samples, index?:number }>) =>
+    scope.postMessage(compactAnalysis(data.parts,data.byChapter,data.cached,data.index))
 }
 
+interface ProseQueue {worker?: Worker}
 export function analyzeParts(parts: string[], onReport: (report: ProseAnalysis) => void,
-  onError: (error: unknown) => void, byChapter=true) {
-  const inline=()=>{
-    let result
-    try { result=compactAnalysis(parts,byChapter) }
-    catch (error) { return onError(error) }
+  onError: (error: unknown) => void, byChapter=true, queue?: ProseQueue, index?: number) {
+  const selected=index===undefined?parts:[parts[index] ?? '']
+  const cached=byChapter?cachedSamples(selected):undefined
+  function finish(result: ProseAnalysis) {
+    if (result.craft) rememberSamples(selected,result.craft.density.samples)
     onReport(result)
   }
-  if (!parts.length || parts.reduce((n,part)=>n+part.length,0)<50000) {
-    inline()
-    return () => {}
+  const inline=()=>{
+    let result
+    try { result=compactAnalysis(parts,byChapter,cached,index) }
+    catch (error) { return onError(error) }
+    finish(result)
   }
-  // Terminate on every exit path. If local workers are unavailable, defer a
-  // pass on the main thread until the controls have had a chance to paint.
+  // Overview sends one work at a time to the same worker. Other selections
+  // release their worker as soon as the report arrives.
   let worker: Worker | undefined, timer: ReturnType<typeof setTimeout> | undefined, cancelled=false
-  const stop=()=>{ cancelled=true; worker?.terminate(); clearTimeout(timer) }
+  const release=()=>{worker?.terminate(); if (queue) queue.worker=undefined}
+  const stop=()=>{ cancelled=true; release(); clearTimeout(timer) }
   const fallback=()=>{
-    worker?.terminate()
+    release()
     if (!cancelled) timer=setTimeout(()=>{if (!cancelled) inline()},0)
   }
   try {
-    worker=new Worker(import.meta.url, {type:'module', name:'Manuscript analysis'})
+    worker=queue?.worker ?? new Worker(import.meta.url, {type:'module', name:'Manuscript analysis'})
+    if (queue) queue.worker=worker
     worker.onmessage=(event: MessageEvent<ProseAnalysis>)=>{
       if (cancelled) return
-      stop()
-      onReport(event.data)
+      if (!queue) stop()
+      finish(event.data)
     }
     worker.onerror=event=>{event.preventDefault(); fallback()}
-    worker.postMessage({parts,byChapter})
+    worker.postMessage({parts,byChapter,...(index===undefined?{}:{index}),...(cached?.some(s=>s!==undefined)?{cached}:{})})
   } catch { fallback() }
   return stop
 }
 
 // A time bucket refers to the first recorded edit, not the entire day's output.
-export function summarize(entries: Entries, today: string): HabitStats {
+export function summarize(entries: Entries, today: string, counts?: Map<string,number>): HabitStats {
   const rows = [...entries.values()].filter(e=>e.date<=today)
-    .map(e=>({e, count:dailyCount(e), met:done(e)}))
+    .map(e=>{
+      const journal=counts?.get(e.date) ?? countWords(e.text), count=dailyCount(e,journal)
+      return {e,count,journal,met:metGoal(e,count)}
+    })
     .filter(r=>r.count || r.met)
     .sort((a,b)=>a.e.date.localeCompare(b.e.date))
   const weekdays: number[][] = [[],[],[],[],[],[],[]], starts = [0,0,0,0,0,0]
@@ -348,7 +376,7 @@ export function summarize(entries: Entries, today: string): HabitStats {
   }
   return {
     rows, weekdays, starts, best, total:sum(rows.map(r=>r.count)),
-    streak:streaks(entries,today), byDate:new Map(rows.map(r=>[r.e.date, r]))
+    streak:streaks(rows.filter(r=>r.met).map(r=>r.e.date),today), byDate:new Map(rows.map(r=>[r.e.date, r]))
   }
 }
 
@@ -365,7 +393,9 @@ export function timelineSamples(entry: Entry | null | undefined) {
 
 // A day's projectWords are habit credit. The words themselves already live
 // in the current drafts, including any imported and archived manuscripts.
-const hasWords=(text: string)=>/[\p{L}\p{N}]/u.test(bodyText(text))
+// Skip obvious blanks here. The worker excludes pages containing only
+// definitions when it counts days with visible prose.
+const hasWords=(text: string)=>/[\p{L}\p{N}]/u.test(text)
 interface WritingSource {
   source: string
   parts: string[]
@@ -374,14 +404,17 @@ interface WritingSource {
 
 export function writingSources(entries: Entries, projects: Projects, today: string) {
   const sources: WritingSource[]=[...projects.values()].sort((a,b)=>b.updatedAt-a.updatedAt)
-    .map(project=>({source:project.id,project,parts:project.chapters.map(c=>c.text)}))
+    .map(project=>{
+      const chapters=project.chapters.map(c=>({...c}))
+      return {source:project.id,project:{...project,chapters},parts:chapters.map(c=>c.text)}
+    })
   const journal=[...entries.values()].filter(e=>e.date<=today && hasWords(e.text))
     .sort((a,b)=>a.date.localeCompare(b.date)).map(e=>e.text)
   if (journal.length) sources.unshift({source:'journal',parts:journal})
   return sources
 }
 
-type Tab = 'overview' | 'habit' | 'daily' | 'craft'
+type Tab = 'overview' | 'habit' | 'daily' | 'book' | 'craft'
 type AnalysisRequest = WritingSource & { chapter: string, unit: string }
 
 interface InsightsOptions {
@@ -391,6 +424,9 @@ interface InsightsOptions {
   day?: string
   projectId?: string
   onDay: (day: string) => void
+  onChapter: (project: string,chapter: string,echo?: EchoSelection) => void
+  journalHeaders?: () => Record<string,string>
+  saveTarget: SaveTarget
 }
 
 interface InsightsState {
@@ -404,6 +440,7 @@ interface InsightsState {
   chapter: string
   tab: Tab
   data?: HabitStats
+  timing?: HabitAnalysis
   request: AnalysisRequest | null
   reports: Map<string, ProseAnalysis>
   summaries: Map<string, WorkSummary | null>
@@ -499,16 +536,25 @@ function highlights(data: HabitStats) {
   const most=Math.max(...data.starts)
   const regular=data.starts.filter(n=>n===most).length===1 && most>=2
   return {
-    weekday:high ? note(`${weekdays[high.i]} have your highest average among weekdays with two or more entries. You wrote ${plural(Math.round(high.avg),'word')} per day across ${number(high.n)} entries.`) : '',
-    time:regular ? note(`Your most frequent start was between ${windows[data.starts.indexOf(most)]}, on ${number(most)} of ${plural(sum(data.starts),'recorded day')}.`) : ''
+    weekday:high ? note(`${weekdays[high.i]} had the highest average among weekdays with at least two entries. You wrote ${plural(Math.round(high.avg),'word')} per day across ${number(high.n)} entries.`) : '',
+    time:regular ? note(`You most often started between ${windows[data.starts.indexOf(most)]} (${number(most)} of ${plural(sum(data.starts),'recorded day')}).`) : ''
   }
 }
 
-const growthRule='Your daily count is the smaller of the words you entered by hand and the growth of your journal and manuscripts combined. It never falls below zero.'
+export const scoringHelp='Typing, dictation and pastes under 100 words count toward today’s goal. Imports don’t count. Deleting words you wrote today lowers the count.';
+export const scoringRules=[
+  'Larger pastes, copies made in Wordhoard and Find replacements don’t count.',
+  'Cut or drag text and it keeps its credit the first time you paste or drop it.',
+  'Correcting a spelling doesn’t change the count.',
+  'Only words you type yourself count toward vocabulary.',
+  'Wordhoard checks goals and badges when you finish a link or leave its paragraph.',
+  'Once a day is over, its count stays the same. You keep the badges you’ve earned.',
+  'A chapter’s written total includes words from earlier days that are still there.',
+];
 
 function habit(state: InsightsState) {
   const {month,today}=state
-  const data=state.data ??= summarize(state.entries,today)
+  const data=state.data ??= summarize(state.entries,today,state.timing?.journalCounts)
   const rows=data.rows.filter(r=>r.e.date.startsWith(month))
   const current=month===today.slice(0,7)
   const totals=sum(rows.map(r=>r.count))
@@ -542,29 +588,41 @@ function habit(state: InsightsState) {
     ${metrics([['Words',number(totals)],['Days written',number(rows.length)],['Goals met',number(rows.filter(r=>r.met).length)],['Words per writing day',rows.length?number(Math.round(totals/rows.length)):'—']])}
     ${graph}${comparison}
     ${calendar(month,today,data)}
-    ${rows.length?note('Choose a day to see its writing stats. A check marks a day you met your goal.'):
-      empty(current?growthRule+' '+action('write','Write today'):'No writing recorded this month.')}
+    ${rows.length?note('Choose a day for details. A check means you met your goal.'):
+      empty(current?scoringHelp+' '+action('write','Write today'):'No writing recorded this month.')}
+    ${state.timing?renderHabitStats(state.timing,month,today,{fold,esc,note,decimal}):''}
     ${history}`
+}
+
+function paceChart(samples: TimelinePoint[]) {
+  const first=samples[0], last=samples.at(-1)
+  if (!first || !last || samples.length<2) return ''
+  const from=new Date(first[0]).getTimezoneOffset(), to=new Date(last[0]).getTimezoneOffset()
+  const start=clock(first[0])+(from===to?'':utcOffset(from))
+  const end=clock(last[0])+(from===to?'':utcOffset(to))
+  return lineChart(samples,{
+    label:`Word count from ${start} until ${end}. Started at ${first[1]} and finished at ${plural(last[1],'word')}.`,
+    ticks:[start,end]
+  })
 }
 
 function daily(state: InsightsState) {
   const {day, today, entries}=state, e=entries.get(day)
-  const count=dailyCount(e), met=done(e)
+  const history=state.data?.byDate
+  const previous=history?.get(day)
+  const journal=previous?.journal ?? (e?countWords(e.text):0)
+  const count=previous?.count ?? dailyCount(e,journal), met=!!e && metGoal(e,count)
   const controls=`<div class="ins-nav"><div>${arrow('prev','Previous day')}
       <h2><label class="ins-day-picker">${shortDate(day)}<input type="date" data-change="date" aria-label="Choose a date" max="${today}" value="${day}"></label></h2>
       ${arrow('next','Next day',day===today)}</div>${day===today?'':action('now','Today')}</div>`
-  if (!e || !hasEntry(e)) return controls + empty('No writing recorded for this day. '+(day===today?action('write','Write today'):action('habit','Browse the month')))
+  if (!e || !journal && !hasEntry(e)) return controls + empty('No writing recorded for this day. '+(day===today?action('write','Write today'):action('habit','Browse the month')))
   const row={count,met,e}
-  const samples=timelineSamples(e), first=samples[0], last=samples.at(-1)
-  const chart=first && last && samples.length>1 ? lineChart(samples,{
-    label:`Word count from ${clock(first[0])} until ${clock(last[0])}. Started at ${first[1]} and finished at ${last[1]} words.`,
-    ticks:[clock(first[0]),clock(last[0])]
-  }) : ''
+  const chart=paceChart(timelineSamples(e))
   const stats: [string,string][]=[['Words toward goal',number(row.count)]], details: string[]=[]
   if (e.activeMs>0) stats.push(['Active time',duration(e.activeMs)])
   if (e.activeMs>=60000) {
     stats.push(['Words per minute',number(Math.round(row.count*60000/e.activeMs))])
-    details.push('Pace uses active time.')
+    details.push('Pace counts only active writing time.')
   }
   if (e.startedAt!=null) {
     details.unshift('First edit at '+clock(e.startedAt)+'.')
@@ -575,28 +633,28 @@ function daily(state: InsightsState) {
   }
   return `${controls}
     ${metrics(stats)}
-    ${note(`Journal ${signed(journalGrowth(e))} · Manuscripts ${signed(manuscriptGrowth(e))} · ${row.met?'Met the':'Daily'} ${number(e.goal)}-word goal${row.met && e.timeTo750Ms!=null && e.timeTo750Ms>0?' in '+duration(e.timeTo750Ms):''}`)}
+    ${note(`Journal ${signed(journalGrowth(e,journal))} · Manuscripts ${signed(manuscriptGrowth(e))} · ${row.met?'Met the':'Daily'} ${number(e.goal)}-word goal${row.met && e.timeTo750Ms!=null && e.timeTo750Ms>0?' in '+duration(e.timeTo750Ms):''}`)}
     ${chart?`<section class="ins-block"><h3>Writing pace</h3>${note('Words over the course of the day')}${chart}</section>`:''}
     ${details.length?note(details.join(' ')):''}
-    <div class="ins-actions">${action('open',day===today?'Open today’s page':'Open daily page')}${hasWords(e.text)?action('analyze','Explore the prose'):''}</div>
-    <details class="ins-tag"><summary>${plural(points(entries,day),'point')} <span>How scoring works</span></summary>
-      ${note(growthRule+' Typing and dictation count. Pasting or dropping text from Wordhoard adds no hand-entered words. External pastes, drops, imports and restores count only below 100 words.')}
+    <div class="ins-actions">${action('open',day===today?'Open today’s page':'Open daily page')}${journal?action('analyze','Explore the prose'):''}</div>
+    <details class="ins-tag"><summary>${plural(points(entries,day,count,history),'point')} <span>How scoring works</span></summary>
+      ${note(scoringHelp)}
       ${note('Meeting your goal earns two points, plus the base points from the two previous days. Writing at least 100 words without reaching your goal earns one point, plus yesterday’s base points.')}
     </details>
     ${tracker([row])}`
 }
 
 // These short summaries outlive the four detailed reports in the cache.
-function workSummary({total,quoted,paragraphs,rhythm}: ProseAnalysis): WorkSummary {
-  return {total,quoted,paragraphs,sentences:rhythm.count,means:rhythm.strokes.map(g=>g.mean)}
+export function workSummary({total,quoted,paragraphs,rhythm,journalDays}: ProseAnalysis): WorkSummary {
+  return {total,quoted,paragraphs,journalDays,sentences:rhythm.count,means:rhythm.strokes.map(g=>g.mean)}
 }
 
 function allWriting(state: InsightsState) {
   const summaries=state.sources.map(s=>state.summaries.get(s.source))
-  if (summaries.includes(undefined)) return note('Reading your writing…')
+  if (summaries.includes(undefined)) return note('Counting words…')
   if (!summaries.every(s=>s!=null)) return note('Some writing couldn’t be counted. Reopen Overview to try again.')
   const total=sum(summaries.map(s=>s.total))
-  const entries=state.sources.find(s=>s.source==='journal')?.parts.length ?? 0
+  const entries=state.summaries.get('journal')?.journalDays ?? 0
   const scope=[plural(state.projects.size,'manuscript'),number(entries)+(entries===1?' journal entry':' journal entries')]
   return `<div class="ins-total">
     <div><h2>${plural(total,'word')}</h2>${note(scope.join(' · '))}</div>
@@ -604,6 +662,11 @@ function allWriting(state: InsightsState) {
       ['Paragraphs',number(sum(summaries.map(s=>s.paragraphs)))],
       ['In quotes',pct(sum(summaries.map(s=>s.quoted)),total)]])}
   </div>`
+}
+
+function wordLabel(value: number, bold=false) {
+  const n=decimal(value)
+  return (bold?'<b>'+n+'</b>':n)+(n==='1'?' word':' words')
 }
 
 function workNumbers(summary: WorkSummary | null | undefined) {
@@ -614,30 +677,31 @@ function workNumbers(summary: WorkSummary | null | undefined) {
   const peak=Math.max(...means)
   // Keep the shape of the complete rhythm chart at a much smaller scale.
   const lines=means.map((n,i)=>`M${i*3} 46v-${Math.max(2,Math.round(45*n/peak))}`).join('')
-  return `<span><b>${number(total)}</b> words</span>
+  return `<span>${wordLabel(total,true)}</span>
     <span><b>${pct(quoted,total)}</b> in quotes</span>
-    <span><b>${decimal(total/sentences)}</b> words / sentence</span>
+    <span>${wordLabel(total/sentences,true)} / sentence</span>
     <svg role="img" aria-label="Sentence rhythm, taller strokes mean longer sentences" viewBox="0 0 ${Math.max(96,means.length*3)} 48" preserveAspectRatio="none">
       <path d="${lines}" stroke="currentColor" stroke-width="2"/>
     </svg>`
 }
 
-function habitPreview(state: InsightsState) {
-  const data=state.data ??= summarize(state.entries,state.today)
-  return data.rows.length ? `<section class="ins-block">
+function habitPreview({days,goals,current,best}: BadgeStats['totals']) {
+  return days ? `<section class="ins-block">
     <div class="ins-nav"><h2>Writing habit</h2>${action('habit','Monthly stats')}</div>
-    ${metrics([['Days written',number(data.rows.length)],['Goals met',number(data.streak.total)],
-      ['Current streak',plural(data.streak.current,'day')],['Best streak',plural(data.streak.longest,'day')]])}
-    ${note(growthRule+' The overview includes all your prose, even large imports.')}
+    ${metrics([['Days written',number(days)],['Goals met',number(goals)],
+      ['Current streak',plural(current,'day')],['Best streak',plural(best,'day')]])}
+    ${note(scoringHelp+' The overview includes all your prose, even large imports.')}
   </section>` : ''
 }
 
 function overview(state: InsightsState) {
   const {sources,summaries}=state
   const history='<div class="ins-history"></div>'
-  if (!sources.length) return empty('Your journal and manuscripts will appear here as you write or import them. '+action('write','Write today'))+history
+  if (!sources.length) return empty('Write or import an entry or manuscript to see your stats here. '+action('write','Write today'))+history
   const works=sources.map(({source,project,parts})=>{
-    const label=project ? (project.kind==='story'?'Short story · '+plural(parts.length,'scene'):'Book · '+plural(parts.length,'chapter'))+(project.archived?' · Archived':'') : plural(parts.length,'day')
+    const days=summaries.get(source)?.journalDays
+    const label=project ? (project.kind==='story'?'Short story · '+plural(parts.length,'scene'):'Book · '+plural(parts.length,'chapter'))+
+      (project.archived?' · Archived':'') : days===undefined?'':plural(days,'day')
     return `<button type="button" class="ins-work" data-ins-source="${esc(source)}">
       <span class="ins-title"><strong>${project?esc(project.title):'Journal'}</strong><span>${label}</span></span>
       <span class="ins-numbers">${workNumbers(summaries.get(source))}</span>
@@ -646,7 +710,7 @@ function overview(state: InsightsState) {
   }).join('')
   return `<div class="ins-totals" role="status">${allWriting(state)}</div>
     <section class="ins-works"><h2>By work</h2>
-      ${note('Choose a title to explore its prose in Craft.<span class="ins-key"> Taller strokes mark longer sentences.</span>')}
+      ${note('Choose a title to see its Craft report.<span class="ins-key"> Taller strokes mark longer sentences.</span>')}
       ${works}
     </section>${history}`
 }
@@ -655,12 +719,12 @@ function cadence({count,strokes,median,mean,min,max}: ProseAnalysis['rhythm']) {
   const top=Math.max(1,...strokes.map(g=>g.mean))
   const bars=strokes.map(({start,end,mean:n})=>{
     const caption=start===end ? 'Sentence '+number(start) : 'Sentences '+number(start)+'–'+number(end)
-    return `<i style="height:${Math.max(3,100*n/top)}%" title="${caption} · ${decimal(n)} ${n===1?'word':'words'}"></i>`
+    return `<i style="height:${Math.max(3,100*n/top)}%" title="${caption} · ${wordLabel(n)}"></i>`
   }).join('')
   const label=count===strokes.length ? 'One stroke per sentence' : 'Average sentence length in '+strokes.length+' passages'
   return `<section class="ins-block ins-rhythm"><h3>Sentence rhythm</h3>
-    ${note(`${plural(count,'sentence')} · ${decimal(mean)} words on average · median ${decimal(median)} · longest ${plural(max ?? 0,'word')}`)}
-    <div class="ins-cadence" role="img" aria-label="${label}, in order. Sentence lengths range from ${min} to ${max} words.">${bars}</div>
+    ${note(`${plural(count,'sentence')} · ${wordLabel(mean)} on average · median ${decimal(median)} · longest ${plural(max ?? 0,'word')}`)}
+    <div class="ins-cadence" role="img" aria-label="${label}, in order. Sentence lengths range from ${min} to ${plural(max ?? 0,'word')}.">${bars}</div>
     <div class="ins-scale"><span>Start</span><span>${label}</span><span>End</span></div>
   </section>`
 }
@@ -683,7 +747,10 @@ function terms(list: Frequency[]) {
   return `<ol class="ins-terms">${list.map(([word,n])=>`<li><span>${esc(word)}</span><b>${number(n)}</b></li>`).join('')}</ol>`
 }
 
-const chapterName=(project: Project, i: number, unit: string)=>esc(project.chapters[i]?.title || unit+' '+(i+1))
+const chapterName=(project: Project, i: number, unit: string)=>{
+  const chapter=project.chapters[i]
+  return esc((chapter && chapterTitle(project,chapter)) || unit+' '+(i+1))
+}
 const toneRate=(row: SectionStats)=>row.total ? 1000*(row.positive-row.negative)/row.total : 0
 const signed=(n: number)=>(n>0?'+':'')+decimal(n)
 const capital=(word: string)=>word.charAt(0).toUpperCase()+word.slice(1)
@@ -741,16 +808,16 @@ export function writtenToday(chapter: Chapter | undefined, today: string) {
   return chapter?.credit?.date===today ? chapter.credit.words : 0
 }
 
-function chapters(rows: SectionStats[], project: Project, unit: string, today: string) {
+function chapters(rows: SectionStats[], project: Project, unit: string, today: string, panel: typeof fold) {
   const counts=rows.map(s=>s.total).filter(Boolean)
   const low=counts.reduce((x,y)=>Math.min(x,y),Infinity)
   const high=counts.reduce((x,y)=>Math.max(x,y),0)
   const longest=rows.reduce((x,s)=>Math.max(x,s.sentences?s.total/s.sentences:0),0)
   const extent=low<high ? number(low)+'–'+number(high)+' words' : plural(high,'word')+' each'
   const subtitle=plural(counts.length,unit.toLowerCase())+' with text · '+extent
-  return fold(unit+' by '+unit.toLowerCase(), subtitle, `
+  return panel(unit+' by '+unit.toLowerCase(), subtitle, `
     ${note('Select a title for its own report. Distinctive words occur often here and in few other '+unit.toLowerCase()+'s. Tone is the balance of positive and negative words per 1,000.')}
-    ${note('“Written today” counts words entered by hand up to the growth of each '+unit.toLowerCase()+'. Moving text between '+unit.toLowerCase()+'s can change these figures without changing your daily total.')}
+    ${note('“Written today” counts today’s credited words still in each '+unit.toLowerCase()+'. Moving text between '+unit.toLowerCase()+'s can change these figures without changing your daily total.')}
     <div class="ins-table" tabindex="0" role="region" aria-label="${unit} statistics"><table class="ins-chapters">
       <thead><tr><th>${unit}</th><th>Words</th><th>Written today</th><th>Words per sentence</th><th>In quotes</th><th>Tone</th><th>Distinctive words</th></tr></thead>
       <tbody>${rows.map((row,i)=>{
@@ -765,7 +832,7 @@ function chapters(rows: SectionStats[], project: Project, unit: string, today: s
     </table></div>`)
 }
 
-function castList({cast,sections}: ProseAnalysis, project: Project | undefined, unit: string) {
+function castList({cast,sections,craft}: ProseAnalysis, project: Project | undefined, unit: string, panel: typeof fold) {
   if (!cast[0]) return fold('Cast','No likely names',note('A name needs to appear capitalized inside a sentence to count. Common words, days, months and titles are excluded.'))
   const [name,n]=cast[0]
   const explanation=note('These capitalized names appear at least once inside a sentence. Counts include sentence openings and possessives. Places can appear here too.')
@@ -780,37 +847,35 @@ function castList({cast,sections}: ProseAnalysis, project: Project | undefined, 
             ${s.cast.map(n=>n?`<td style="--weight:${10+Math.round(24*Math.sqrt(n/peak))}%">${number(n)}</td>`:'<td>–</td>').join('')}</tr>`).join('')}
         </tbody></table></div>`
   }
-  return fold('Cast',esc(name)+' · '+plural(n,'mention'),explanation+body)
+  return panel('Cast',esc(name)+' · '+plural(n,'mention'),explanation+body+(craft?castConnections(craft,unit,{esc,note}):''))
 }
 
 function craft(state: InsightsState) {
-  const {projects,source,chapter,entries,day,sources}=state
-  const project=projects.get(source)
-  let parts=sources.find(s=>s.source===source)?.parts ?? []
-  if (chapter && project) parts=[chapterMarkdown(parts,project.chapters.findIndex(c=>chapter===c.id))]
-  if (source==='day') parts=[entries.get(day)?.text??'']
+  const {source,chapter,entries,day,sources}=state
+  const work=sources.find(s=>s.source===source), project=work?.project
+  const parts=source==='day'?[entries.get(day)?.text??'']:work?.parts ?? []
   const choices: [string,string][]=[['journal','Entire journal'],['day','Journal · '+shortDate(day)]]
   for (const {project:p} of sources) if (p) choices.push([p.id,p.title+(p.archived?' (archived)':'')])
   const unit=project?.kind==='story'?'Scene':'Chapter'
-  const chapterChoices=project?.chapters.map<[string,string]>((c,i)=>[c.id,c.title || unit+' '+(i+1)]) ?? []
+  const chapterChoices=project?.chapters.map<[string,string]>((c,i)=>[c.id,chapterTitle(project,c) || unit+' '+(i+1)]) ?? []
   const controls=`<div class="ins-choices">
     <label>Writing<select data-change="source">${options(choices, source)}</select></label>
     ${chapterChoices.length>1 ? `<label>${unit}<select data-change="chapter">${options([['','All '+unit.toLowerCase()+'s'],...chapterChoices],chapter)}</select></label>`:''}
     ${source==='day'?`<label>Date<input type="date" data-change="date" value="${day}" max="${state.today}"></label>`:''}
   </div>`
   state.request={source,parts,project,unit,chapter}
-  return controls+'<div class="ins-report" aria-busy="true"><p role="status" class="ins-note">Reading the prose…</p></div>'
+  return controls+'<div class="ins-report" aria-busy="true"><p role="status" class="ins-note">Checking the text…</p></div>'
 }
 
 function rhythmDetails(a: ProseAnalysis, includeChart: boolean) {
   const {rhythm,paragraphLengths,openers}=a
   const buckets=['1–10','11–25','26–50','51–100','101+']
   const first=openers.map<Frequency>(([word,n])=>[esc(capital(word))+' · '+pct(n,rhythm.count),n])
-  const summary=includeChart ? decimal(rhythm.mean)+' words per sentence' : plural(a.paragraphs,'paragraph')
+  const summary=includeChart ? wordLabel(rhythm.mean)+' per sentence' : plural(a.paragraphs,'paragraph')
   return fold(includeChart?'Sentence rhythm and paragraphs':'Openers and paragraphs',summary,`
     ${includeChart?cadence(rhythm):''}
     <div class="ins-cols">
-      <section><h3>Sentence openers</h3>${note('Most frequent first words, with their share of all sentences and their counts.')}${distribution(first)}</section>
+      <section><h3>Sentence openers</h3>${note('How often each word starts a sentence.')}${distribution(first)}</section>
       <section><h3>Paragraph lengths</h3>${note('Paragraphs grouped by word count. Each line of prose counts as a paragraph.')}
         ${distribution(paragraphLengths.map((n,i)=>[buckets[i]+' words',n]))}</section>
     </div>`)
@@ -828,10 +893,10 @@ function speechDetails({tags,quoted,total}: ProseAnalysis) {
   const count=tags.plain+tags.other
   const summary=count ? pct(tags.plain,count)+' use “say” or “ask”' : plural(quoted,'word')+' in quotes'
   return fold('Dialogue and tags',summary,`
-    ${note(`Quoted words make up ${pct(quoted,total)} of this selection. That includes quotations that may be outside dialogue.`)}
+    ${note(`Quoted words make up ${pct(quoted,total)} of this selection. Some quotes may be outside dialogue.`)}
     ${count?`<div class="ins-cols">
       <section><h3>Likely dialogue tags</h3>
-        ${note('Speech verbs within three words of a quotation, on the outside. Includes forms like “said” and “asked”.')}
+        ${note('Verbs like “said” and “asked” within three words before or after a quote.')}
         ${distribution([['Say or ask',tags.plain],['Other verbs',tags.other]])}</section>
       <section><h3>Frequent tags</h3>${terms(tags.top)}</section>
     </div>`:note('No speech verbs found near quotations.')}
@@ -841,13 +906,13 @@ function speechDetails({tags,quoted,total}: ProseAnalysis) {
 function styleFlags(flags: ProseStats['flags']) {
   const groups: [keyof typeof flags, string, string][]=[
     ['adverbs','Adverbs in -ly','Words ending in -ly, excluding common exceptions like “only” and “family”.'],
-    ['filters','Filter words','Perception and thought verbs that put a viewpoint between the reader and the scene.'],
-    ['hedges','Hedges and intensifiers','Qualifiers like “almost” or “very” that can soften or amplify a statement.'],
+    ['filters','Filter words','Verbs like “saw” and “thought” that tell us what a character notices or thinks.'],
+    ['hedges','Hedges and intensifiers','Words like “almost” or “very” that soften or strengthen a statement.'],
     ['passive','Possible passives','A form of “be” followed by a past participle. This also catches some descriptions.']
   ]
   const summary=decimal(flags.adverbs.rate)+' adverbs in -ly per 1,000 words'
   return fold('Style flags',summary,`
-    ${note('Rates are per 1,000 words so you can compare passages of different lengths. Use the frequent matches as starting points for revision.')}
+    ${note('Compare passages of different lengths using the rate per 1,000 words. Check frequent matches when you revise.')}
     <div class="ins-cols ins-flags">${groups.map(([key,label,description])=>{
       const {count,rate,top}=flags[key]
       return `<section><h3>${label}</h3>
@@ -870,29 +935,29 @@ function emotions({tone,feelings,examples}: ProseAnalysis) {
         ${distribution([['Positive',tone.positive],['Negative',tone.negative]])}</section>
       <section><h3>Feelings</h3>${note('Words linked to each feeling. Surprise can go either way.')}${distribution(groups,'',words)}</section>
     </div>
-    ${note('These English word lists miss context, irony and negation. “Happy” and “never happy” count the same.')}`)
+    ${note('The English word lists miss context and irony. “Happy” and “never happy” count the same.')}`)
 }
 
 function orientation({time,tense}: ProseAnalysis) {
   const summary=tense.past===tense.present?'No dominant tense':tense.past>tense.present?'Mostly past tense':'Mostly present tense'
   return fold('Time and tense',summary,`
     <div class="ins-cols">
-      <section><h3>Time references</h3>${note('Words that look back, describe now or look ahead, like “yesterday”, “today” and “tomorrow”.')}
+      <section><h3>Time references</h3>${note('Words that refer to time, such as “yesterday” or “tomorrow”.')}
         ${distribution([['Past',time.past],['Present',time.present],['Future',time.future]])}</section>
       <section><h3>Verb tense</h3>${note('An estimate from common past and present verb forms, including dialogue.')}
         ${distribution([['Past',tense.past],['Present',tense.present]])}</section>
     </div>`)
 }
 
-function report(a: ProseAnalysis, {project,unit,chapter}: AnalysisRequest, today: string) {
-  if (!a.total || !a.readability) return empty('No prose in this selection yet. Sentence rhythm, dialogue and word patterns will appear here as you write.')
+function report(a: ProseAnalysis, {project,unit,chapter}: AnalysisRequest, today=iso(), panel=fold) {
+  if (!a.total || !a.readability) return empty('There’s no text to analyze here yet.')
   const multiple=project!==undefined && !chapter && a.sections.length>1
   const current=chapter ? project?.chapters.find(c=>c.id===chapter) : project?.chapters.length===1 ? project.chapters[0] : undefined
   const showTone=multiple && a.sections.some(s=>s.positive!==s.negative)
   const insight=takeaway(a,{unit,project})
   const excerpts = a.longest.length>1 ? fold('Longest sentences', 'Read '+number(a.longest.length)+' excerpts',
     `<div class="ins-excerpts">${a.longest.map(item=>`<p><b>${plural(item.words,'word')}${project && !chapter && project.chapters.length>1 ? ' · '+chapterName(project,item.part,unit):''}</b>${esc(item.text)}</p>`).join('')}</div>`) : ''
-  const variety=a.variety!=null ? note(`You used ${decimal(a.variety)} distinct words per 100 words, averaged over ${plural(a.passages,'complete passage')}. Each passage starts where the previous one ends within a single document.`) : ''
+  const variety=a.variety!=null ? note(`You used ${decimal(a.variety)} distinct words per 100 words, averaged over ${plural(a.passages,'complete passage')}. Passages run back to back within each document.`) : ''
   const diction=fold('Word choice',plural(a.recurring,'repeated phrase'),`
     ${variety}
     <div class="ins-cols">
@@ -901,23 +966,44 @@ function report(a: ProseAnalysis, {project,unit,chapter}: AnalysisRequest, today
     </div>`)
   const voice=fold('Senses and point of view', 'Sensory language and pronouns',`
     <div class="ins-cols">
-      <section><h3>The five senses</h3>${note('One word can evoke more than one sense.')}${distribution(a.sensory,'',a.examples)}</section>
+      <section><h3>The five senses</h3>${note('A word can count toward more than one sense.')}${distribution(a.sensory,'',a.examples)}</section>
       <section><h3>Pronoun families</h3>${note('Includes possessives and contractions.')}${distribution(a.voice)}</section>
     </div>
-    ${note('These counts match individual words against English word lists. They don’t account for context.')}`)
+    ${note('Wordhoard checks words against English word lists. Context doesn’t affect these counts.')}`)
   return metrics([
     ['Words', number(a.total)], ['Distinct words',number(a.unique)], ['In quotes',pct(a.quoted,a.total)],
     ['Reading time','≈ '+number(Math.ceil(a.total/220))+' min']
   ])+(current?note(plural(writtenToday(current,today),'word')+' written in this '+unit.toLowerCase()+' today.'):'')+
     (insight?`<p class="ins-insight">${insight}</p>`:'')+
     (showTone?toneChart(a,project,unit):cadence(a.rhythm))+
-    (multiple?chapters(a.sections,project,unit,today):'')+
-    castList(a,project,unit)+emotions(a)+rhythmDetails(a,showTone)+
+    (project && !chapter && a.craft?densityChart(a.craft.density,project,unit,{esc,note}):'')+
+    (multiple?chapters(a.sections,project,unit,today,panel):'')+
+    (project && a.craft?craftReport(a.craft,project,chapter,unit,{fold:panel,esc,note,decimal}):'')+
+    castList(a,project,unit,panel)+emotions(a)+rhythmDetails(a,showTone)+
     speechDetails(a)+styleFlags(a.flags)+reading(a.readability)+diction+voice+orientation(a)+excerpts+
-    note('Quoted text approximates dialogue. Reading time assumes 220 words per minute.')
+    note('Wordhoard estimates dialogue by counting words in quotes. Reading time assumes 220 words per minute.')
 }
 
-export function renderInsights(root: HTMLElement, {entries,projects,today,day,projectId,onDay}: InsightsOptions) {
+function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: AnalysisRequest, today: string) {
+  // Like Book's daily changes, the chapter tables can wait until opened.
+  const panels: string[]=[]
+  target.innerHTML=report(analysis,request,today,(title,summary,body)=>{
+    const index=panels.push(body)-1
+    return fold(title,summary,`<template data-panel="${index}"></template>`)
+  })
+  for (const panel of target.querySelectorAll<HTMLElement>('[data-panel]')) {
+    panel.closest('details')?.addEventListener('toggle',()=>{
+      panel.outerHTML=panels[Number(panel.dataset.panel)] ?? ''
+    },{once:true})
+  }
+  if (analysis.craft && request.project && !request.chapter)
+    bindDensity(target,analysis.craft.density,request.unit,request.project.kind)
+}
+
+// Shared rendering helpers and the views exercised by the tab benchmark.
+export {esc, decimal, note, fold, overview, habitPreview, habit, daily, craft, report}
+
+export function renderInsights(root: HTMLElement, {entries,projects,today,day,projectId,onDay,onChapter,journalHeaders,saveTarget}: InsightsOptions) {
   const sources=writingSources(entries,projects,today)
   const preferred=sources.find(s=>s.parts.some(hasWords)) ?? sources[0]
   const selected=projectId && projects.has(projectId) ? projectId : undefined
@@ -926,9 +1012,10 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
     reports:new Map<string,ProseAnalysis>(), summaries:new Map<string,WorkSummary | null>(), request:null,
     source:selected ?? preferred?.source ?? 'journal', chapter:'', tab:selected?'craft':day?'daily':'overview'
   }
-  const views={overview,habit,daily,craft}
+  let loader=statsLoader(entries,projects,today,journalHeaders)
+  const views={overview,habit,daily,book:()=>bookTab(state,options),craft}
   const isTab=(name: string): name is Tab => Object.hasOwn(views,name)
-  const labels={overview:'Overview',habit:'Habit',daily:'Daily',craft:'Craft'}
+  const labels={overview:'Overview',habit:'Habit',daily:'Daily',book:'Book',craft:'Craft'}
   root.innerHTML='<section class="insights" aria-label="Writing statistics"><div class="ins-tabs" role="group" aria-label="View"></div><div class="ins-view"></div></section>'
   // Keep the DOM helper local so the same module loads in a worker.
   function find(selector: string) {
@@ -940,10 +1027,13 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
   let stop: (()=>void) | undefined, timer: ReturnType<typeof setTimeout> | undefined
   function cancel() {
     clearTimeout(timer)
+    loader.cancelBook()
     stop?.()
     state.request=null
   }
-  function load({source,parts,chapter,project}: WritingSource & {chapter?: string}, display: (report: ProseAnalysis | null) => void) {
+  function load({source,parts,chapter,project}: WritingSource & {chapter?: string},
+      display: (report: ProseAnalysis | null) => void, queue?: ProseQueue) {
+    // The source strings stay fixed until leaving Stats or rolling into a new day.
     const key=source+'|'+(source==='day'?state.day:chapter || '')
     const cached=state.reports.get(key)
     if (cached) return display(cached)
@@ -955,30 +1045,38 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       state.reports.set(key,analysis)
       if (!chapter && source!=='day') state.summaries.set(source,workSummary(analysis))
       display(analysis)
-    },()=>display(null),Boolean(project))
+    },()=>display(null),Boolean(project),queue,chapter?project?.chapters.findIndex(c=>c.id===chapter):undefined)
   }
   // Keep one worker active at a time. A tab change can cancel both the
   // current book and the remaining queue without replacing focused buttons.
   function fillOverview() {
     let index=0
+    const {sources}=state
+    const queue: ProseQueue={}
     const total=el.querySelector('.ins-totals')
-    // Let the titles paint before computing habit totals for a long journal.
+    // Reuse the badge worker's totals, including goals reached before cutting text.
     const history=find('.ins-history')
+    loader.collection().then(({totals})=>{
+      if (history.isConnected) history.innerHTML=habitPreview(totals)
+    },()=>{history.innerHTML=note('Couldn’t read writing totals. Reopen Overview to try again.')})
     const targets=el.querySelectorAll('.ins-numbers')
     function next() {
       let work=sources[index]
       while (work && state.summaries.get(work.source)) work=sources[++index]
       if (!work) {
+        stop?.()
         if (total) total.innerHTML=allWriting(state)
-        history.innerHTML=habitPreview(state)
         return
       }
       const {source}=work
       load(work,analysis=>{
         if (!analysis) state.summaries.set(source,null)
-        targets.item(index++).innerHTML=workNumbers(state.summaries.get(source))
+        const target=targets.item(index++)
+        target.innerHTML=workNumbers(state.summaries.get(source))
+        const label=target.parentElement?.querySelector('.ins-title span')
+        if (label && analysis?.journalDays!==undefined) label.textContent=plural(analysis.journalDays,'day')
         timer=setTimeout(next,0)
-      })
+      },queue)
     }
     timer=setTimeout(next,0)
   }
@@ -986,13 +1084,27 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
     cancel()
     find('.ins-tabs').innerHTML=Object.entries(labels).map(([id,label])=>
       `<button type="button" data-do="${id}" aria-pressed="${state.tab===id}">${label}</button>`).join('')
-    find('.ins-view').innerHTML=views[state.tab](state)
+    const view=find('.ins-view')
+    if (state.tab==='habit' && !state.timing) {
+      view.innerHTML='<p class="ins-note" role="status">Loading writing times…</p>'
+      const loading=view.firstElementChild
+      loader.timing().then(result=>{
+        if (!view.isConnected || !view.contains(loading)) return
+        state.timing=result
+        view.innerHTML=habit(state)
+      },()=>{
+        if (view.isConnected && view.contains(loading)) view.innerHTML=habit(state)+note('Couldn’t read writing times. Reopen Habit to try again.')
+      })
+    } else view.innerHTML=views[state.tab](state)
+    const project=projects.get(state.source)
+    if (state.tab==='book' && project) fillBook(find('.book-report'),project,state.today,loader.book(project),saveTarget,{esc,note,decimal,fold})
     if (state.tab==='overview') fillOverview()
     if (state.request) {
       const request=state.request, target=find('.ins-report')
       load(request,analysis=>{
         if (state.request!==request || !root.contains(target)) return
-        target.innerHTML=analysis?report(analysis,request,state.today):empty('The analysis couldn’t finish. Try a shorter selection.')
+        if (analysis) fillReport(target,analysis,request,state.today)
+        else target.innerHTML=empty('The analysis couldn’t finish. Try a shorter selection.')
         target.setAttribute('aria-busy','false')
       })
     }
@@ -1007,6 +1119,22 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
     if (!(event.target instanceof Element)) return
     const button=event.target.closest('button')
     if (!button || button.disabled) return
+    const {openChapter,offset,length,echo}=button.dataset
+    if (openChapter) {
+      if (offset===undefined) return onChapter(state.source,openChapter)
+      const snapshot=state.request?.project?.chapters
+      const current=projects.get(state.source)?.chapters
+      const chapter=snapshot?.find(c=>c.id===openChapter)
+      if (!chapter || !echo || !length || !snapshot || !current || current.length!==snapshot.length ||
+          snapshot.some((c,i)=>c.id!==current[i]?.id || c.text!==current[i]?.text)) {
+        button.disabled=true
+        button.insertAdjacentHTML('afterend','<span role="alert">The manuscript changed. Reopen Craft to refresh this echo.</span>')
+        return
+      }
+      const start=Number(offset)
+      return onChapter(state.source,openChapter,{source:chapter.text,start,end:start+Number(length),text:echo})
+    }
+    const {today}=state
     const action=button.dataset.do, date=button.dataset.insDate
     let focus
     if (button.dataset.insSource) {
@@ -1050,7 +1178,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       state.chapter=''
     } else if (dataset.change==='chapter') state.chapter=value
     else if (dataset.change==='date') {
-      if (!value || value>today || !event.target.validity.valid) {
+      if (!value || value>state.today || !event.target.validity.valid) {
         event.target.value=state.day
         return
       }
@@ -1059,10 +1187,22 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
     } else return
     render('[data-change="'+dataset.change+'"]')
   })
-  render()
-  return () => {
+  function dispose() {
     cancel()
     state.summaries.clear()
     state.reports.clear()
   }
+  function updateDay(next: string) {
+    if (state.today===next) return
+    dispose()
+    if (state.day===state.today || state.day>next) state.day=next
+    state.month=state.day.slice(0,7)
+    state.today=next
+    state.sources=writingSources(entries,projects,next)
+    state.data=state.timing=undefined
+    loader=statsLoader(entries,projects,next,journalHeaders)
+    render(el.contains(document.activeElement)?'[aria-pressed="true"]':undefined)
+  }
+  render()
+  return {dispose,updateDay}
 }

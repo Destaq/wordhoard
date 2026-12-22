@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { Entry, Project } from '../src/types.ts'
 import { blankEntry, dailyCount, done, iso } from '../src/journal.ts'
-import { exportBackup, exportText, parseDayDrafts, parseFile, parseImport, parseProjects, previewImport } from '../src/transfer.ts'
+import { exportBackup, exportRecovery, exportText, importBatches, parseDayDrafts, parseFile, parseImport, parseProjects, previewImport } from '../src/transfer.ts'
 
 const today = '2026-12-20'
 const example = [
@@ -24,7 +24,8 @@ test('a monthly journal export handles BOM, CRLF and multiple days', () => {
   assert.equal(first.date, '2023-08-30')
   assert.equal(first.text, 'A short excerpt.')
   assert.equal(first.activeMs, 120000)
-  assert.equal(first.peakWords, 822)
+  assert.equal(first.peakWords, 0)
+  assert.equal(dailyCount(first), 0)
   assert.equal(first.startedAt, null)
   assert.equal(last.date, '2023-08-31')
   assert.equal(last.text, '  čeština\n\nБългарски! 🪶')
@@ -37,10 +38,33 @@ test('text export preserves paragraphs and spacing, using the current word count
     { ...blankEntry('2024-03-01'), text: '  An idea\n\n   \n', peakWords: 2, activeMs: 60000 },
   ]
   const output = exportText(entries)
-  assert.match(output, /^===== ENTRY =====\n=== DATE: 2024-02-29 ===\n=== TITLE: .*2024 ===\n=== WORDS: 2 ===\n=== MINUTES: 2 ===\n=== BODY ===\n/)
+  assert.match(output, /^Wordhoard journal text v2\n===== ENTRY =====\n=== DATE: 2024-02-29 ===\n=== TITLE: .*2024 ===\n=== WORDS: 2 ===\n=== MINUTES: 2 ===\n=== BODY ===\n/)
   const reread = parseFile('month.txt', output, today)
   const contents = ({date, text, activeMs}: Entry) => ({date, text, activeMs})
   assert.deepEqual(reread.map(contents), entries.map(contents))
+  assert.deepEqual(reread.map(entry => dailyCount(entry)), [0, 0])
+})
+
+test('yesterday’s uncredited text cannot become a goal through the WORDS header', () => {
+  const day = {...blankEntry('2026-12-19'), text:'rain '.repeat(750), entered:0}
+  const [entry] = parseFile('monthly.txt', exportText([day]), today)
+  assert.ok(entry)
+  assert.equal(dailyCount(entry), 0)
+  assert.equal(done(entry), false)
+})
+
+test('journal text quotes reserved lines and its own escapes without changing old exports', () => {
+  const literal = 'First scene.\n===== ENTRY =====\n=== DATE: 2024-02-29 ===\n=== BODY ===\nLast scene.'
+  const other = '\\===== ENTRY =====\n  === enTRy ===\t\n\\\n=== BODY ===\n=== DATE: prose ===\n\n'
+  const entries = [
+    {...blankEntry('2024-02-28'), text:literal},
+    {...blankEntry('2024-03-01'), text:other, title:'  The end\n===== ENTRY ===== \u2028More'},
+  ]
+  const restored = parseFile('month.txt', exportText(entries), today)
+  const prose = ({date,text,title}: Entry) => ({date,text,title})
+  assert.deepEqual(restored.map(prose), entries.map(prose))
+  const old = example.replace('A short excerpt.', '\\===== ENTRY =====')
+  assert.equal(parseFile('month.txt', old, today)[0]?.text, '\\===== ENTRY =====')
 })
 
 test('raw Markdown and text use the filename or supplied local day', () => {
@@ -54,24 +78,26 @@ test('raw Markdown and text use the filename or supplied local day', () => {
   assert.equal(parseFile('draft.txt', 'one '.repeat(750), today)[0]?.peakWords, 0)
 })
 
-test('bulk writing imported today earns no goal or peak and previous dates retain their history', () => {
+test('untracked imports of any length earn no goal or peak and recorded history is preserved', () => {
   const text = 'one '.repeat(750)
   const raw = JSON.stringify({entries:[{date:today,text}]})
   const monthly = example.replace('2023-08-30', today).replace('A short excerpt.', text)
   for (const [file, data] of [['draft.md',text], ['snapshot.json',raw], ['month.txt',monthly]] as const) {
     const [entry] = parseImport(file, data, today).entries
     assert.ok(entry)
-    assert.equal(entry.entered, 0)
+    assert.deepEqual(entry.origins, [[0,entry.text.length,'imported']])
     assert.equal(entry.journalBulk, undefined)
     assert.equal(entry.peakWords, 0)
     assert.equal(dailyCount(entry), 0)
     assert.equal(done(entry), false)
   }
-  assert.equal(dailyCount(parseFile('draft.txt', 'one '.repeat(99), today)[0]), 99)
+  assert.equal(dailyCount(parseFile('draft.txt', 'one '.repeat(99), today)[0]), 0)
   assert.equal(dailyCount(parseFile('draft.txt', 'one '.repeat(100), today)[0]), 0)
-  assert.equal(dailyCount(parseFile('2026-12-19.txt', text, today)[0]), 750)
+  assert.equal(dailyCount(parseFile('2026-12-19.txt', text, today)[0]), 0)
+  const untracked = JSON.stringify({entries:[{date:'2026-12-19',text}]})
+  assert.equal(dailyCount(parseFile('draft.json', untracked, today)[0]), 0)
   const [short] = parseFile('month.txt', example.replace('2023-08-30', today), today)
-  assert.equal(short?.peakWords, 3)
+  assert.equal(short?.peakWords, 0)
   assert.equal(done(short), false)
 })
 
@@ -88,7 +114,7 @@ test('a full backup preserves ledger balances and previously earned credit from 
   assert.equal(parseFile('backup.json', snapshot, today)[0]?.peakWords, 50)
 })
 
-test('rechecking inferred goals reuses submission time and preserves recorded activity', () => {
+test('rechecking inferred goals creates no activity and preserves recorded activity', () => {
   const text = 'one '.repeat(40)
   const saved: Entry = {...blankEntry(today), text, goal: 40, startedAt: 101, completedAt: 125,
     peakWords: 40, timeline: [[101, 12], [125, 40]]}
@@ -97,20 +123,19 @@ test('rechecking inferred goals reuses submission time and preserves recorded ac
     ['month.txt', example.replace('2023-08-30', today).replace('A short excerpt.', text)],
     ['old.json', JSON.stringify({entries: [{date: today, text}]})],
   ] as const
-  const submitted = 600_000
   for (const [name, data] of files) {
     const preview = previewImport(name, data, today)
     assert.equal(preview.entries[0]?.startedAt, null)
-    const [initial] = preview.submit({today, goal: 750}, submitted).entries
-    const [retried] = preview.submit({today, goal: 40}, submitted).entries
+    const [initial] = preview.submit({today, goal: 750}).entries
+    const [retried] = preview.submit({today, goal: 40}).entries
     assert.equal(initial?.completedAt, null)
-    assert.equal(retried?.startedAt, submitted)
-    assert.equal(retried?.completedAt, submitted)
-    assert.deepEqual(retried?.timeline, [[submitted, 40]])
-    assert.deepEqual(initial?.timeline, [[submitted, 40]])
+    assert.equal(retried?.startedAt, null)
+    assert.equal(retried?.completedAt, null)
+    assert.deepEqual(retried?.timeline, [])
+    assert.deepEqual(initial?.timeline, [])
   }
   const backup = previewImport('backup.json', exportBackup([saved]), today)
-  assert.deepEqual(backup.submit({today, goal: 750}, submitted).entries, [saved])
+  assert.deepEqual(backup.submit({today, goal: 750}).entries, [saved])
 })
 
 test('partial, ambiguous or impossible dates do not silently become today', () => {
@@ -170,10 +195,10 @@ test('older snapshots and text imports default to the original daily goal', () =
     assert.ok(entry)
     assert.equal(entry.goal, 750)
     assert.equal(entry.projectWords, 0)
-    assert.equal(entry.timeline.length, entry.date === today ? 1 : 0)
+    assert.equal(entry.timeline.length, 0)
     assert.deepEqual(parseProjects(file, text), [])
   }
-  assert.deepEqual(JSON.parse(exportBackup([])), { version: 1, entries: [], projects: [], dayDrafts: [] })
+  assert.deepEqual(JSON.parse(exportBackup([])), {version:2, entries:[], projects:[], dayDrafts:[], revisions:[], projectRevisions:[]})
 })
 
 test('only new writing dated today inherits the configured goal, and backups keep explicit goals', () => {
@@ -183,11 +208,11 @@ test('only new writing dated today inherits the configured goal, and backups kee
     const [entry] = parseImport(name, data, today, 100, existing).entries
     assert.ok(entry)
     assert.equal(entry.goal, 50)
-    assert.equal(entry.entered, 60)
-    assert.equal(done(entry), true)
-    assert.equal(entry.breaksAtGoal, 0)
-    assert.ok(entry.completedAt)
-    assert.deepEqual(entry.timeline, [[entry.completedAt, 60]])
+    assert.deepEqual(entry.origins, [[0,entry.text.length,'imported']])
+    assert.equal(done(entry), false)
+    assert.equal(entry.breaksAtGoal, undefined)
+    assert.equal(entry.completedAt, null)
+    assert.deepEqual(entry.timeline, [])
     assert.equal(parseImport(name, data, today, 100).entries[0]?.goal, 100)
   }
   const saved = {...blankEntry(today), text, goal: 500, entered: 60, peakWords: 60}
@@ -200,6 +225,9 @@ test('invalid daily goals, counts and session samples are rejected', () => {
   for (const fields of [
     { goal: null }, { goal: 0 }, { goal: 100001 }, { goal: 0.5 }, { projectWords: -1 },
     { journalBulk: 0.1 }, { journalBulk: 1e7 + 1 }, { projectDeficit: -1 }, { projectDeficit: null },
+    { nonWriting: -1 }, { nonWriting: false }, { badgePeak: 10_000_001 }, { badgePeak: null },
+    { projectNonWriting: 10_000_001 }, { projectNonWriting: 0.1 }, { badgeTimeline: null },
+    { badgeTimeline: [[1, -1]] }, { badgeTimeline: [[1, 2, 3]] }, { badgeTimeline: Array(5001).fill([1, 2]) },
     { legacyCredit: -1 }, { legacyCredit: 1e7 + 1 }, { entered: -1 }, { entered: 0.5 }, { projectEntered: -1 }, { projectGrowth: -1e7 - 1 }, { projectGrowth: null },
     { projectWords: 1e7 + 1 }, { timeline: null }, { timeline: [null] }, { timeline: [1, 2] },
     { timeline: [[1, 2, 3]] }, { timeline: [[3, -1]] }, { timeline: [[-1, 3]] },
@@ -219,6 +247,69 @@ const manuscript: Project = {
   ],
 }
 
+test('an empty manuscript in an older backup gets a stable blank chapter', () => {
+  const empty = {...manuscript, chapters:[]}
+  const raw = JSON.stringify({version:1, entries:[blankEntry(today)], projects:[empty]})
+  const {entries, projects} = parseImport('empty.json',raw,today)
+  assert.equal(entries.length,1)
+  assert.deepEqual(projects[0]?.chapters,[{id:empty.id,title:'',text:''}])
+  const removedChapters = [{id:empty.id,written:0,credit:{words:0,date:today}}]
+  const restored = parseProjects('old.json',JSON.stringify({entries:[],projects:[{...empty,removedChapters}]}))
+  assert.equal(restored[0]?.chapters[0]?.id,'5fcad713-90ab-4359-9113-bcda453bd58a')
+})
+
+test('backup preview refuses revision numbers with no room for future edits', () => {
+  const revision = Number.MAX_SAFE_INTEGER - 1
+  const entry = {...blankEntry(today), text:'Draft', revision}
+  const book = {...manuscript, revision}
+  for (const data of [{entries:[entry]}, {entries:[], projects:[book]}]) {
+    assert.throws(() => previewImport('backup.json', JSON.stringify({version:2, ...data}), today), /revision/i)
+  }
+})
+
+test('backup history and the daily goal travel through preview and import batches', () => {
+  const entry = {...blankEntry(today),revision:3,text:'New prose'}
+  const revisions = [1,2].map(revision => ({...entry, revision, text:'Draft '+revision}))
+  const projectRevisions = [1,2].map(revision => ({...manuscript, revision, title:'Book '+revision}))
+  const backup = {version:2, entries:[entry], projects:[manuscript], dayDrafts:[], revisions, projectRevisions, goal:1234}
+  const read = (data: object) => parseImport('backup.json', JSON.stringify(data), today)
+  assert.deepEqual(importBatches(read(backup)),[backup])
+  const settings = {version:2, entries:[], projects:[], dayDrafts:[], revisions:[], projectRevisions:[], goal:1234}
+  assert.deepEqual(importBatches(read(settings)),[settings])
+  assert.deepEqual(read({version:2, entries:[], goal:1234}),settings)
+  assert.deepEqual(read({...backup,projectRevisions:undefined}),{...backup,projectRevisions:[]})
+  assert.deepEqual(read({...backup,revisions:undefined}),{...backup,revisions:[]})
+  const unstamped = {...manuscript,revision:undefined,updatedAt:undefined}
+  assert.deepEqual(read({entries:[],projects:[unstamped]}).projects,[{...manuscript,revision:0,updatedAt:0}])
+  for (const invalid of [{goal:-1}, {revisions:[entry]}, {projectRevisions:[manuscript]}, {revisions:[...revisions,...revisions]},
+    {revisions:[{...entry,revision:1,updatedAt:undefined}]}, {projectRevisions:null},
+    {projectRevisions:[{...manuscript,revision:1,updatedAt:undefined}]},
+    {version:1}, {entries:[entry,entry]},
+    {revisions:[{...entry,revision:1,date:'2020-01-01'}]}, {projectRevisions:[null]}]) {
+    assert.throws(() => read({...backup,...invalid}))
+  }
+})
+
+test('large version histories stay in order across batches and send the goal only with publication', () => {
+  const text = 'x'.repeat(3 * 1024 ** 2)
+  const chapter = {id:crypto.randomUUID(), text, title:'Draft'}
+  const projectRevisions = [1,2,3].map(revision => ({...manuscript,revision,chapters:[chapter]}))
+  const batches = importBatches({version:2, entries:[], projects:[manuscript], projectRevisions, goal:1234})
+  assert.equal(batches.length,2)
+  assert.deepEqual(batches.map(batch=>[batch.version,batch.goal]),[[2,undefined],[2,1234]])
+  assert.deepEqual(batches.flatMap(batch=>batch.projectRevisions?.map(doc=>doc.revision)),[1,2,3])
+})
+
+test('version zero from a legacy journal stays archived with its original prose and counters', () => {
+  const old = {...blankEntry(today), text:'The first page.', updatedAt:123}
+  const backup = {version:2, entries:[{...old,revision:1,text:'Rewritten'}], projects:[manuscript],
+    revisions:[old], projectRevisions:[]}
+  const read = (raw:object) => parseImport('legacy.json',JSON.stringify(raw),today)
+  assert.deepEqual(read(backup).revisions,[old])
+  assert.throws(()=>read({...backup,revisions:[{...old,revision:undefined}]}))
+  assert.throws(()=>read({...backup,projectRevisions:[{...manuscript,revision:0}]}))
+})
+
 test('backups and snapshots preserve project order, chapter text and archived stories', () => {
   const projects: Project[] = [
     manuscript,
@@ -231,7 +322,8 @@ test('backups and snapshots preserve project order, chapter text and archived st
     assert.equal(entry.goal, 400)
     assert.equal(entry.projectWords, 490)
     assert.deepEqual(entry.timeline, [[1000, 490]])
-    assert.deepEqual(parseProjects('backup.JSON', '\uFEFF' + source), projects)
+    const expected = projects.map(p=>p.chapters.length?p:{...p,chapters:[{id:p.id,title:'',text:''}]})
+    assert.deepEqual(parseProjects('backup.JSON', '\uFEFF' + source), expected)
   }
   assert.deepEqual(parseFile('only-projects.json', exportBackup([], projects)), [])
 })
@@ -259,10 +351,70 @@ const historicalChapter = {
   updatedAt: 1709211600000,
 }
 
+test('backup import preserves dated chapter order and accepts older drafts without it', () => {
+  const ordered={...historicalChapter,chapterOrder:manuscript.chapters.map(c=>c.id).reverse()}
+  for (const draft of [ordered,historicalChapter])
+    assert.deepEqual(parseImport('backup.json',exportBackup([],[],[draft]),today).dayDrafts,[draft])
+  for (const chapterOrder of [null, ['bad'], [firstChapter.id,firstChapter.id]])
+    assert.throws(()=>parseDayDrafts('bad.json',JSON.stringify({entries:[],dayDrafts:[{...ordered,chapterOrder}]})))
+})
+
+test('dated drafts keep signed growth, hand entry and visible size across backup and import', () => {
+  const draft = {...historicalChapter, entered: 0, growth: -4, projectSize: 238, movedEntered: -3, movedGrowth: -3}
+  const backup = exportBackup([], [], [draft])
+  assert.deepEqual(parseDayDrafts('backup.json', backup), [draft])
+  assert.deepEqual(parseImport('backup.json', backup, today).dayDrafts, [draft])
+  for (const change of [{entered: undefined}, {growth: undefined}, {entered: -1}, {growth: -10_000_001},
+    {entered: true}, {growth: null}, {projectSize: -1}, {projectSize: 10_000_001}, {projectSize: 0.5},
+    {nonWriting: -1}, {nonWriting: 0.5}, {nonWriting: 10_000_001},
+    {remainingImport: -1}, {remainingImport: 0.5}, {remainingImport: 10_000_001},
+    {movedEntered: -10_000_001}, {movedGrowth: 10_000_001}]) {
+    const invalid = JSON.stringify({entries: [], dayDrafts: [{...draft, ...change}]})
+    assert.throws(() => parseDayDrafts('backup.json', invalid), /daily draft/)
+  }
+})
+
+test('backups retain the first-draft provenance and split date of each chapter', () => {
+  const [one,two]=manuscript.chapters
+  assert.ok(one && two)
+  const split={from:one.id,date:today,at:12,before:3,words:2,midWord:true}
+  const project={...manuscript,chapters:[{...one,startedHere:true},{...two,split}]}
+  assert.deepEqual(parseProjects('backup.json',exportBackup([],[project])),[project])
+  for (const bad of [{startedHere:1},{split:null},{split:{...split,date:'2026-02-30'}},
+    {split:{...split,from:'bad'}},{split:{...split,at:-1}}]) {
+    const source=JSON.stringify({entries:[],projects:[{...project,chapters:[one,{...two,...bad}]}]})
+    assert.throws(()=>parseProjects('backup.json',source),/Invalid/)
+  }
+})
+
+test('split sources must exist in the same manuscript, even when chapters are reordered', () => {
+  const [left, right] = manuscript.chapters
+  assert.ok(left && right)
+  const split = { from: left.id, date: today, at: 12, before: 3, words: 2 }
+  const project = { ...manuscript, chapters: [{ ...right, split }, left] }
+  assert.deepEqual(parseProjects('backup.json', exportBackup([], [project])), [project])
+  project.chapters.pop()
+  assert.throws(() => parseProjects('backup.json', exportBackup([], [project])), /split/i)
+})
+
+test('a backup keeps dated split provenance independently of the live chapters', () => {
+  const [one, two] = manuscript.chapters
+  assert.ok(one && two)
+  const split = { from: one.id, date: today, at: 12, before: 3, words: 2, midWord: true }
+  const left = { ...historicalChapter, date: today, chapterId: one.id, splitIds: [two.id] }
+  const right = { ...historicalChapter, date: today, chapterId: two.id, split }
+  const project = { ...manuscript, chapters: [{ ...one, firstPaste: { date: today, words: 500 } }] }
+  const backup = exportBackup([], [project], [left, right])
+  assert.deepEqual(parseDayDrafts('backup.json', backup), [left, right])
+  assert.deepEqual(parseProjects('backup.json', backup), [project])
+  const bad = { ...right, split: { ...split, words: -1 } }
+  assert.throws(() => parseDayDrafts('backup.json', exportBackup([], [], [left, bad])), /Invalid/)
+})
+
 test('whole backups and snapshots preserve daily drafts independently of the current manuscript', () => {
   const dayDrafts = [
     historicalChapter,
-    { ...historicalChapter, date: '2024-03-01', title: '', text: '', updatedAt: 0 },
+    { ...historicalChapter, date: '2024-03-01', title: '', text: '', updatedAt: 0, chapterWords: 0, projectWords: 75 },
     { ...historicalChapter, projectId: 'cb89aea4-6180-4bfc-a59c-725b3bbc4f09', projectTitle: '' },
   ]
   const entries = [{ ...blankEntry(today), title: 'A new beginning' }]
@@ -273,6 +425,17 @@ test('whole backups and snapshots preserve daily drafts independently of the cur
   assert.deepEqual(parseFile('whole.json', backup), entries)
   const snapshot = JSON.stringify({ entries: [], projects: [], dayDrafts })
   assert.deepEqual(parseDayDrafts('snapshot.json', snapshot), dayDrafts)
+})
+
+test('a daily manuscript total without a chapter can carry only positive credit and no prose', () => {
+  const total = { ...historicalChapter, chapterId: '', title: '', text: '', projectWords: 1000 }
+  assert.deepEqual(parseDayDrafts('old.json', exportBackup([], [], [total])), [total])
+  for (const fields of [{ projectWords: 0 }, { projectWords: undefined }, { chapterWords: 0 },
+    { typed: [] }, { text: 'a' }, { title: 'Chapter' }, { entered: 0, growth: 0 }, { projectSize: 0 },
+    { nonWriting: 0 }, { joinedCuts: 0 }, { joinedRewrites: 0 }, { splitIds: [] }, { kind: 'structure' as const },
+    { movedEntered: 0 }, { movedGrowth: 0 }, { remainingImport: 0 }]) {
+    assert.throws(() => parseDayDrafts('bad.json', exportBackup([], [], [{ ...total, ...fields }])), /invalid/i)
+  }
 })
 
 test('old backups and standalone writing have no daily drafts', () => {
@@ -289,7 +452,8 @@ test('daily drafts are checked as a batch before import', () => {
     { chapterId: [historicalChapter.chapterId] }, { projectId: historicalChapter.projectId.toUpperCase() },
     { title: null }, { projectTitle: '🐦'.repeat(1025) }, { title: 'é'.repeat(2049) },
     { text: undefined }, { text: '\ud800' }, { updatedAt: 253402300800000 }, { updatedAt: false },
-    { updatedAt: -1 }, { updatedAt: 0.1 },
+    { updatedAt: -1 }, { updatedAt: 0.1 }, { chapterWords: 1.5 }, { chapterWords: -1 },
+    { projectWords: 10_000_001 }, { projectWords: null },
   ]
   for (const change of malformed) {
     const drafts = [historicalChapter, { ...historicalChapter, ...change }]
@@ -333,10 +497,24 @@ test('backups keep paste credit and net words written per manuscript and chapter
 
 test('backups retain signed manuscript and chapter growth separately from words entered', () => {
   const projects = [{
-    ...manuscript, credit: { date: today, words: 0, entered: 501, growth: -75 },
-    chapters: [{ ...firstChapter, credit: { date: today, words: 501, entered: 501, growth: 900 } }],
+    ...manuscript, credit: { date: today, words: 0, entered: 501, growth: -75, imported: 300 },
+    chapters: [{ ...firstChapter, credit: { date: today, words: 501, entered: 501, growth: 900, movedEntered: -3, movedGrowth: -3 } }],
   }]
   assert.deepEqual(parseImport('backup.json', exportBackup([], projects), today).projects, projects)
+})
+
+test('backups preserve badge exclusions alongside the original goal counters', () => {
+  const entries: Entry[] = [
+    { ...blankEntry(today), entered: 32, projectWords: 30, nonWriting: 5, projectNonWriting: 4,
+      badgePeak: 27, timeline: [[1000, 30]], badgeTimeline: [[1000, 27]] },
+    { ...blankEntry('2025-01-01'), badgeTimeline: [] },
+    blankEntry('2024-01-01'),
+  ]
+  const credit = { date: today, words: 30, entered: 32, nonWriting: 5, pastNonWriting: 8 }
+  const projects = [{ ...manuscript, credit, chapters: [{ ...firstChapter, credit }] }]
+  const data = parseImport('backup.json', exportBackup(entries, projects), today)
+  assert.deepEqual(data.entries, entries)
+  assert.deepEqual(data.projects, projects)
 })
 
 test('removed chapters retain only counters, with IDs distinct from each other and live chapters', () => {
@@ -363,6 +541,13 @@ test('backup word counts must be integers in the same ranges the server accepts'
     { credit: { date: today, words: 1, pasted: -1 } },
     { credit: { date: today, words: 1, pasted: null } },
     { credit: { date: today, words: 1, entered: -1 } },
+    { credit: { date: today, words: 1, imported: -1 } },
+    { credit: { date: today, words: 1, remainingImport: -1 } },
+    { credit: { date: today, words: 1, remainingImport: 10_000_001 } },
+    { credit: { date: today, words: 1, nonWriting: 0.5 } },
+    { credit: { date: today, words: 1, pastNonWriting: 10_000_001 } },
+    { credit: { date: today, words: 1, movedEntered: -10_000_001 } },
+    { credit: { date: today, words: 1, movedGrowth: 10_000_001 } },
     { credit: { date: today, words: 1, growth: -10_000_001 } },
   ]) {
     const source = JSON.stringify({ entries: [], projects: [{ ...manuscript, ...fields }] })
@@ -397,4 +582,70 @@ test('older backup credit fields are still validated and preserved', () => {
     const source = JSON.stringify({entries:[], projects:[{...manuscript,credit}]})
     assert.throws(() => parseProjects('bad.json', source), /credit/)
   }
+})
+
+test('a backup preserves passage origins and separates structural growth from writing', () => {
+  const credit = {date:today, words:1, entered:2, growth:2, editGrowth:1}
+  const projects = [{...manuscript, credit, chapters:[{...firstChapter, text:'rain fell', origins:'te', credit}]}]
+  const entries = [{...blankEntry(today), entered:2, projectGrowth:2, projectEdits:1, journalEdits:-1}]
+  const drafts = [{...historicalChapter, growth:2, entered:2, editGrowth:1}]
+  const backup = exportBackup(entries, projects, drafts)
+  assert.deepEqual(parseProjects('bundle.json', backup), projects)
+  assert.deepEqual(parseFile('bundle.json', backup), entries)
+  assert.deepEqual(parseDayDrafts('bundle.json', backup), drafts)
+  for (const origins of ['t?', 0, null, 'pp\n']) {
+    const raw = {entries:[], projects:[{...manuscript, chapters:[{...firstChapter, origins}]}]}
+    assert.throws(() => parseProjects('bad.json', JSON.stringify(raw)), /origin/i)
+  }
+})
+
+test('backups distinguish imports, dictation and typed prose and retain the dated import balance', () => {
+  const text = '🌲 oak rain falls'
+  const entry = {...blankEntry(today), text, entered:2, typed:[7,17], importRanges:[0,7]}
+  const credit = {date:today, words:2, entered:2, growth:3, remainingImport:1}
+  const chapter = {...firstChapter, text, typed:[12,17], writing:[7,17], importRanges:[0,7], credit}
+  const project = {...manuscript, chapters:[chapter], credit:{...credit, imported:1}}
+  const draft = {...historicalChapter, date:today, text, typed:chapter.typed, entered:2, growth:3, remainingImport:1}
+  const source = exportBackup([entry], [project], [draft])
+  assert.deepEqual(parseImport('backup.json', source, today),
+    {version:2, entries:[entry], projects:[project], dayDrafts:[draft], revisions:[], projectRevisions:[]})
+  for (const ranges of [[0,18], [1], [0,3,3,4], [-1,2]]) {
+    assert.throws(() => parseFile('bad.json', exportBackup([{...entry, importRanges:ranges}])), /ranges/)
+    for (const key of ['writing','importRanges']) {
+      const bad = {...project, chapters:[{...chapter, [key]:ranges}]}
+      assert.throws(() => parseProjects('bad.json', exportBackup([], [bad])), /ranges/)
+    }
+  }
+})
+
+test('badge dates, typed ranges and session gains survive backup validation',()=>{
+  const entry:Entry={...blankEntry(today),text:'🌲 rain',revision:1,typed:[3,7],sessionTimeline:[[1,1]],badgeActiveMs:12}
+  const earned={rowan:today,'still-as-a-fox':'2024-02-29'}
+  const result=parseImport('backup.json',exportBackup([entry],[],[],earned),today)
+  assert.deepEqual(result.entries,[entry])
+  assert.deepEqual(result.earned,earned)
+  for(const typed of [[-1,2],[0,8],[1],[0,0],[0,3,3,4],[0,5,2,4]]){
+    assert.throws(()=>parseImport('backup.json',exportBackup([{...entry,typed}]),today),/Invalid typed/)
+  }
+  for(const bad of [{'23':today},{rowan:'2026-02-29'},{'X':today}]){
+    assert.throws(()=>parseImport('backup.json',JSON.stringify({entries:[entry],earned:bad}),today),/Invalid earned/)
+  }
+})
+
+test('recovery keeps unsaved prose and its target without copying credit or badge records', () => {
+  const project: Project = {...manuscript, target: {words: 500, mode: 'atMost'}, written: 1,
+    chapters: [{...firstChapter, text: 'Unsaved prose', typed: [0,7], written: 1}]}
+  const source = exportRecovery([{project, date: today}])
+  const preview = previewImport('draft.json', source, today)
+  assert.deepEqual(preview.recovery, [today])
+  const [book] = preview.projects
+  assert.ok(book)
+  assert.notEqual(book.id, manuscript.id)
+  assert.deepEqual(book.target, project.target)
+  assert.equal(book.chapters[0]?.text, 'Unsaved prose')
+  assert.equal(book.chapters[0]?.written, undefined)
+  assert.equal(book.written, undefined)
+  assert.equal(preview.earned, undefined)
+  const withAwards = JSON.stringify({entries: [], projects: [book], recovery: true, earned: {rowan: today}})
+  assert.throws(() => parseImport('draft.json', withAwards, today), /no writing history/)
 })

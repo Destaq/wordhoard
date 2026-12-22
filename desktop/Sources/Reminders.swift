@@ -14,11 +14,11 @@ struct ReminderProgress: Equatable {
 
     static let evening = 21 * 60 + 30
     static let streakTitle = "Your streak ends at midnight"
-    private static let empty = "Nothing yet today. One sentence counts."
+    private static let empty = "Nothing yet today. Open today’s page to write."
     private var body: String { started ? "\(words) of \(goal) words so far." : Self.empty }
 
     static func dailyTitle(_ day: Int) -> String {
-        let titles = ["Your page is waiting", "A moment to write", "Time for a few words"]
+        let titles = ["Today’s page", "Writing reminder", "Time to write"]
         return titles[day % titles.count]
     }
 
@@ -107,13 +107,20 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     private var allowed = false
     private var configuration = 0
     private var progress: ReminderProgress?
-    private var pending: [UNNotificationRequest] = []
+    private var desired: [UNNotificationRequest] = []
+    private var confirmed: [String: UNNotificationRequest] = [:]
     private var updates: [UUID: Task<Void, Error>] = [:]
+    private let scheduleChanged: @MainActor () -> Void
+    private var reminderError = false {
+        didSet { if reminderError != oldValue { scheduleChanged() } }
+    }
 
     init(center: any ReminderCenter = UNUserNotificationCenter.current(), defaults: UserDefaults = .standard,
+         scheduleChanged: @escaping @MainActor () -> Void = {},
          openToday: @escaping @MainActor () -> Void) {
         self.center = center
         self.defaults = defaults
+        self.scheduleChanged = scheduleChanged
         self.openToday = openToday
         super.init()
         defaults.register(defaults: ["reminderMinutes": 19 * 60])
@@ -138,9 +145,21 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     private func enqueue(_ changes: [UNNotificationRequest]? = nil) -> Task<Void, Error> {
         let id = UUID()
         let task = Task {
-            defer { updates[id] = nil }
-            if let changes { try await schedule(changes) }
-            else { try await refreshSchedule() }
+            defer {
+                updates[id] = nil
+                if updates.isEmpty {
+                    reminderError = desired.contains { confirmed[$0.identifier] != $0 }
+                }
+            }
+            do {
+                if let changes { try await schedule(changes) }
+                else { try await refreshSchedule() }
+            } catch {
+                // An add can time out after reaching the center. Check its
+                // pending requests before trying once more.
+                if !enabled { return cancelPending() }
+                try await refreshSchedule()
+            }
         }
         updates[id] = task
         return task
@@ -157,30 +176,35 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
         let requests = await center.pendingNotificationRequests()
         guard change == configuration else { return }
         allowed = permitted
-        pending = requests.filter { $0.identifier.hasPrefix("reminder.") }
+        confirmed.removeAll()
+        for request in requests where request.identifier.hasPrefix("reminder.") {
+            confirmed[request.identifier] = request
+        }
         try await schedule(reconcile())
     }
 
     // Both progress and preference changes can race a previous add.
     private func schedule(_ requests: [UNNotificationRequest]) async throws {
-        for request in requests where pending.contains(request) {
+        for request in requests where desired.contains(request) && confirmed[request.identifier] != request {
             let id = request.identifier
             var next = request
             while true {
                 try await center.add(next)
                 if !enabled { return cancelPending() }
-                guard let desired = pending.first(where: { $0.identifier == id }) else {
-                    center.removePendingNotificationRequests(withIdentifiers: [id])
+                confirmed[id] = next
+                guard let current = desired.first(where: { $0.identifier == id }) else {
+                    removePending([id])
                     break
                 }
-                if next == desired { break }
-                next = desired
+                if next == current { break }
+                next = current
             }
         }
     }
 
     private func values(denied: Bool) -> [String: Any] {
-        ["reminder": enabled, "minutes": minutes, "nudge": nudge, "denied": denied]
+        ["reminder": enabled, "minutes": minutes, "nudge": nudge, "denied": denied,
+         "reminderError": reminderError]
     }
 
     func settings() async -> [String: Any] {
@@ -192,15 +216,23 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     // requests from a previous launch, without waiting on notificationd.
     private func cancelPending() {
         center.removeAllPendingNotificationRequests()
-        pending.removeAll()
+        desired.removeAll()
+        confirmed.removeAll()
+        reminderError = false
         allowed = false
+    }
+
+    private func removePending(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        desired.removeAll { ids.contains($0.identifier) }
+        for id in ids { confirmed[id] = nil }
     }
 
     // Today's requests can predate the launch query that fills our cache.
     private func cancel(_ ids: [String]) {
-        center.removePendingNotificationRequests(withIdentifiers: ids)
+        removePending(ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
-        pending.removeAll { ids.contains($0.identifier) }
     }
 
     private func save(_ enabled: Bool, _ minutes: Int, _ nudge: Bool) {
@@ -210,14 +242,13 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
             let calendar = Calendar(identifier: .gregorian)
             let iso = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
             let now = Date()
-            var ids = Set(pending.map(\.identifier).filter { $0.hasPrefix("reminder.streak.") })
+            var ids = Set(confirmed.keys.filter { $0.hasPrefix("reminder.streak.") })
             for offset in 0...1 {
                 if let date = calendar.date(byAdding: .day, value: offset, to: now) {
                     ids.insert("reminder.streak.\(date.formatted(iso))")
                 }
             }
-            center.removePendingNotificationRequests(withIdentifiers: Array(ids))
-            pending.removeAll { ids.contains($0.identifier) }
+            removePending(Array(ids))
         }
         defaults.set(minutes, forKey: "reminderMinutes")
         defaults.set(nudge, forKey: "streakReminder")
@@ -228,7 +259,12 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
         configuration += 1
         let change = configuration
         if enabled && !self.enabled {
-            _ = try await center.requestAuthorization(options: [.alert])
+            do {
+                _ = try await center.requestAuthorization(options: [.alert])
+            } catch let error as UNError where error.code == .notificationsNotAllowed {
+                // Declining the prompt throws, now and on every later request.
+                // Keep the choice so Settings can explain how to allow it.
+            }
             guard change == configuration else { return values(denied: self.enabled && !allowed) }
         }
         let previous = (enabled: self.enabled, minutes: self.minutes, nudge: self.nudge)
@@ -247,16 +283,16 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     func update(words: Int, goal: Int, streak: Int, day: String, met: Bool, wrote: Bool) {
         let next = ReminderProgress(words: words, goal: goal, streak: streak, day: day, met: met, wrote: wrote)
         let previous = progress
-        guard previous != next else { return }
+        guard previous != next || reminderError else { return }
         progress = next
         guard enabled else { return }
         // While writing, only the text of today's request can change.
-        if let previous, previous.day == day, previous.streak == streak,
+        if !reminderError, let previous, previous.day == day, previous.streak == streak,
            previous.completed == next.completed, previous.started == next.started {
-            if let i = pending.firstIndex(where: { $0.identifier == "reminder.daily.\(day)" }),
-               let trigger = pending[i].trigger as? UNCalendarNotificationTrigger, trigger.nextTriggerDate() != nil {
-                let request = next.refreshing(pending[i])
-                pending[i] = request
+            if let i = desired.firstIndex(where: { $0.identifier == "reminder.daily.\(day)" }),
+               let trigger = desired[i].trigger as? UNCalendarNotificationTrigger, trigger.nextTriggerDate() != nil {
+                let request = next.refreshing(desired[i])
+                desired[i] = request
                 enqueue([request])
             }
             return
@@ -268,20 +304,22 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
             if nudge && minutes == ReminderProgress.evening { ids.append("reminder.daily.\(day)") }
             cancel(ids)
         }
+        if reminderError {
+            enqueue()
+            return
+        }
         let changes = reconcile()
         if !changes.isEmpty { enqueue(changes) }
     }
 
     private func reconcile() -> [UNNotificationRequest] {
-        let desired: [UNNotificationRequest]
         if let progress {
             desired = enabled && allowed ? progress.requests(minutes: minutes, nudge: nudge) : []
         } else {
             // Before the first count, keep the existing schedule. Turning
             // nudges off still restores today's or tomorrow's ordinary title.
-            guard !nudge else { return [] }
-            desired = pending.map { request in
-                guard request.identifier.hasPrefix("reminder.daily."), request.content.title == ReminderProgress.streakTitle,
+            desired = confirmed.values.map { request in
+                guard !nudge, request.identifier.hasPrefix("reminder.daily."), request.content.title == ReminderProgress.streakTitle,
                       let trigger = request.trigger as? UNCalendarNotificationTrigger, let day = trigger.dateComponents.day
                 else { return request }
                 let content = UNMutableNotificationContent()
@@ -291,12 +329,9 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
             }
         }
         let ids = Set(desired.map(\.identifier))
-        let obsolete = pending.map(\.identifier).filter { !ids.contains($0) }
-        if !obsolete.isEmpty { center.removePendingNotificationRequests(withIdentifiers: obsolete) }
+        removePending(confirmed.keys.filter { !ids.contains($0) })
         // Adding the same identifier replaces the day's progress in place.
-        let changes = desired.filter { !pending.contains($0) }
-        pending = desired
-        return changes
+        return desired.filter { confirmed[$0.identifier] != $0 }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

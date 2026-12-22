@@ -14,10 +14,15 @@
 // Structural edits (Enter, paste, drop, cut, undo) go through the text model.
 
 import { wordConnector } from './journal.ts'
-import { isRecord, type EditSelection } from './types.ts'
-import { inlineTokens, decodeProse, htmlParts, markdown as renderMarkdown, safeLink } from './markdown.ts'
+import { paintMatch } from './highlight.ts'
+import { shortcutModifier } from './shortcuts.ts'
+import { attributed, copiedSource, normalizeTyping, transform, uniform, validIds, validOrigins, validSources } from './origins.ts'
+import { isRecord, type EditSelection, type TextRanges } from './types.ts'
+import { beginCut, takeCut, undoCut, redoCut } from './clipboard.ts'
+import { inlineTokens, decodeProse, htmlParts, isSceneBreak, itemMarker, listMarkers, literalMarker,
+  markdown as renderMarkdown, orderedMarker, safeLink } from './markdown.ts'
 import { blocks, cells, sameBlock, splitPoint, type Block } from './blocks.ts'
-import { appendDefinitions, bookDefinitions, manuscriptChapters, neededDefinitions,
+import { appendDefinitions, bookDefinitions, combineChapters, manuscriptChapters, neededDefinitions, references,
   pasteReferences, splitDefinitions, type Definitions } from './references.ts'
 import { parsedProse, plainText } from './prose.ts'
 import type { Token } from './vendor/marked.esm.ts'
@@ -31,8 +36,12 @@ export interface Editor extends HTMLDivElement {
   readonly selectionStart: number
   readonly selectionEnd: number
   readonly disposed: boolean
+  readonly composition?: Promise<void>
   readonly selectionBeforeInput: EditSelection | undefined
+  setChapters(chapters: readonly string[], definitions: Definitions): void
   setSelectionRange(start: number, end?: number): void
+  highlight(start?: number, end?: number): void
+  applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>): void
   insertText(text: string): void
   insertSpeech(phrase: string, start: number, end: number): number
   setReadOnly(locked: boolean): void
@@ -40,10 +49,32 @@ export interface Editor extends HTMLDivElement {
   redo(): void
   caretRect(pos?: number): DOMRect
   dispose(): void
+  history(): History
+  resume(history: History): void
+}
+export interface History { text: string, past: Snapshot[], future: Snapshot[] }
+
+export interface EchoSelection { source: string, start: number, end: number, text: string }
+
+// A Markdown span can cross emphasis or contain a decoded entity. Check
+// both the range the editor will replace and the letters the writer sees.
+export function selectEcho(ed: Editor, {source, start, end, text}: EchoSelection) {
+  const expected = source.replace(/\r\n?/g, '\n')
+  if (ed.value !== expected || !text || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < 0 || end <= start || end > expected.length || /[\n<>\[\]]/.test(expected.slice(start, end))) return false
+  ed.focus({preventScroll:true})
+  ed.setSelectionRange(start, end)
+  const selection = document.getSelection()
+  if (ed.value === expected && ed.selectionStart === start && ed.selectionEnd === end &&
+      selection && ed.contains(selection.anchorNode) && selection.toString() === text &&
+      !selection.anchorNode?.parentElement?.closest('.mk,.fence,.note,sup')) return true
+  ed.setSelectionRange(start)
+  ed.blur()
+  return false
 }
 
 interface Caret { node: Node, offset: number }
-interface Snapshot { start: number, end: number, text: string }
+interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string }
 interface Pending { at: number, styles: Delimiter[], tail?: string }
 
 const BLOCKS = new Set('DIV,P,LI,H1,H2,H3,H4,H5,H6,BLOCKQUOTE,PRE,UL,OL,TABLE,TR'.split(','))
@@ -147,11 +178,14 @@ function inline(source: string, from = 0, parsed?: Token[]): Run[] {
 
 // A shortcut's label is also its ID. Preserve that ID before changing
 // the visible label. Offsets still refer to the original source.
+function expandShortcut(run: Run, label: string) {
+  run.styles = run.styles.map(d => d === ']' || d === '][]' ? '][' + label + ']' : d)
+}
 function expandShortcuts(runs: Run[], start: number, end: number, copying = false) {
   for (const run of runs) {
     const ref = run.shortcut
     if (!ref || start > ref.to || end < ref.from || copying && start <= ref.from && end >= ref.to) continue
-    run.styles = run.styles.map(d => d === ']' || d === '][]' ? '][' + ref.label + ']' : d)
+    expandShortcut(run, ref.label)
   }
 }
 
@@ -244,10 +278,15 @@ function htmlRuns(runs: Run[]) {
 // is supplied by the run itself, even for selections crossing several lines.
 function clip(runs: Run[], start: number, end: number, balance?: 'open' | 'close' | 'both'): Run[] {
   const out: Run[] = []
+  let fragments: Map<Delimiter, Delimiter> | undefined
   const complete = (d: Delimiter) => {
     if (!balance || typeof d === 'string') return d
     if (balance === 'both' || (balance === 'open' ? d.close : d.open)) return d.style
-    return {...d, [balance]:d.style}
+    if (d[balance]) return d
+    // shared() compares identity. Nested runs must share one outer span.
+    fragments ??= new Map()
+    if (!fragments.has(d)) fragments.set(d, {...d, [balance]:d.style})
+    return fragments.get(d) ?? d
   }
   for (const run of runs) {
     const {from, text, splitAt} = run
@@ -343,8 +382,6 @@ function write(runs: Run[], start = 0, end = start) {
   return {text, left, gap, right}
 }
 
-const item = /^([ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?/
-const scene = /^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|#|[⁂❧•·🌙🐑☾✦*~]+)[ \t]*$/u
 const locked = (block?: Block) => block?.kind && block.kind !== 'table' || block?.separator
 
 // Use the same token boundaries for painting, formatting and replacement.
@@ -355,12 +392,12 @@ function segments(row: string, block: Block) {
 }
 
 function lineRuns(s: string, block = blocks([s])[0]) {
-  if (!block || locked(block) || scene.test(s)) return [literal(s)]
+  if (!block || locked(block) || isSceneBreak(s)) return [literal(s)]
   const runs: Run[] = []
   if (block.prefix) runs.push(literal(block.prefix))
   for (const {from, text, tokens} of segments(s, block)) {
     if (from > block.prefix.length) runs.push(literal('|', from - 1))
-    runs.push(...inline(text, from, tokens))
+    for (const run of inline(text, from, tokens)) runs.push(run)
   }
   if (block.suffix) runs.push(literal(block.suffix, s.length - block.suffix.length))
   return runs
@@ -371,6 +408,9 @@ function lineRuns(s: string, block = blocks([s])[0]) {
 function inDestination(runs: Run[], at: number, end = false) {
   return runs.some(({destination: url}) => url && (end ? url.start < at : url.start <= at) && at < url.end)
 }
+
+const fromPreviousLine = (run: Run) => run.styles.some(d => !open(d))
+const intoNextLine = (run: Run) => run.styles.some(d => !close(d))
 
 function section(text: string, start: number, end: number, definitions?: Definitions) {
   const from = start ? text.lastIndexOf('\n', start - 1) + 1 : 0
@@ -389,8 +429,7 @@ function section(text: string, start: number, end: number, definitions?: Definit
   // neighbours too, leaving spaces and block prefixes outside.
   function outside(lo: number, hi: number) {
     let prefix = text.slice(0, lo), suffix = text.slice(hi)
-    const leading = first.find(r => r.styles.some(d => !open(d)))
-    const trailing = last.findLast(r => r.styles.some(d => !close(d)))
+    const leading = first.find(fromPreviousLine), trailing = last.findLast(intoNextLine)
     const prev = lines[index - 1], following = lines[next]
     if (leading && prev && lo <= from + leading.from) {
       const run = lineRuns(prev, state[index - 1]).findLast(r => r.text.trim())
@@ -412,17 +451,26 @@ function section(text: string, start: number, end: number, definitions?: Definit
   }
   // Copy complete spans verbatim. Only a cut through a style, including
   // one continued from another line, needs the balancing writer.
-  const inside = (runs: Run[], at: number) => runs.some(({span, styles}) => span &&
-    (span.from < at || span.from === at && styles.some(d => !open(d))) &&
-    (at < span.to || at === span.to && styles.some(d => !close(d))))
+  const inside = (runs: Run[], at: number) => runs.some(r => r.span &&
+    (r.span.from < at || fromPreviousLine(r)) && (at < r.span.to || intoNextLine(r)))
   const balanced = () => !firstFence && !lastFence && !inside(first, a) && !inside(last, b)
   return {from, to, rows, context, first, last, a, b, url, firstFence, lastFence, outside, balanced}
 }
 
-export function balancedRange(text: string, start: number, end: number, definitions?: Definitions) {
+export function balancedRange(text: string, start: number, end: number, definitions?: Definitions): string {
   if (start === 0 && end === text.length) return text
   const {rows, first, last, a, b, url, firstFence, lastFence, balanced} = section(text, start, end, definitions)
   if (url || balanced()) return text.slice(start, end)
+  // A selected newline may include no letters from the adjacent fragment.
+  // Balance the last actual word on each side, then restore the line breaks.
+  if (first !== last) {
+    const left = first.findLast(r => intoNextLine(r) && r.text.trim())
+    const right = last.find(r => fromPreviousLine(r) && r.text.trim())
+    if (left && a >= left.from + left.text.trimEnd().length)
+      return visible(clip(first, a, Infinity)) + '\n' + balancedRange(text, text.indexOf('\n', start) + 1, end, definitions)
+    if (right && b <= right.from + right.text.search(/\S/))
+      return balancedRange(text, start, end - b - 1, definitions) + '\n' + visible(clip(last, 0, b))
+  }
   expandShortcuts(first, a, first === last ? b : Infinity, true)
   if (first !== last) expandShortcuts(last, 0, b, true)
   if (rows.length === 1) rows[0] = write(clip(first, a, b, 'both')).text
@@ -464,7 +512,7 @@ const speechWords = (phrase: string) => phrase.replace(/\r\n?/g, '\n').replace(/
 // them from visible runs, never from their hidden Markdown delimiters.
 export function speechEdit(text: string, start: number, end: number, phrase: string, definitions?: Definitions, style?: Pending) {
   const words = speechWords(phrase)
-  if (!words) return {text, caret:start, words}
+  if (!words) return {text, caret:start, words, insert:''}
   const {first, last, a, b} = section(text, start, end, definitions)
   const left = visible(clip(first, 0, a)), right = visible(clip(last, b, Infinity))
   const inWord = (a: string, b: string) => /[\p{L}\p{M}\p{N}]$/u.test(a) && /^[\p{L}\p{N}]/u.test(b)
@@ -472,10 +520,10 @@ export function speechEdit(text: string, start: number, end: number, phrase: str
   const attachedRight = wordConnector.test(right.charAt(0)) && inWord(visible(clip(last, 0, b)), right.slice(1))
   const before = attachedLeft ? '' : spaceBetween(left, words)
   const after = attachedRight ? '' : spaceBetween(words, right)
-  const tail = style?.tail ?? ''
-  const edit = editMarkdown(text, start - tail.length, end, tail + before + words + after, style?.styles,
+  const tail = style?.tail ?? '', insert = before + words + after
+  const edit = editMarkdown(text, start - tail.length, end, tail + insert, style?.styles,
     definitions, {phrase:true, separator:after.length})
-  return {...edit, words}
+  return {...edit, words, insert}
 }
 
 // A typed or dictated phrase continues the current style on each nonempty
@@ -499,12 +547,19 @@ export function editMarkdown(text: string, start: number, end: number, insert: s
   if (firstFence && !lastFence && context.at(-1)?.kind !== 'fence') insert = '\n' + firstFence.close + '\n' + insert
   if (lastFence && !firstFence && context[0]?.kind !== 'fence') insert += '\n' + lastFence.open + '\n' + lastFence.prefix.slice(0, b)
   const breaks = insert.includes('\n') || first !== last
-  const balance = (breaks || !insert.trim()) && context.some(block => block.tokens?.some(t => t.type === 'fragment'))
-  const lo = edge(first, a, 'left'), hi = edge(last, b, 'right')
+  // A replacement can remove an entire fragment even when the newline
+  // survives. Supply whole delimiters on both the new and surviving runs.
+  const balance = (start !== end || breaks || !insert.trim()) && context.some(block => block.tokens?.some(t => t.type === 'fragment'))
+  const lo = edge(first, a, 'left')
+  // A selection ending just before indentation can still cut off the
+  // opener on the preceding line. Include the continued span in the edit.
+  const continuation = first !== last ? last.find(fromPreviousLine)?.span : undefined
+  const hi = Math.max(edge(last, b, 'right'), continuation?.to ?? b)
   const before = clip(first, lo, a, balance ? 'both' : undefined)
   const after = clip(last, b, hi, balance ? 'both' : undefined)
   const left = stylesAt(first, a), right = stylesAt(last, b)
-  const inherited = typing ?? (left === right ? left : left.slice(0, shared(left, right)))
+  const styles = typing ?? (left === right ? left : left.slice(0, shared(left, right)))
+  const inherited = balance ? styles.map(symbol) : styles
   const rows = insert.split('\n')
   if (rows.length === 1 && after[0]?.from === b && !after[0].text && inherited.some(d => kind(d) === '[')) after.shift()
   const replace = (s: string, i: number) => {
@@ -562,6 +617,73 @@ export function editMarkdown(text: string, start: number, end: number, insert: s
   return {text:result, caret}
 }
 
+// Apply ordered, disjoint matches in one pass. A match can cross formatting
+// or a note marker. Insert in its first run and remove only the matched prose
+// from subsequent runs. The same writer as a normal edit retires empty spans.
+export function replaceMarkdown(source: string, matches: readonly EditSelection[], insert: string, definitions?: Definitions) {
+  const lines = source.split('\n'), context = blocks(lines, definitions)
+  // In an HTML block the editor paints entire lines literally. Preserve
+  // intervening tags when the match crosses into or out of a styled span.
+  function htmlRunsForEdit(line: string) {
+    const runs: Run[] = []
+    let from = 0
+    function add(text: string, token: string) {
+      runs.push({...literal(text, from), token})
+      from += text.length
+      return ''
+    }
+    htmlParts(line, text => add(text, 'text'), tag => add(tag, 'html'))
+    return runs
+  }
+  let i = 0, base = 0, caret: number | undefined
+  const text = lines.map((line, index) => {
+    const offset = base
+    base += line.length + 1
+    if ((matches[i]?.start ?? Infinity) >= base) return line
+    const block = context[index]
+    const runs = block?.kind === 'html' ? htmlRunsForEdit(line) : lineRuns(line, block)
+    const shortcuts = new Set<Run['shortcut']>()
+    let destination: Run['destination'], position: number | undefined
+    for (const [runIndex, run] of runs.entries()) {
+      if (run.token === 'html' || run.styles.includes('[^')) continue
+      const from = offset + run.from, end = from + run.text.length
+      let at = from, out = ''
+      for (let match = matches[i]; match && match.start < end; match = matches[i]) {
+        if (match.end <= from) { i++; continue }
+        // One link can contain several styled runs. Crossing either edge
+        // would move the replacement into or out of its label.
+        if (match.start >= from) destination = run.destination
+        else if (destination !== run.destination) throw Error('This match crosses a link. Replace its label separately.')
+        if (run.shortcut) shortcuts.add(run.shortcut)
+        if (match.start >= from) {
+          const start = run.token === 'escape' ? from : match.start
+          out += run.text.slice(at - from, start - from) + insert
+          // Track the first insertion in the writer's own runs. Visible
+          // offsets alone can't distinguish either side of a hidden note.
+          if (match === matches[0]) position = lengthOf(runs.slice(0, runIndex)) + out.length
+        }
+        at = match.end
+        if (at > end) break
+        i++
+      }
+      if (at !== from) run.text = out + run.text.slice(at - from)
+    }
+    for (const run of runs) if (run.shortcut && shortcuts.has(run.shortcut)) expandShortcut(run, run.shortcut.label)
+    const written = write(runs, position), result = written.text
+    if (position !== undefined) caret = offset + (insert ? written.left : written.gap)
+    if (block?.cells) {
+      // Deleting the first cell of "Bob | Miller" would turn its separator
+      // into a leading pipe, silently moving every other column to the left.
+      const leading = (row: string) => row.slice(block.prefix.length).trimStart().startsWith('|')
+      if (leading(result) !== leading(line) || cells(result, block.prefix.length).length !== block.cells.length)
+        throw Error('This replacement would change the table columns. Try a smaller selection.')
+    }
+    return result
+  }).join('\n')
+  if (caret === undefined) throw Error('Couldn’t locate the replacement safely.')
+  return {text, caret}
+}
+
 // Asterisks between a word and punctuation cannot open emphasis towards
 // the punctuation. The same rule applies in reverse at the closing edge.
 const wordAfter = /^\**[^\s\p{P}\p{S}]/u
@@ -593,7 +715,7 @@ function formatParts(text: string, start: number, end: number, definitions?: Def
   const parts = rows.flatMap((row, i) => {
     const base = pos, block = context[i]
     pos += row.length + 1
-    if (!block || locked(block) || scene.test(row)) {
+    if (!block || locked(block) || isSceneBreak(row)) {
       if (!block?.separator && !block?.definition && row.slice(Math.max(0, start - base), end - base).trim()) unlinked = true
       return []
     }
@@ -666,7 +788,7 @@ export function renderLine(line: string, state?: Block | Block['kind']) {
   const {kind, prefix, suffix, task, heading, quote, note} = block
   const code = kind === 'code' || kind === 'fence'
   if (!line) return {kind:code ? 'ln ' + kind : 'ln', html:'<br>'}
-  if (!code && scene.test(line)) return {kind:'ln break', html:escapeText(line)}
+  if (!code && isSceneBreak(line)) return {kind:'ln break', html:escapeText(line)}
   if (block.definition) return {kind:'ln', html:marker(line)}
   if (code || kind === 'literal') return {kind:code ? 'ln ' + kind : 'ln', html:escapeText(line)}
   if (kind === 'html') return {kind:'ln', html:htmlParts(line, proseHtml, marker)}
@@ -689,10 +811,18 @@ export function renderLine(line: string, state?: Block | Block['kind']) {
 
 // Pasted HTML uses the same run writer as an edit. Only retain formatting
 // we can represent in Markdown, never the original HTML or arbitrary URLs.
-export function htmlToMarkdown(html: string, parse = (s: string) => new DOMParser().parseFromString(s, 'text/html')) {
+export function htmlToMarkdown(html: string, parse = (s: string) => new DOMParser().parseFromString(s, 'text/html'),
+  read?: (text: string, marker?: 'generated' | 'positioned') => void) {
   const lines: string[] = []
+  const breaks = new Set<number>()
   let runs: Run[] = []
-  const flush = () => { lines.push(write(runs).text.trim()); runs = [] }
+  function flush(node: Element) {
+    let line = write(runs).text.trim()
+    // A number in the item's text must not become a nested list.
+    if (orderedMarker(line) && node.closest('li')) line = literalMarker(line)
+    lines.push(line)
+    runs = []
+  }
   function format(node: Element, outer: string[]) {
     const css = node.getAttribute?.('style') || ''
     const weight = /font-weight:\s*(\d+|bold|normal)/i.exec(css)?.[1]
@@ -710,25 +840,73 @@ export function htmlToMarkdown(html: string, parse = (s: string) => new DOMParse
     if (node.nodeName === 'A' && href && safeLink(href)) styles.add(linkStyle(href))
     return [...styles]
   }
-  function walk(node: Element, styles: string[]) {
-    for (const child of node.childNodes) {
-      if (isText(child)) { runs.push(literal(child.data.replace(/\s+/g, ' '), 0, styles)); continue }
-      if (!isElement(child) || /^(SCRIPT|STYLE|META|TITLE|HEAD|TEMPLATE)$/.test(child.nodeName)) continue
-      if (child.nodeName === 'BR') { flush(); continue }
-      const block = BLOCKS.has(child.nodeName)
-      if (block && runs.length) flush()
-      const heading = /^H([1-6])$/.exec(child.nodeName)?.[1]
-      const prefix = heading ? '#'.repeat(+heading) + ' ' : child.nodeName === 'LI' ?
-        (child.parentNode?.nodeName === 'OL' ? '1. ' : '- ') : child.nodeName === 'BLOCKQUOTE' ? '> ' : ''
-      if (prefix) runs.push(literal(prefix))
-      walk(child, format(child, styles))
-      if (block) flush()
+  function ordinal(node: Element, attribute: 'start' | 'value', fallback: number) {
+    const raw = node.getAttribute?.(attribute)?.trim()
+    return raw && /^\d+$/.test(raw) && Number.isSafeInteger(+raw) ? +raw : fallback
+  }
+  // Reading view prints nonstandard markers as text. Consume that label
+  // once, only when it agrees with the item's numeric value.
+  function pastedMarker(item: Element, number: number) {
+    const label = item.firstElementChild, written = label?.textContent ?? ''
+    if (label && label === item.firstChild && label.matches('span.marker') &&
+        orderedMarker(written) === written && Number(written.slice(0, -1)) === number) {
+      label.remove()
+      return written
     }
   }
-  walk(parse(html).body, [])
-  if (runs.length) flush()
-  // Word processors separate paragraphs with block elements, not blank lines.
-  return lines.filter((line, i) => line || (i && lines[i - 1])).join('\n\n').replace(/\n{3,}/g, '\n\n').trim()
+  function walk(node: Element, styles: string[]) {
+    let next = node.nodeName === 'OL' ? ordinal(node, 'start', 1) : undefined
+    for (const child of node.childNodes) {
+      if (isText(child)) {
+        read?.(child.data)
+        runs.push(literal(child.data.replace(/\s+/g, ' '), 0, styles))
+        continue
+      }
+      if (!isElement(child) || /^(SCRIPT|STYLE|META|TITLE|HEAD|TEMPLATE)$/.test(child.nodeName)) continue
+      if (child.nodeName === 'BR') {
+        flush(node)
+        breaks.add(lines.length)
+        read?.('\n')
+        continue
+      }
+      const block = BLOCKS.has(child.nodeName)
+      if (block && runs.length) flush(node)
+      const start = lines.length
+      const heading = /^H([1-6])$/.exec(child.nodeName)?.[1]
+      if (heading) runs.push(literal('#'.repeat(+heading) + ' '))
+      let marker = child.nodeName === 'LI' ? '- ' : ''
+      if (marker && next !== undefined) {
+        next = ordinal(child, 'value', next)
+        const written = pastedMarker(child, next)
+        marker = (written ?? next + '.') + ' '
+        next++
+        read?.(marker.trimEnd(), written ? 'positioned' : 'generated')
+        // Years and longer numbers are prose. Fall back to a bullet
+        // so the generated number can't earn writing credit.
+        if (!orderedMarker(marker)) marker = '- '
+      } else if (marker && node.nodeName === 'UL') read?.('-', 'generated')
+      walk(child, format(child, styles))
+      if (block) flush(child)
+      if (child.nodeName === 'BLOCKQUOTE') {
+        for (let i = start; i < lines.length; i++) if (lines[i]) lines[i] = '> ' + lines[i]
+      }
+      if (marker) {
+        // Nested lists and later paragraphs align under the first word.
+        let first = true
+        for (let i = start; i < lines.length; i++) {
+          if (!lines[i]) continue
+          lines[i] = (first ? marker : ' '.repeat(marker.length)) + lines[i]
+          first = false
+        }
+        if (first) lines[start] = marker.trimEnd()
+      }
+    }
+  }
+  const body = parse(html).body
+  walk(body, [])
+  if (runs.length) flush(body)
+  // A <br> continues the paragraph. Block elements start new ones.
+  return lines.map((line, i) => (breaks.has(i) ? '\n' : '\n\n') + line).join('').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 function lineOf(el: Element, node: Node | null) {
@@ -759,7 +937,7 @@ function markdown(node: Element, target?: Caret, flag = {outer: false}): {text: 
         continue
       }
       // Chrome can turn an <em> into <span style="font-style: italic"> while merging lines.
-      const inner = markdown(n, target, flag), d = n.dataset.d ||
+      const inner = markdown(n, target, flag), d = n.dataset.d ??
         (n.style.fontStyle === 'italic' ? '*' : /bold|[6-9]00/.test(n.style.fontWeight) ? '**' : '')
       if (n.dataset.close !== undefined) {
         if (at < 0 && inner.at >= 0) at = text.length + d.length + inner.at
@@ -781,6 +959,74 @@ function markdown(node: Element, target?: Caret, flag = {outer: false}): {text: 
     }
   }
   return {text, at, outer: flag.outer}
+}
+
+// Keep balanced Markdown between Wordhoard windows. Other apps receive
+// sanitized rich text and visible text without delimiters.
+function selectedMarkdown({text, start, end}: Snapshot, definitions?: Definitions, chapters: readonly string[] = []) {
+  const fragment = balancedRange(text, start, end, definitions)
+  const markdown = start && text[start - 1] !== '\n' ? literalDefinition(fragment, text, start) : fragment
+  const refs = definitions && markdown.includes('[^')
+    ? bookDefinitions(manuscriptChapters([text, ...chapters])) : bookDefinitions([text], definitions)
+  return {markdown, refs, extra:neededDefinitions(markdown, refs)}
+}
+function clipping(source: Snapshot, definitions?: Definitions, chapters?: readonly string[]) {
+  const {text:all, start} = source, {markdown, refs, extra} = selectedMarkdown(source, definitions, chapters)
+  // A fragment such as "3. Then" can look like a list once removed
+  // from its sentence. Keep the source marker's actual block context.
+  let list: boolean | undefined
+  const first = markdown.search(/\S/)
+  if (listMarkers(markdown).has(first)) {
+    const at = start + first
+    // A balanced cut from fenced code includes its original opener.
+    list = !!blocks(all.split('\n'), definitions)[all.slice(0, at).split('\n').length - 1]?.fence ||
+      listMarkers(all, definitions).has(at)
+  }
+  const visible = list === false ? literalMarker(markdown) : markdown
+  const text = appendDefinitions(visible, extra)
+  return {markdown, text, plain:text === visible ? plainText(text) : parsedProse(visible, refs),
+    html:renderMarkdown(text), definitions:extra.join('\n\n'), list}
+}
+function openLink(ev: MouseEvent, target: Element) {
+  if (!shortcutModifier(ev)) return
+  const url = target.closest<HTMLElement>('.link')?.dataset.url
+  if (!url || !safeLink(url)) return
+  ev.preventDefault()
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.target = '_blank'
+  anchor.rel = 'noopener noreferrer'
+  anchor.click()
+}
+
+// Another chapter on the page, drawn by the same renderer as the editor.
+export interface ChapterCopy { el: HTMLElement, offsetAt(node: Node, offset: number): number }
+interface Prose { readonly text: string, readonly definitions?: Definitions, offsetAt: ChapterCopy['offsetAt'] }
+const copies = new WeakMap<Element, Prose>()
+export function chapterCopy(source: string, definitions?: Definitions): ChapterCopy {
+  const text = source.replace(/\r\n?/g, '\n'), lines = text.split('\n'), context = blocks(lines, definitions)
+  const el = document.createElement('div')
+  el.className = 'chapter-copy'
+  el.classList.toggle('blank', !text)
+  for (const [i, line] of lines.entries()) {
+    const div = document.createElement('div'), {kind, html} = renderLine(line, context[i])
+    div.dir = 'auto'
+    div.className = kind
+    div.innerHTML = html
+    el.append(div)
+  }
+  for (const box of el.querySelectorAll('input')) box.tabIndex = -1
+  el.addEventListener('click', ev => { if (ev.target instanceof Element) openLink(ev, ev.target) })
+  function offsetAt(node: Node, offset: number) {
+    const div = lineOf(el, node), i = node === el ? offset : div ? index(el, div) : 0
+    let start = 0
+    for (const line of lines.slice(0, i)) start += line.length + 1
+    if (!div) return Math.min(start, text.length)
+    const {at} = markdown(div, {node, offset})
+    return start + Math.max(0, Math.min(at, lines[i]?.length ?? 0))
+  }
+  copies.set(el, {text, definitions, offsetAt})
+  return {el, offsetAt}
 }
 
 // Fallback for markup the browser restructured: blocks and <br> become lines.
@@ -807,44 +1053,134 @@ function flatten(node: Node): string {
 // Other apps get ordinary text and HTML. Wordhoard gets the original
 // Markdown, plus just the definitions needed outside its source document.
 const WORDHOARD = 'application/x-wordhoard'
+// A selection from inside a sentence can become a definition when parsed
+// on its own. Escape the colon before pasteReferences moves it elsewhere.
+// A real declaration further on in the selection still travels normally.
+function literalDefinition(markdown: string, source?: string, start = 0) {
+  if (!/^[ \t]*\[.*\]:/.test(markdown)) return markdown
+  const first = references(markdown).find(r => r.definition)
+  if (!first || markdown.slice(0, first.from).trim()) return markdown
+  if (source && references(source).some(r => r.definition && r.from === start + first.from)) return markdown
+  return markdown.slice(0, first.to) + '\\' + markdown.slice(first.to)
+}
+
+// Measure the drop from the untouched edge of the source. A cut across
+// lines can close and reopen emphasis between that edge and the caret.
+// Skip just those markers, keeping positions inside URLs and footnotes.
+function dropAfterCut(source: string, start: number, at: number, cut: string) {
+  const left = at < start, side = left ? source.slice(0, at) : source.slice(at)
+  if (left ? cut.startsWith(side) : cut.endsWith(side)) return left ? at : cut.length - side.length
+  let distance = side.replace(/[*_~=]/g, '').length
+  let pos = left ? 0 : cut.length
+  while (distance && (left ? pos < cut.length : pos > 0)) {
+    if (!/[*_~=]/.test(cut.charAt(left ? pos : pos - 1))) distance--
+    pos += left ? 1 : -1
+  }
+  return pos
+}
+
 const internalText = (data: DataTransfer) => data.types?.includes(WORDHOARD) || !!data.getData(WORDHOARD)
-function readClipboard(data: DataTransfer) {
+function readClipboard(data: DataTransfer, projectId?: string, dragging = false) {
   const raw = data.getData(WORDHOARD)
   if (!raw) return
   try {
     const clip: unknown = JSON.parse(raw)
-    if (isRecord(clip) && typeof clip.markdown === 'string' && typeof clip.definitions === 'string')
-      return {markdown:clip.markdown, definitions:clip.definitions}
+    if (isRecord(clip) && typeof clip.markdown === 'string' && typeof clip.definitions === 'string') {
+      const {markdown, definitions} = clip
+      const token = typeof clip.cut === 'string' ? clip.cut : undefined
+      const cut = !dragging && markdown && takeCut(token) ? token : undefined
+      const move = dragging || !!cut
+      const runs = move && validOrigins(clip.origins, markdown) ? clip.origins : undefined
+      const ids = runs && validIds(clip.ids, runs) ? clip.ids : undefined
+      const transfer = runs?.every(([, , kind, date], i) => !date || kind === 'legacy' || ids?.[i])
+      const origins = runs && transfer ? runs : uniform(markdown, 'pasted')
+      // Activity attributed to a chapter by a split or join is meaningful
+      // only inside that manuscript. The dated origins travel everywhere.
+      const sources = transfer && projectId && projectId === clip.projectId && validSources(clip.sources, origins) ? clip.sources : undefined
+      return {markdown, definitions, origins, ids:transfer ? ids : undefined, sources, cut,
+        list:typeof clip.list === 'boolean' ? clip.list : undefined}
+    }
   } catch {} // A malformed payload still has ordinary clipboard formats.
 }
-function writeClipboard(data: DataTransfer, text: string, html?: string, markdown = text, definitions = '') {
+type ClipboardSource = Pick<Snapshot, 'text' | 'origins' | 'sources' | 'ids'> & {id?: string}
+interface ClipboardDetails {
+  html?: string
+  markdown?: string
+  definitions?: string
+  source?: ClipboardSource
+  cut?: string
+  list?: boolean
+  projectId?: string
+}
+function writeClipboard(data: DataTransfer, text: string,
+    {html, markdown = text, definitions = '', source, cut, list, projectId}: ClipboardDetails = {}) {
   if (html) data.setData('text/html', html)
   data.setData('text/plain', text)
-  data.setData(WORDHOARD, JSON.stringify({markdown, definitions}))
+  const {origins, ids, sources} = source ?? {}
+  data.setData(WORDHOARD, JSON.stringify({markdown, definitions, origins, ids, cut, list, sources, projectId:sources && projectId}))
 }
 
 // Only accept converted HTML when it agrees with the visible text.
-function clipboardMarkdown(text: string, html: string) {
-  if (/<(em|i|strong|b|del|s|mark|a)\b|font-style:\s*italic|font-weight:\s*(bold|[6-9]00)/i.test(html)) {
-    const converted = htmlToMarkdown(html)
-    if (plainText(converted).replace(/[\s#>*_-]+/g, '') === text.replace(/[\s#>*_•●◦-]+/g, '')) {
+function clipboardMarkdown(text: string, html: string): {markdown:string, list?:boolean} {
+  if (/<(em|i|strong|b|del|s|mark|a|ol|ul)\b|font-style:\s*italic|font-weight:\s*(bold|[6-9]00)/i.test(html)) {
+    // Explicit markers are text in Reading view, while the browser can
+    // omit generated labels. Ignore a number or bullet only at its item.
+    let current = {label:'', text:'', positioned:false}
+    const items = [current]
+    const converted = htmlToMarkdown(html, undefined, (part, marker) => {
+      if (marker) {
+        current = {label:part, text:'', positioned:marker === 'positioned'}
+        items.push(current)
+      } else current.text += part
+    })
+    const list = items.length > 1 && !items[0]?.text.trim()
+    // Lists may have blank lines and indented labels. Preserve all
+    // other whitespace, including tabs and repeated spaces in prose.
+    const clean = (s: string) => {
+      const value = s.trim().replace(/\r\n?/g, '\n')
+      return items.length > 1 ? value.replace(/\n+/g, '\n') : value
+    }
+    const visible = clean(text)
+    const prose = clean(plainText(!list && orderedMarker(converted) ? literalMarker(converted) : converted))
+    let body = '', labeled = ''
+    for (const {label, text:raw, positioned} of items) {
+      const text = clean(raw)
+      if (body && text) body += '\n'
+      if (labeled && text) labeled += '\n'
+      body += text
+      while (label && /[^\S\n]/.test(visible.charAt(labeled.length))) labeled += visible.charAt(labeled.length)
+      const bullet = visible.charAt(labeled.length)
+      const marker = label === '-' && /[•●◦]/.test(bullet) ? bullet : label
+      // Chromium can omit the gap after an absolutely positioned label
+      // or put a paragraph-wrapped item on the next line.
+      if (marker) for (const gap of positioned ? [' ', '', '\n'] : [' ']) {
+        if (!visible.startsWith(marker + gap + text, labeled.length)) continue
+        labeled += marker + gap
+        break
+      }
+      labeled += text
+    }
+    if (prose === visible || items.length > 1 && prose === body && labeled === visible) {
       const {lead, trail} = splitSpaces(text)
-      return lead + converted + trail
+      // Clipboard indentation before a list can turn it into code.
+      return {markdown:(list ? lead.replace(/[^\S\r\n]/g, '') : lead) + converted + trail, list}
     }
   }
-  return text
+  return {markdown:text}
 }
 
 // Reading view, earlier versions and past days also contain the writer's text.
 export function installClipboard() {
-  function copy(ev: ClipboardEvent) {
-    if (ev.defaultPrevented || !ev.clipboardData) return
+  function copy(ev: ClipboardEvent | DragEvent) {
+    const data = 'clipboardData' in ev ? ev.clipboardData : ev.dataTransfer
+    const dragging = ev.type === 'dragstart'
+    if (ev.defaultPrevented || !data || dragging && internalText(data)) return
     const field = document.activeElement
     if (field && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) {
       const {selectionStart:start, selectionEnd:end} = field
       if (start == null || end == null || start === end || field.type === 'password') return
-      ev.preventDefault()
-      writeClipboard(ev.clipboardData, field.value.slice(start, end))
+      if (!dragging) ev.preventDefault()
+      writeClipboard(data, field.value.slice(start, end))
       if (ev.type === 'cut' && !field.readOnly) {
         field.setRangeText('', start, end, 'start')
         field.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'deleteByCut'}))
@@ -852,16 +1188,35 @@ export function installClipboard() {
       return
     }
     const selection = document.getSelection()
-    if (!selection?.rangeCount || selection.isCollapsed) return
+    if (!selection?.rangeCount || selection.isCollapsed) {
+      if (dragging) writeClipboard(data, data.getData('text/plain'))
+      return
+    }
     const range = selection.getRangeAt(0), node = range.commonAncestorContainer
     const element = isElement(node) ? node : node.parentElement
-    ev.preventDefault()
+    if (!dragging) ev.preventDefault()
+    // The other chapters on a manuscript page still know their Markdown.
+    const still = element?.closest('.chapter-copy'), book = element?.closest('.book')
+    const parts = (still ? [still] : [...book?.querySelectorAll('.chapter-copy,#editor') ?? []]).flatMap(el => {
+      const chapter = range.intersectsNode(el) && copies.get(el)
+      if (!chapter) return []
+      const start = el.contains(range.startContainer) ? chapter.offsetAt(range.startContainer, range.startOffset) : 0
+      const end = el.contains(range.endContainer) ? chapter.offsetAt(range.endContainer, range.endOffset) : chapter.text.length
+      return start < end ? [clipping({text:chapter.text, start, end}, chapter.definitions)] : []
+    })
+    const [part] = parts
+    if (part && parts.length === 1) return writeClipboard(data, part.plain, part)
+    if (part) {
+      const markdown = combineChapters(parts.map(p => p.text))
+      return writeClipboard(data, parts.map(p => p.plain.trim()).join('\n\n'), {html:renderMarkdown(markdown), markdown})
+    }
     // Keep controls and hidden UI out of HTML when copying across views.
-    if (!element?.closest('.prose, .sample, .ins-excerpts, .row.hit'))
-      return writeClipboard(ev.clipboardData, selection.toString())
-    // cloneContents omits styling that wraps the entire selection.
+    const article = element?.closest('.prose, .ins-excerpts, .row.hit')
+    if (!article || !element) return writeClipboard(data, selection.toString())
+    // cloneContents omits styling and list containers around the selection.
     let content: Node = range.cloneContents()
-    for (let el: Element | null = element; el?.matches('em,strong,del,code,mark,a'); el = el.parentElement) {
+    const item = element.matches('ol > li') && element.textContent === content.textContent ? element : null
+    for (let el: Element | null = element; el && (el === item || el.matches('em,strong,del,code,mark,a,ol')); el = el.parentElement) {
       const wrapper = el.cloneNode(false)
       wrapper.appendChild(content)
       content = wrapper
@@ -869,21 +1224,21 @@ export function installClipboard() {
     const box = document.createElement('div')
     box.append(content)
     const text = selection.toString()
-    writeClipboard(ev.clipboardData, text, box.innerHTML, clipboardMarkdown(text, box.innerHTML))
+    const {markdown, list} = clipboardMarkdown(text, box.innerHTML)
+    // Reading view has already rendered actual definitions and list
+    // markers. A number selected from a sentence is literal prose.
+    const literal = !list && orderedMarker(markdown) ? literalMarker(markdown) : literalDefinition(markdown)
+    writeClipboard(data, text, {html:box.innerHTML, markdown:literal, list})
   }
   document.addEventListener('copy', copy)
   document.addEventListener('cut', copy)
-  document.addEventListener('dragstart', ev => {
-    if (ev.defaultPrevented || !ev.dataTransfer) return
-    const markdown = ev.dataTransfer.getData('text/plain')
-    ev.dataTransfer.setData(WORDHOARD, JSON.stringify({markdown, definitions:''}))
-  })
+  document.addEventListener('dragstart', copy)
 }
 
 export function createEditor(askLink?: (accept: (url: string) => void, linked: boolean) => void,
-  chapters: readonly string[] = [], beforeEdit?: () => void): Editor {
-  const other = bookDefinitions(chapters)
-  const definitions = other.size ? other : undefined
+  chapters: readonly string[] = [], beforeEdit?: () => void, other = bookDefinitions(chapters),
+  getDocument?: () => ClipboardSource | undefined): Editor {
+  let definitions = other.size ? other : undefined
   const el = document.createElement('div')
   el.contentEditable = 'plaintext-only'
   if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true'
@@ -895,6 +1250,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     el.setAttribute('aria-readonly', String(locked))
   }
   function canEdit() {
+    if (composition || disposed) return false
     if (!readOnly()) beforeEdit?.()
     return !readOnly()
   }
@@ -904,7 +1260,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
 
   let lines = [''], context: Block[] = []
   let saved = {start: 0, end: 0}
-  let composing = false, own = false, disposed = false
+  let deferredSelection = false
+  let composition: Promise<void> | undefined, finishComposition: (() => void) | undefined
+  let committed: string | undefined
+  let own = false, disposed = false
   let past: Snapshot[] = [], future: Snapshot[] = [], lastKind = '', lastTime = 0, lastCaret = -1
   let before: Snapshot = {text: '', start: 0, end: 0}
   let pendingSelection: EditSelection | undefined, selectionBeforeInput: EditSelection | undefined
@@ -946,14 +1305,19 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     painted.set(div, {text, kind, shown: div.textContent})
     return changed
   }
-  function line(text: string, i: number) {
-    const div = document.createElement('div')
-    paint(div, text, i)
-    return div
+  function lineFragment(from: number, to: number) {
+    const fragment = document.createDocumentFragment()
+    for (let i = from; i < to; i++) {
+      const div = document.createElement('div')
+      div.dir = 'auto'
+      paint(div, lines[i] ?? '', i)
+      fragment.append(div)
+    }
+    return fragment
   }
   function build() {
     context = blocks(lines, definitions)
-    el.replaceChildren(...lines.map(line))
+    el.replaceChildren(lineFragment(0, lines.length))
     active.clear()
     setEmpty()
   }
@@ -978,10 +1342,12 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const {at} = markdown(div, {node, offset}, flag)
     return lineStart(i) + Math.max(0, Math.min(at, lines[i]?.length ?? 0))
   }
+  copies.set(el, {get text() { return value() }, get definitions() { return definitions }, offsetAt:point})
   function inside(sel: Selection | null): sel is Selection & {anchorNode: Node, focusNode: Node} {
     return !!sel?.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)
   }
   function readSelection(irregular = false, flag?: {outer: boolean}) {
+    if (deferredSelection) return null
     const sel = document.getSelection()
     if (!inside(sel)) return null
     const at = (node: Node, offset: number) => {
@@ -991,7 +1357,9 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       range.setEnd(node, offset)
       return flatten(range.cloneContents()).length
     }
-    const a = at(sel.anchorNode, sel.anchorOffset), b = at(sel.focusNode, sel.focusOffset)
+    const a = at(sel.anchorNode, sel.anchorOffset)
+    if (sel.anchorNode === sel.focusNode && sel.anchorOffset === sel.focusOffset) return {start:a, end:a}
+    const b = at(sel.focusNode, sel.focusOffset)
     return {start: Math.min(a, b), end: Math.max(a, b)}
   }
   // DOM position of a text offset. Inside italic text the caret goes inside
@@ -1064,7 +1432,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     start = Math.max(0, Math.min(start, length))
     end = Math.max(start, Math.min(end, length))
     saved = {start, end}
-    if (document.activeElement !== el) return
+    // Find can edit while its input has focus. A browser selection in a
+    // reused paragraph still describes the old document until we refocus.
+    deferredSelection = document.activeElement !== el
+    if (deferredSelection) return
     // Show heading and quote marks first, so the caret can land on them.
     markActive(start, end)
     const a = locate(start), b = start === end ? a : locate(end)
@@ -1132,20 +1503,20 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const div = el.children[i]
       if (div) { active.delete(div); div.remove() }
     }
-    el.insertBefore(lines.slice(head, lines.length - tail).reduce((frag, text, i) => (frag.append(line(text, head + i)), frag),
-      document.createDocumentFragment()), el.children[head] || null)
+    el.insertBefore(lineFragment(head, lines.length - tail), el.children[head] || null)
     setEmpty()
   }
 
   function snapshot(selection = readSelection() || saved) {
+    committed = undefined
     before = {text: value(), ...selection}
-    return selection
   }
-  // Record the state before an edit. Typing (or deleting) without a pause or
-  // a caret move is one undo step, as in a native text field.
+  // Consecutive keystrokes without a pause or caret move form one undo
+  // step. Start a fresh step when an open chapter crosses midnight.
   function remember(kind: string) {
     const now = Date.now()
-    if (!(kind && kind === lastKind && now - lastTime < 2000 && before.start === before.end && before.start === lastCaret && past.length)) {
+    if (!(kind && kind === lastKind && now - lastTime < 2000 && new Date(now).getDate() === new Date(lastTime).getDate() &&
+          before.start === before.end && before.start === lastCaret && past.length)) {
       past.push(before)
       if (past.length > 400) past.shift()
     }
@@ -1155,31 +1526,36 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   }
   function announce(inputType: string, data?: string, selection?: EditSelection) {
     own = true
-    pendingSelection = selection
+    pendingSelection = selection ?? {start:before.start, end:before.start}
     el.dispatchEvent(new InputEvent('input', {bubbles: true, inputType, data}))
     own = false
   }
-  function apply(next: Snapshot, type: string, merge = '', data?: string, selection?: EditSelection) {
-    snapshot()
+  function apply(next: Snapshot, type: string, merge = '', data?: string, selection?: EditSelection, cut?: string) {
+    // A composition already captured its undo state before the browser
+    // inserted the first candidate into the live DOM.
+    if (!composition) snapshot()
     pending = null
-    if (next.text !== before.text) {
-      remember(type === 'deleteByCut' ? type : merge)
-      setText(next.text)
-    } else if (!selection || selection.start === selection.end) return select(next.start, next.end)
+    // Replacing a selection with identical words can change who typed them.
+    if (next.text === before.text && selection?.start === selection?.end && !selection?.restore) return select(next.start, next.end)
+    if (type === 'insertReplacementText' && selection?.internal) before.replacement = true
+    if (cut) before.cut = cut
+    remember(type === 'deleteByCut' ? type : merge)
+    if (next.text !== value()) setText(next.text)
     select(next.start, next.end)
     lastCaret = saved.end
     // A drop or dictation can target a different range from the caret.
     // Count only the original selection, excluding rewrapped delimiters.
     announce(type, data, selection)
   }
-  function replace(start: number, end: number, text: string, type = 'insertText', internal = false) {
+  function replace(start: number, end: number, text: string, type = 'insertText', internal = false, cut?: string) {
     const result = editMarkdown(value(), start, end, text, undefined, definitions, {phrase:typed.test(type)})
-    apply({text: result.text, start: result.caret, end: result.caret}, type, type === 'insertText' ? 'type' : '', text, {start, end, internal})
+    apply({text: result.text, start: result.caret, end: result.caret}, type, type === 'insertText' ? 'type' : '',
+      text, {start, end, internal}, cut)
   }
   function typeStyled(start: number, data: string, type: string, internal: boolean) {
     if (!pending) return
     const {styles, tail = ''} = pending, text = tail + data
-    const result = editMarkdown(value(), start - tail.length, start, text, styles, definitions, {phrase:true})
+    const result = editMarkdown(composition ? before.text : value(), start - tail.length, start, text, styles, definitions, {phrase:true})
     apply({text:result.text, start:result.caret, end:result.caret}, type, type === 'insertText' ? 'type' : '', data, {start, end:start, internal})
     const {first, a, rows} = section(value(), saved.end, saved.end, definitions)
     const actual = stylesAt(first, a)
@@ -1192,26 +1568,33 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       pending = {at:saved.end, styles, tail:carry ? trailing : ''}
     }
   }
-  function restore(state: Snapshot, inputType: string) {
+  function restore(state: Snapshot, inputType: 'historyUndo' | 'historyRedo') {
+    snapshot()
+    before.replacement = state.replacement
+    if (state.cut) {
+      if (inputType === 'historyRedo') {
+        redoCut(state.cut)
+        before.cut = state.cut
+      } else if (undoCut(state.cut)) before.cut = state.cut
+    }
+    if (inputType === 'historyUndo') future.push(before)
+    else past.push(before)
     pending = null
     setText(state.text)
     select(state.start, state.end)
-    announce(inputType)
+    // Undo/redo of Find is the same structural edit in the opposite direction.
+    announce(inputType, undefined, {start:before.start, end:before.end, restore:state, internal:state.replacement})
     lastKind = ''
   }
   function undo() {
     if (!canEdit()) return
     const state = past.pop()
-    if (!state) return
-    future.push({text: value(), ...(readSelection() || saved)})
-    restore(state, 'historyUndo')
+    if (state) restore(state, 'historyUndo')
   }
   function redo() {
     if (!canEdit()) return
     const state = future.pop()
-    if (!state) return
-    past.push({text: value(), ...(readSelection() || saved)})
-    restore(state, 'historyRedo')
+    if (state) restore(state, 'historyRedo')
   }
   // With a collapsed selection, remember the styles for the next keystroke.
   // This also handles adding italic inside bold and turning just one off.
@@ -1248,28 +1631,48 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const {start, end} = readSelection() || saved
     const all = value(), from = start ? all.lastIndexOf('\n', start - 1) + 1 : 0
     const current = all.slice(from, start)
-    const block = context[lineIndex(start)]
+    const i = lineIndex(start), block = context[i]
     const quote = block?.quote ? /^(?: {0,3}>[ \t]?)+/.exec(current)?.[0] ?? '' : ''
-    const list = block?.item && item.exec(current.slice(quote.length))
+    const body = current.slice(quote.length)
+    // A generated "* " is also a scene ornament. Only finish it when it
+    // repeats the marker, indentation and quote of the preceding item.
+    const continued = /^[ \t]*\*[ \t]+$/.test(body) && context[i - 1]?.item && lines[i - 1]?.startsWith(current)
+    const list = (block?.item || continued) && itemMarker.exec(body)
     let insert = '\n'
-    if (!locked(block) && list) {
+    if (!locked(block) && list && list[5]) {
       const [, indent = '', marker = '', number, suffix = '', gap = '', task] = list
-      if (current.slice(quote.length + list[0].length).trim()) insert += quote + indent + (number ? +number + 1 + suffix : marker) + gap + (task ? '[ ] ' : '')
-      else if (start === end && !all.slice(start, all.indexOf('\n', start) + 1 || undefined).trim())
-        return replace(from, start, '', 'deleteContentBackward')
-    } else if (!locked(block) && quote && current.slice(quote.length).trim()) insert += quote
+      if (body.slice(list[0].length).trim()) {
+        insert += quote
+        if (!number || +number < 999) insert += indent + (number ? +number + 1 + suffix : marker) + gap + (task ? '[ ] ' : '')
+      } else if (start === end && !all.slice(start, all.indexOf('\n', start) + 1 || undefined).trim())
+        return replace(from, start, lines[i - 1]?.trim() ? '\n' : '', 'insertParagraph')
+    } else if (!locked(block) && quote && body.trim()) insert += quote
     replace(start, end, insert, 'insertParagraph')
   }
 
+  // WebKit may report the last candidate again after compositionend.
+  // A new composition or edit starts a fresh snapshot and clears this guard.
+  const repeatsCommit = (ev: InputEvent) => committed && ev.data === committed &&
+    (ev.inputType === 'insertFromComposition' || ev.inputType === 'insertCompositionText')
   el.addEventListener('beforeinput', ev => {
-    if (readOnly()) return ev.preventDefault()
+    if (readOnly() || repeatsCommit(ev)) return ev.preventDefault()
+    // The drop handler owns both halves of a local drag.
+    if (ev.inputType === 'deleteByDrag') return ev.preventDefault()
     if (ev.inputType === 'historyUndo') { ev.preventDefault(); return undo() }
     if (ev.inputType === 'historyRedo') { ev.preventDefault(); return redo() }
-    if (composing || ev.isComposing) return
+    if (composition || ev.isComposing) return
     const prior = lines
     if (!canEdit()) return ev.preventDefault()
     const data = (ev.data || ev.dataTransfer?.getData('text/plain'))?.replace(/\r\n?/g, '\n')
     const internal = !!ev.dataTransfer && internalText(ev.dataTransfer)
+    if (ev.cancelable && (internal || data) &&
+        (ev.inputType === 'insertFromPaste' || ev.inputType === 'insertFromDrop')) {
+      ev.preventDefault()
+      const {start, end} = readSelection() || saved
+      const clipboard = ev.dataTransfer ?? new DataTransfer()
+      if (!ev.dataTransfer && data) clipboard.setData('text/plain', data)
+      return paste(clipboard, start, end, ev.inputType)
+    }
     // Opening a new day's page replaced the DOM range the browser targeted.
     if (lines !== prior && ev.cancelable && ev.inputType.startsWith('insert') && data) {
       ev.preventDefault()
@@ -1282,14 +1685,17 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       case 'formatStrikeThrough': ev.preventDefault(); return toggle('~~')
     }
     if (ev.inputType.startsWith('format')) return ev.preventDefault()
-    // A replacement can target an earlier phrase instead of the caret.
+    // Native corrections and deletions can target a different range from
+    // the selection. Preserve that source range even for native DOM edits.
     const replacing = ev.inputType === 'insertReplacementText'
-    const target = replacing && ev.getTargetRanges?.()[0]
-    const sel = target && el.contains(target.startContainer) && el.contains(target.endContainer)
-      ? {start: point(target.startContainer, target.startOffset), end: point(target.endContainer, target.endOffset)}
-      : readSelection() || saved
+    const deleting = ev.inputType.startsWith('delete')
+    const range = (replacing || deleting) && ev.getTargetRanges?.()[0]
+    const target = range && !range.collapsed && el.contains(range.startContainer) && el.contains(range.endContainer)
+      ? {start:point(range.startContainer, range.startOffset), end:point(range.endContainer, range.endOffset)}
+      : undefined
+    const sel = replacing && target || readSelection() || saved
     const text = typed.test(ev.inputType) ? data : ''
-    if (ev.cancelable && (ev.inputType.startsWith('delete') || text)) {
+    if (ev.cancelable && (deleting || text)) {
       const {start, end} = sel
       // A native keystroke at either edge of emphasis can invalidate its
       // delimiter. Use the same flanking rules as the first styled letter.
@@ -1323,19 +1729,17 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       // sits after it. Honour a closing marker the writer just typed.
       if (ev.inputType === 'insertText' && data && cursor?.focusNode instanceof Element) {
         const previous = cursor.focusNode.childNodes[cursor.focusOffset - 1]
-        if (previous instanceof HTMLElement && previous.dataset.d) {
+        // A closing fragment has an empty opener on this line.
+        if (previous instanceof HTMLElement && previous.dataset.d !== undefined) {
           ev.preventDefault()
           const all = value(), at = start + data.length
           return apply({text: all.slice(0, start) + data + all.slice(start), start: at, end: at}, ev.inputType, 'type', data, {start, end, internal})
         }
       }
-      if (ev.inputType.startsWith('delete')) {
+      if (deleting) {
         const all = value(), backward = ev.inputType.endsWith('Backward')
         const at = backward ? start - 1 : start
-        const range = ev.getTargetRanges?.()[0]
-        const target = range && !range.collapsed
-        const a = target ? point(range.startContainer, range.startOffset) : at
-        const b = target ? point(range.endContainer, range.endOffset) : at + 1
+        const a = target?.start ?? at, b = target?.end ?? at + 1
         if (all[at] === '\n') {
           ev.preventDefault()
           return replace(at, at + 1, '', ev.inputType)
@@ -1351,11 +1755,12 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
         }
       }
     }
-    pendingSelection = {...snapshot(sel), internal}
+    snapshot(sel)
+    pendingSelection = {...(target ?? sel), internal}
   })
   // Capture, so the text is current before the page's own input listeners run.
   el.addEventListener('input', ev => {
-    selectionBeforeInput = pendingSelection ?? (own ? undefined : saved)
+    selectionBeforeInput = pendingSelection ? {...pendingSelection, capture:before} : saved
     pendingSelection = undefined
     // A final speech result can still arrive while typing is locked.
     if (own) return
@@ -1367,9 +1772,15 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       select(saved.start, saved.end)
       return
     }
-    if (composing || ev.isComposing) {
+    if (composition || ev.isComposing) {
       lines = regular() ? Array.from(el.children, div => markdown(div).text) : flatten(el).split('\n')
       return ev.stopImmediatePropagation()
+    }
+    if (repeatsCommit(ev)) {
+      committed = undefined
+      const text = value()
+      sync()
+      if (value() === text) return ev.stopImmediatePropagation()
     }
     remember(typed.test(ev.inputType) ? 'type' : ev.inputType?.startsWith('delete') ? ev.inputType : '')
     const outer = sync(ev.inputType === 'insertText' && !!ev.data && !ev.data.includes('\n'))
@@ -1382,23 +1793,41 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   }, true)
   el.addEventListener('compositionstart', () => {
     if (!canEdit()) return
-    composing = true
     snapshot()
+    composition = new Promise(resolve => { finishComposition = resolve })
   })
   el.addEventListener('compositionend', ev => {
-    if (!composing) return
-    composing = false
-    if (readOnly()) return
-    sync()
-    if (!ev.data && value() === before.text) return
-    remember('')
-    announce('insertCompositionText', ev.data, {start:before.start, end:before.end})
+    if (!composition) return
+    try {
+      sync()
+      if (!ev.data && value() === before.text) return
+      const {start, end, text} = before
+      // Reuse the ordinary style writer only for a confirmed insertion
+      // at the pending caret. An IME can also replace earlier text.
+      if (ev.data && pending?.at === start && start === end &&
+          value() === text.slice(0, start) + ev.data + text.slice(end)) {
+        typeStyled(start, ev.data, 'insertCompositionText', false)
+      } else {
+        pending = null
+        remember('')
+        announce('insertCompositionText', ev.data, {start, end})
+      }
+      committed = ev.data
+    } finally {
+      // Release navigation only after the page has recorded the final edit.
+      composition = undefined
+      finishComposition?.()
+      finishComposition = undefined
+    }
   })
   el.addEventListener('keydown', ev => {
     if (readOnly()) return
-    if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.isComposing) return
+    if (!shortcutModifier(ev) || ev.altKey || ev.isComposing) return
     const key = ev.key.toLowerCase()
-    if (key === 'z') { ev.preventDefault(); ev.shiftKey ? redo() : undo() }
+    // Native Select All can start after an inactive heading or quote
+    // marker. Reveal the selected lines before locating both endpoints.
+    if (key === 'a' && !ev.shiftKey && !composition) { ev.preventDefault(); select(0, value().length) }
+    else if (key === 'z') { ev.preventDefault(); ev.shiftKey ? redo() : undo() }
     else if (key === 'y' && ev.ctrlKey) { ev.preventDefault(); redo() }
     else if (key === 'b' && !ev.shiftKey) { ev.preventDefault(); if (canEdit()) toggle('**') }
     else if (key === 'i' && !ev.shiftKey) { ev.preventDefault(); if (canEdit()) toggle('*') }
@@ -1424,64 +1853,102 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       if (focus) el.children[i]?.querySelector('input')?.focus({preventScroll: true})
       return
     }
-    if (!ev.metaKey && !ev.ctrlKey) return
-    const url = ev.target.closest<HTMLElement>('.link')?.dataset.url
-    if (!url || !safeLink(url)) return
-    ev.preventDefault()
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.target = '_blank'
-    anchor.rel = 'noopener noreferrer'
-    anchor.click()
+    openLink(ev, ev.target)
   })
-  // Keep balanced Markdown between Wordhoard windows. Other apps receive
-  // sanitized rich text and visible text without delimiters.
-  function selectedMarkdown({text, start, end}: Snapshot) {
-    const markdown = balancedRange(text, start, end, definitions)
-    const refs = definitions && markdown.includes('[^')
-      ? bookDefinitions(manuscriptChapters([text, ...chapters])) : bookDefinitions([text], definitions)
-    return {markdown, refs, extra:neededDefinitions(markdown, refs)}
-  }
-  function copy(ev: ClipboardEvent) {
+  function copy(data: DataTransfer, action: 'cut' | 'copy' | 'drag' = 'copy') {
     const {start, end} = readSelection() || saved
-    if (start === end || !ev.clipboardData) return null
-    ev.preventDefault()
-    const {markdown, refs, extra} = selectedMarkdown({text:value(), start, end})
-    const text = appendDefinitions(markdown, extra)
-    writeClipboard(ev.clipboardData, text === markdown ? plainText(text) : parsedProse(markdown, refs),
-      renderMarkdown(text), markdown, extra.join('\n\n'))
-    return {start, end}
+    if (start === end) return
+    const {markdown, plain, html, definitions:extra, list} = clipping({text:value(), start, end}, definitions, chapters)
+    const doc = action === 'copy' ? undefined : getDocument?.()
+    const cut = action === 'cut' ? beginCut() : undefined
+    writeClipboard(data, plain, {
+      html, markdown, definitions:extra, list, projectId:el.dataset.project,
+      cut, source:doc && copiedSource(attributed(doc, doc.id), start, end, markdown),
+    })
+    return {start, end, cut}
   }
-  el.addEventListener('copy', copy)
-  el.addEventListener('cut', ev => {
-    const allowed = canEdit()
-    const range = copy(ev)
-    if (!allowed) return ev.preventDefault()
-    if (range) replace(range.start, range.end, '', 'deleteByCut')
+  el.addEventListener('copy', ev => {
+    if (ev.clipboardData && copy(ev.clipboardData)) ev.preventDefault()
   })
-  function paste(data: DataTransfer, start: number, end: number, type: 'insertFromPaste' | 'insertFromDrop') {
-    const source = readClipboard(data)
+  el.addEventListener('cut', ev => {
+    ev.preventDefault()
+    const allowed = canEdit()
+    const range = ev.clipboardData && copy(ev.clipboardData, allowed ? 'cut' : 'copy')
+    if (range && allowed) replace(range.start, range.end, '', 'deleteByCut', false, range.cut)
+  })
+  type DragSource = Pick<Snapshot, 'text' | 'start' | 'end'>
+  function paste(data: DataTransfer, start: number, end: number, type: 'insertFromPaste' | 'insertFromDrop', move?: DragSource) {
+    const source = readClipboard(data, el.dataset.project, !!move)
+    let current = value()
+    if (move) {
+      if (!source?.markdown || move.text !== current || start >= move.start && start <= move.end) return
+      const cut = editMarkdown(current, move.start, move.end, '', undefined, definitions)
+      start = end = dropAfterCut(current, move.start, start, cut.text)
+      current = cut.text
+    }
+    // A rich list has a known source. Plain text needs at least two
+    // items before it can force a paragraph boundary.
+    function separateList(text: string, list?: boolean) {
+      const markers = listMarkers(text), first = text.search(/\S/)
+      const size = markers.get(first)
+      if (size && (list ?? size > 1)) {
+        if (!start || source && text === current.slice(start, end)) return text
+        const prefix = current.slice(0, start) + text.slice(0, first)
+        if (/(?:^|\n)[ \t]*\n$/.test(prefix)) return text
+        return (/(?:^|\n)[ \t]*$/.test(prefix) ? '\n' : '\n\n') + text
+      }
+      // Leave inline spelling alone. Escape a lone marker only if it
+      // would actually start a list here, including inside a quote.
+      let destination: Map<number, number> | undefined
+      let out = '', from = 0
+      for (const [at, count] of markers) {
+        // Internal and rich copies already carry their later blocks.
+        if (at !== first && (source || list !== undefined || count > 1)) continue
+        destination ??= listMarkers(current.slice(0, start) + text + current.slice(end), definitions)
+        if (!destination.has(start + at)) continue
+        out += text.slice(from, at)
+        from = at + (orderedMarker(text.slice(at))?.length ?? 1)
+        out += literalMarker(text.slice(at, from))
+      }
+      return out + text.slice(from)
+    }
     if (!source?.markdown) {
       const plain = data.getData('text/plain')
-      const text = type === 'insertFromPaste' ? clipboardMarkdown(plain, data.getData('text/html')) : plain
-      if (text) replace(start, end, text.replace(/\r\n?/g, '\n'), type, internalText(data))
+      const {markdown, list} = clipboardMarkdown(plain, type === 'insertFromPaste' ? data.getData('text/html') : '')
+      if (markdown) replace(start, end, separateList(markdown.replace(/\r\n?/g, '\n'), list), type, internalText(data))
       return
     }
-    const markdown = source.markdown.replace(/\r\n?/g, '\n')
+    const incoming = normalizeTyping({text:source.markdown, origins:source.origins, ids:source.ids, sources:source.sources})
+    const {text:markdown, origins, ids, sources} = incoming
+    const selection: EditSelection = {start, end, internal:true, origins, ids, sources}
     // A partial cut can temporarily split a single span or leave an empty
     // link. Putting it straight back restores the original delimiters too.
-    const cut = lastKind === 'deleteByCut' && start === end && start === lastCaret && past.at(-1)
+    const cut = !move && lastKind === 'deleteByCut' && start === end && start === lastCaret && past.at(-1)
     if (cut) {
-      const original = selectedMarkdown(cut)
-      if (original.markdown === markdown && original.extra.join('\n\n') === source.definitions)
-        return apply({text:cut.text, start:cut.end, end:cut.end}, type, '', markdown, {start, end, internal:true})
+      const original = selectedMarkdown(cut, definitions, chapters)
+      if (original.markdown === markdown && original.extra.join('\n\n') === source.definitions) {
+        if (source.cut && cut.cut === source.cut) selection.restore = cut
+        return apply({text:cut.text, start:cut.end, end:cut.end}, type, '', markdown, selection)
+      }
     }
     const clip = source.definitions || markdown.includes(']:')
-      ? pasteReferences(markdown, source.definitions, value().slice(0, start) + value().slice(end), chapters, start)
+      ? pasteReferences(markdown, source.definitions, current.slice(0, start) + current.slice(end), chapters, start)
       : {text:markdown, extra:[], definitions}
-    const result = editMarkdown(value(), start, end, clip.text, undefined, clip.definitions, {exact:true})
-    apply({text:appendDefinitions(result.text, clip.extra), start:result.caret, end:result.caret},
-      type, '', markdown, {start, end, internal:true})
+    // The insertion can gain a paragraph break or a renamed reference.
+    const insert = separateList(clip.text, source.list)
+    const result = editMarkdown(current, start, end, insert, undefined, clip.definitions, {exact:true})
+    const text = appendDefinitions(result.text, clip.extra)
+    if (insert !== markdown) {
+      const remapped = copiedSource(incoming, 0, markdown.length, insert)
+      selection.origins = remapped.origins
+      selection.sources = remapped.sources
+      selection.ids = remapped.ids
+    }
+    if (move) {
+      const cutDoc = transform(getDocument?.() ?? move, current, 'pasted', undefined, move, '', definitions)
+      selection.restore = transform(cutDoc, text, 'pasted', undefined, selection, insert, clip.definitions)
+    }
+    apply({text, start:result.caret, end:result.caret}, type, '', insert, selection)
   }
   el.addEventListener('paste', ev => {
     ev.preventDefault()
@@ -1489,17 +1956,60 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const {start, end} = readSelection() || saved
     paste(ev.clipboardData, start, end, 'insertFromPaste')
   })
-  el.addEventListener('dragstart', ev => ev.preventDefault())
+  let dragging: DragSource | undefined
+  el.addEventListener('dragstart', ev => {
+    const range = ev.dataTransfer && copy(ev.dataTransfer, 'drag')
+    if (!range || !ev.dataTransfer) return ev.preventDefault()
+    ev.dataTransfer.effectAllowed = 'copyMove'
+    dragging = {text:value(), ...range}
+  })
+  el.addEventListener('dragend', () => { dragging = undefined })
+  el.addEventListener('dragover', ev => {
+    if (ev.dataTransfer && !readOnly()) {
+      ev.preventDefault()
+      ev.dataTransfer.dropEffect = dragging && !ev.altKey ? 'move' : 'copy'
+    }
+  })
+  function dropPoint({clientX:x, clientY:y, target}: DragEvent) {
+    const caret = document.caretPositionFromPoint?.(x, y)
+    if (caret && el.contains(caret.offsetNode)) return point(caret.offsetNode, caret.offset)
+    const range = document.caretRangeFromPoint?.(x, y)
+    if (range && el.contains(range.startContainer)) return point(range.startContainer, range.startOffset)
+    // Some web views expose neither API. Measure the carets in the hit
+    // paragraph once at drop time, including wrapped and styled text.
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return saved.end
+    const row = lineOf(el, target instanceof Element ? target : null) ?? Array.from(el.children).find(child => {
+      const rect = child.getBoundingClientRect()
+      return rect.height && rect.top <= y && y <= rect.bottom
+    })
+    if (!row) return saved.end
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT), probe = document.createRange()
+    let closest: Caret | undefined, distance = Infinity
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!(node instanceof Text)) continue
+      for (let offset = 0; offset <= node.length; offset++) {
+        if (/[\uDC00-\uDFFF]/.test(node.data.charAt(offset))) continue
+        probe.setStart(node, offset)
+        probe.collapse(true)
+        const rect = probe.getBoundingClientRect()
+        if (!rect.height) continue
+        const d = Math.hypot(x - rect.left, Math.max(0, rect.top - y, y - rect.bottom))
+        if (d < distance) { distance = d; closest = {node, offset} }
+      }
+    }
+    return closest ? point(closest.node, closest.offset) : row.textContent ? saved.end : point(row, 0)
+  }
   el.addEventListener('drop', ev => {
     ev.preventDefault()
     if (!ev.dataTransfer || !canEdit()) return
-    const caret = document.caretRangeFromPoint?.(ev.clientX, ev.clientY)
-    const pos = caret && lineOf(el, caret.startContainer) ? point(caret.startContainer, caret.startOffset) : saved.end
+    const pos = dropPoint(ev)
+    const move = ev.altKey ? undefined : dragging
+    dragging = undefined
     el.focus({preventScroll: true})
-    paste(ev.dataTransfer, pos, pos, 'insertFromDrop')
+    paste(ev.dataTransfer, pos, pos, 'insertFromDrop', move)
   })
   const track = () => {
-    if (composing) return
+    if (composition) return
     const sel = readSelection()
     if (sel) { saved = sel; markActive(sel.start, sel.end) }
     // Dictation keeps the original insertion range even if WebKit clears the selection.
@@ -1507,24 +2017,59 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const moved = (at: number) => !sel || sel.start !== at || sel.end !== at
     if (pending && moved(pending.at)) pending = null
   }
-  document.addEventListener('selectionchange', track)
-  // A programmatic focus restores the last caret; a click sets its own afterwards.
-  el.addEventListener('focus', () => { if (!inside(document.getSelection())) select(saved.start, saved.end); else track() })
-  el.addEventListener('blur', () => markActive(0, -1))
+  // Browsers may create a fresh selection at zero *before* firing focus.
+  // Ignore that range until we restore ours. A pointer's default action
+  // places its own caret after focus and selectionchange tracks it normally.
+  el.addEventListener('focus', () => {
+    if (!composition) select(saved.start, saved.end)
+  })
+  el.addEventListener('blur', () => {
+    if (!composition) saved = readSelection() ?? saved
+    // When the whole window loses focus the caret stays in the page, and the
+    // emoji panel or another tool can still type there.
+    deferredSelection = document.activeElement !== el
+    markActive(0, -1)
+  })
 
   // Where the caret is drawn, even while the editor doesn't have focus.
   function caretRect(pos?: number) {
     const sel = document.getSelection()
-    const at = pos === undefined && inside(sel) ? {node: sel.focusNode, offset: sel.focusOffset} : locate(pos ?? saved.end)
+    const at = pos === undefined && !deferredSelection && inside(sel) ? {node: sel.focusNode, offset: sel.focusOffset} : locate(pos ?? saved.end)
     const range = document.createRange()
     range.setStart(at.node, at.offset)
     const rects = range.getClientRects()
     return rects[rects.length - 1] ?? (lineOf(el, at.node) || el).getBoundingClientRect()
   }
 
+  let clearMatch: (() => void) | undefined
+  function highlight(start?: number, end?: number) {
+    clearMatch?.()
+    clearMatch = undefined
+    if (disposed || start === undefined || end === undefined || end <= start) return
+    const range = document.createRange(), a = locate(start), b = locate(end)
+    range.setStart(a.node, a.offset)
+    range.setEnd(b.node, b.offset)
+    clearMatch = paintMatch(range)
+  }
+  el.addEventListener('input', () => highlight(), true)
   const editor = Object.assign(el, {
-    value: '', selectionStart: 0, selectionEnd: 0, selectionBeforeInput, placeholder: '', readOnly: false, disposed: false, definitions,
-    setSelectionRange: select, setReadOnly, undo, redo, caretRect,
+    value: '', selectionStart: 0, selectionEnd: 0, selectionBeforeInput, placeholder: '', readOnly: false, disposed: false,
+    setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight,
+    setChapters(siblings: readonly string[], refs: Definitions) {
+      const {start, end} = readSelection() ?? saved
+      chapters = siblings
+      definitions = refs.size ? refs : undefined
+      setText(value())
+      select(start, end)
+    },
+    applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>) {
+      // The before-edit clock check can open today's entry.
+      const original = lines
+      if (disposed || !canEdit() || lines !== original) return
+      // One undo step, even for Replace all. The replacement wasn't typed.
+      apply({text, start:caret, end:caret}, 'insertReplacementText', '', undefined,
+        {...saved, internal:true, ...plan})
+    },
     insertText(text: string) {
       if (!canEdit()) return
       const {start, end} = readSelection() || saved
@@ -1535,41 +2080,57 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const style = start === end && pending?.at === start ? pending : undefined
       const edit = speechEdit(value(), start, end, phrase, definitions, style)
       if (!edit.words) return start
-      apply({text:edit.text, start:edit.caret, end:edit.caret}, 'insertText', '', edit.words, {start, end})
+      apply({text:edit.text, start:edit.caret, end:edit.caret}, 'insertFromDictation', '', edit.insert, {start, end})
       if (style && edit.words.endsWith('\n')) pending = {at:edit.caret, styles:style.styles}
       return edit.caret
     },
+    history: () => ({text: value(), past, future}),
+    // Undo continues when the writer comes back to a chapter.
+    resume(history: History) {
+      if (history.text !== value()) return
+      past = history.past
+      future = history.future
+    },
     dispose() {
       disposed = true
+      highlight()
       document.removeEventListener('selectionchange', track)
     },
   })
   Object.defineProperties(editor, {
+    definitions: {get: () => definitions},
     readOnly: {get: readOnly, set: setReadOnly},
     value: {
       get: value,
       set(text: string) {
         lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
         build()
+        committed = undefined
         past = []; future = []; lastKind = ''
+        // Some system tools edit without announcing it first. The first
+        // undo must still return to this text, never to a blank page.
+        before = {text: value(), start: 0, end: 0}
         pending = null
         pendingSelection = selectionBeforeInput = undefined
         saved = {start: 0, end: 0}
+        deferredSelection = false
       },
     },
     selectionStart: {get: () => (readSelection() || saved).start},
     selectionEnd: {get: () => (readSelection() || saved).end},
     disposed: {get: () => disposed},
+    composition: {get: () => composition},
     selectionBeforeInput: {get: () => selectionBeforeInput},
     placeholder: {get: () => el.dataset.placeholder || '', set: (text: string) => { el.dataset.placeholder = text }},
   })
   build()
+  document.addEventListener('selectionchange', track)
   return editor
 }
 
 // Shared by Settings and the keyboard shortcut outside the writing surface.
 export const formattingHelp = `
-  <p class="hint">Select words to format them, or choose a style and start typing. Use Ctrl in place of ⌘ on other keyboards.</p>
+  <p class="hint">Select words to format them, or choose a style and start typing. On Windows and Linux, use Ctrl for ⌘ and Alt for Option. For Outline use Ctrl Shift O. For Replace use Ctrl Shift F.</p>
   <dl class="formats">
     <dt>Italic</dt><dd><code>*word* or _word_</code><kbd>⌘ I</kbd></dd>
     <dt>Bold</dt><dd><code>**word** or __word__</code><kbd>⌘ B</kbd></dd>
@@ -1588,11 +2149,17 @@ export const formattingHelp = `
     <dt>Code block</dt><dd><code>\`\`\`\nCode here\n\`\`\`</code></dd>
     <dt>Table</dt><dd><code>| Who | Where |\n| --- | ----- |\n| Ada | Rome  |</code></dd>
   </dl>
-  <p class="hint">Enter continues a list or quote. Press Enter again on an empty item to finish. Click a checkbox to mark a task done.</p>
+  <p class="hint">Press Enter to continue a list or quote. Press it again on a blank line to finish. Click a checkbox to mark a task done.</p>
   <h3>Keyboard shortcuts</h3>
   <dl class="formats">
+    <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
+    <dt>Outline</dt><dd><kbd>⌘ Option O</kbd></dd>
+    <dt>Previous / next scene</dt><dd><kbd>⌘ Option ↑ / ↓</kbd></dd>
+    <dt>Previous / next chapter</dt><dd><kbd>⌘ Option ← / →</kbd></dd>
+    <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
+    <dt>Replace</dt><dd><kbd>⌘ Option F</kbd></dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>
-    <dt>Redo</dt><dd><kbd>⌘ Shift Z or Ctrl Y</kbd></dd>
+    <dt>Redo</dt><dd><kbd>⌘ Shift Z</kbd> or Ctrl Y on Windows and Linux</dd>
     <dt>Cut, copy, paste</dt><dd><kbd>⌘ X, ⌘ C, ⌘ V</kbd></dd>
     <dt>Save</dt><dd><kbd>⌘ S</kbd></dd>
     <dt>Focus mode</dt><dd><kbd>F11 or ⌘ Shift Enter</kbd></dd>

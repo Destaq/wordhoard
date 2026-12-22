@@ -1,57 +1,37 @@
-// A small celebration the first time each badge is earned. The check runs
-// when the writer pauses after a save, so it never lands mid-sentence, and
-// it never takes focus from the editor.
+// Record milestones as soon as a save finishes. Only the celebration
+// waits for a pause in writing, and it never takes focus from the editor.
 import type {Badge, Entries, Projects} from './types.ts';
 import {$, art, escape, icon} from './ui.ts';
-import {collectionStats} from './badges.ts';
 import {unsaved} from './store.ts';
+import {seenBadges,rememberBadges,watchRevisions} from './badge-records.ts';
 
-const SEEN = 'wordhoard:badges-seen';
 const PAUSE = 2500, SHOWN = 8000;
-
-function seen() {
-  try {
-    const ids: unknown = JSON.parse(localStorage.getItem(SEEN) ?? 'null');
-    return Array.isArray(ids) ? new Set(ids.filter((id): id is number => typeof id === 'number')) : null;
-  } catch { return null; }
-}
-function keep(ids: Iterable<number>) {
-  try { localStorage.setItem(SEEN, JSON.stringify([...ids])); } catch {}
-}
 
 // state() returns {entries, projects, today}; open() shows the Badges page.
 export function watchBadges(state: () => {entries: Entries, projects: Projects, today: string}, open: () => void) {
-  let timer: number | undefined, running = false, again = false;
-  async function check() {
-    if (unsaved()) return; // The save that follows schedules the next check.
-    if (running) { again = true; return; }
-    running = true;
-    try {
-      const {entries, projects, today} = state();
-      const {badges} = await collectionStats(entries, projects, today);
-      const earned = badges.filter(b => b.earned);
-      const known = seen();
-      // The first check records what is already earned without a fuss, so
-      // only badges earned from here on are celebrated.
-      if (!known) return keep(earned.map(b => b.id));
-      const fresh = earned.filter(b => !known.has(b.id));
-      if (!fresh.length) return;
-      for (const b of fresh) known.add(b.id);
-      keep(known);
-      celebrate(fresh, open);
-    } catch {
-      // A badge flourish is never worth an error message.
-    } finally {
-      running = false;
-      if (again) { again = false; schedule(); }
-    }
-  }
+  let timer: number | undefined, latest: Badge[] = [];
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(check, PAUSE);
+    if (unsaved() || !latest.length) return;
+    timer = setTimeout(() => {
+      if (unsaved()) return;
+      const seen = seenBadges(latest);
+      if (!seen) return;
+      const fresh = latest.filter(b => b.earned && !seen.has(b.key));
+      if (!fresh.length) return;
+      for (const b of fresh) seen.add(b.key);
+      rememberBadges(seen);
+      celebrate(fresh, open);
+    }, PAUSE);
   }
   window.addEventListener('savestate', schedule);
-  check();
+  return watchRevisions(state, badges => {
+    latest = badges;
+    // The first check records what is already earned without a fuss.
+    const known = seenBadges(badges);
+    rememberBadges(known ?? badges.filter(b => b.earned).map(b => b.key));
+    schedule();
+  });
 }
 
 const list = (names: string[]) => names.length < 3 ? names.join(' and ') : names.slice(0, -1).join(', ') + ' and ' + names.at(-1);

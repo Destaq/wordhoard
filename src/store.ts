@@ -1,15 +1,18 @@
-import {isRecord,isList} from './types.ts';
+import {isRecord,isList,uuid,isProjectTarget,isSplit,hasValidSplits,validDraftCounts,validLegacyOrigins} from './types.ts';
 import type {
-  Chapter, ChaptersResponse, Conflict, Credit, DatedChapter, DayDraft, DraftsResponse,
+  Backup, BadgeRecords, Chapter, ChaptersResponse, Conflict, Credit, DatedChapter, DayDraft, DraftsResponse, Earned,
   EntriesResponse, Entry, ImportBatch, ImportRequest, ImportResponse, Project, ProjectsResponse,
-  ProjectUpdate, SavedProject, Settings, Version
+  ProjectUpdate, SavedProject, Settings, TextRanges, Version
 } from './types.ts';
-import {blankEntry,iso,migrateCredit,placeholder} from './journal.ts';
+import {blankEntry,closeDay,closeEntry,done,holdingProgress,iso,migrateCredit,placeholder,projectSize} from './journal.ts';
+import {rangeKeys,uniform,validTokens,validRanges,validOrigins,validSources,validIds,validWordSet} from './origins.ts';
 import {remember,read} from './ui.ts';
-import {importBatches,readRemovedChapters,validClipboard,validMarks} from './transfer.ts';
+import {fitWriting,pageLimit,requestLimit} from './credit-size.ts';
+import {validManuscripts,chapterFields,importBatches,readRemovedChapters,validClipboard,validDraftContent,validEarned,validMarks,validTimeline} from './transfer.ts';
 
 export const entries=new Map<string,Entry>(), projects=new Map<string,Project>();
 export let goal = 750;
+export const earned: Earned = {};
 
 // A fragment stays out of HTTP requests. Session storage scopes the launch
 // key to this tab and origin, including the port that cookies would ignore.
@@ -20,25 +23,83 @@ function launchKey(){
   return key;
 }
 const initialKey=launchKey();
-let apiKey=initialKey, journalId: string | undefined;
+let apiKey=initialKey;
+export let journalId: string | undefined;
 export let differentJournal=false, expired=false;
 if(!initialKey && globalThis.location?.protocol==='http:'){
   try{apiKey=sessionStorage.getItem('ink:launch')??undefined;}catch{}
+}
+
+// A browser sign-in leaves the page, so an in-memory key alone won't do.
+export function persistLaunchKey(){
+  if(!apiKey || !journalId)return false;
+  try{
+    sessionStorage.setItem('ink:launch',apiKey);
+    return sessionStorage.getItem('ink:launch')===apiKey;
+  }catch{return false;}
 }
 
 function mismatch(){
   differentJournal=true;
   return new SaveError(403,'This is a different journal');
 }
-async function request(path:string,method:string,key?:string,body?:unknown){
-  const headers=new Headers();
-  if(key)headers.set('X-Wordhoard-Key',key);
+export function journalHeaders(key=apiKey,health=false){
+  const headers:Record<string,string>={};
+  if(key)headers['X-Wordhoard-Key']=key;
   // The server checks again inside each transaction, covering a switch after health.
-  if(journalId && path!=='health')headers.set('X-Wordhoard-Journal',journalId);
+  if(journalId && !health)headers['X-Wordhoard-Journal']=journalId;
+  return headers;
+}
+// The editor replaces runs and word sets as a unit. Share them between
+// retries, and cache their JSON by identity. Mutable titles, order, credit
+// and other metadata are still frozen separately for each request.
+const encodedWords=new WeakMap<object,string>();
+function wordSetJSON(words:object){
+  let saved=encodedWords.get(words);
+  if(saved===undefined)encodedWords.set(words,saved=JSON.stringify(words));
+  return saved;
+}
+const encodedChapters=new WeakMap<object,{text:string,ids:unknown,sources:unknown,tokens:unknown,json:string}>();
+function manuscriptJSON(body:unknown){
+  if(!isRecord(body) || !isList(body.chapters))return JSON.stringify(body);
+  const {chapters,bank,...fields}=body;
+  const rows=chapters.map(c=>{
+    if(!isRecord(c) || !isList(c.origins) || typeof c.text!=='string')return JSON.stringify(c);
+    const {text,origins,ids,sources,tokens,...metadata}=c;
+    let source=encodedChapters.get(origins);
+    if(!source || source.text!==text || source.ids!==ids || source.sources!==sources || source.tokens!==tokens){
+      source={text,ids,sources,tokens,json:JSON.stringify({text,origins,ids,sources,tokens})};
+      encodedChapters.set(origins,source);
+    }
+    // Untouched chapters can still carry the previous day's full list
+    // of word positions. Keep the small, mutable counters separate.
+    let positions='';
+    if(isRecord(metadata.credit) && isString(metadata.credit.date) && isRecord(metadata.credit.live)){
+      const {live,...counters}=metadata.credit;
+      positions=',"credit":'+JSON.stringify(counters).slice(0,-1)+',"live":'+wordSetJSON(live)+'}';
+      delete metadata.credit;
+    }
+    return JSON.stringify(metadata).slice(0,-1)+positions+','+source.json.slice(1);
+  });
+  let json=JSON.stringify(fields).slice(0,-1);
+  if(isRecord(bank))json+=',"bank":'+wordSetJSON(bank);
+  return json+',"chapters":['+rows.join(',')+']}';
+}
+
+async function request(path:string,method:string,key?:string,body?:unknown){
+  const headers=new Headers(journalHeaders(key,path==='health'));
   if(body)headers.set('Content-Type','application/json');
+  let writing;
+  if(method==='PUT' && body){
+    if(path.startsWith('projects/'))writing=fitWriting(body as ProjectUpdate,requestLimit,manuscriptJSON);
+    if(path.startsWith('entries/') && !path.endsWith('/close'))writing=fitWriting(body as Entry,pageLimit);
+  }
   const response=await fetch('/api/'+path,{method,headers,credentials:'omit',redirect:'error',
-    body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});
+    body:writing?.json??JSON.stringify(body),signal:AbortSignal.timeout(20000)});
   const data: unknown=await response.json().catch(()=>null);
+  // Publish the compacted credit just like a store-side repair, only
+  // after acknowledgement and without overwriting newer keystrokes.
+  if(response.ok && writing && writing.item!==body && isRecord(data))data.settled=true;
   if(response.status===403 && key===apiKey && path!=='health'){
     if(isRecord(data) && data.differentJournal===true)throw mismatch();
     expired=true;
@@ -52,7 +113,7 @@ let announce: ((key:string)=>void) | undefined, offerNumber=0;
 async function verifyJournal(key=apiKey,offer?:number){
   const {response,data}=await request('health','GET',key);
   if(offer!==undefined && offer!==offerNumber)return false;
-  if(offer===undefined && key!==apiKey)throw Error('The launch link changed. Please try again.');
+  if(offer===undefined && key!==apiKey)throw Error('The launch link changed. Try again.');
   if(response.status===403){
     if(isRecord(data) && data.differentJournal===true)throw mismatch();
     if(key===apiKey)expired=true;
@@ -76,7 +137,7 @@ async function acceptLaunch(key:string,accepted:()=>void){
   }
   if(offer!==offerNumber)return;
   apiKey=key;
-  try{sessionStorage.setItem('ink:launch',key);}catch{}
+  persistLaunchKey();
   accepted();
   // Let the previous key's save settle before launching the pending retry.
   if(writing)await writing;
@@ -111,11 +172,22 @@ export function listenForLaunch(recovering:()=>boolean,accepted:()=>void){
   if(initialKey)announce(initialKey);
 }
 
-// Keep references to the last acknowledged chapter strings, not live chapter
-// objects. These let a large recovery draft omit text already saved on disk.
-const savedText = new Map<string,Map<string,string>>();
+// Compact recovery can omit unchanged prose along with its ranges and
+// split locations. All of them belong to the same version of the text.
+type ChapterText = TextRanges & Pick<Chapter,'text'|'origins'|'credit'|'tokens'>;
+const savedChapters = new Map<string,Map<string,ChapterText>>();
+function copyText(chapter: ChapterText) {
+  const copy:ChapterText={text:chapter.text};
+  if(chapter.ids)copy.ids=chapter.ids;
+  if(chapter.tokens!==undefined)copy.tokens=chapter.tokens;
+  if(chapter.credit?.live)copy.credit=chapter.credit;
+  if(chapter.sources)copy.sources={...chapter.sources};
+  if(chapter.origins!==undefined)copy.origins=chapter.origins;
+  for(const key of rangeKeys)if(chapter[key])copy[key]=chapter[key].slice();
+  return copy;
+}
 function trackBook(book: Project) {
-  savedText.set(book.id,new Map(book.chapters.map(c=>[c.id,c.text])));
+  savedChapters.set(book.id,new Map(book.chapters.map(c=>[c.id,copyText(c)])));
 }
 
 // Both transports return JSON. Check the wire shapes here before a response
@@ -125,6 +197,7 @@ const isString=(v: unknown): v is string => typeof v==='string';
 const integer=(v: unknown): v is number => Number.isSafeInteger(v);
 const optionalNumber=(v: unknown): v is number | undefined => v===undefined || integer(v);
 const optionalCount=(v: unknown,min=0)=>v===undefined || (integer(v) && v>=min && v<=10_000_000);
+const optionalRanges=(v: unknown,text: string)=>v===undefined || validRanges(v,text);
 const nullableNumber=(v: unknown)=>v===null || integer(v);
 const version=(v: Fields)=>integer(v.revision) && integer(v.updatedAt);
 function acknowledges(saved: Entry | Project,request: unknown) {
@@ -133,20 +206,45 @@ function acknowledges(saved: Entry | Project,request: unknown) {
 }
 function isEntry(v: unknown): v is Entry {
   return isRecord(v) && version(v) && isString(v.date) && isString(v.text) && (v.title===undefined || isString(v.title)) &&
+    optionalRanges(v.typed,v.text) && optionalRanges(v.importRanges,v.text) &&
+    (v.ids===undefined || validIds(v.ids,v.origins)) &&
+    (v.origins===undefined || validOrigins(v.origins,v.text)) && optionalCount(v.floor) &&
+    (v.tokens===undefined || validTokens(v.tokens,v.text,v.origins)) &&
+    (v.survivors===undefined || validWordSet(v.survivors)) &&
+    optionalCount(v.pageWords) && (v.live===undefined || validWordSet(v.live)) &&
+    (v.manuscripts===undefined || validManuscripts(v.manuscripts)) &&
     integer(v.goal) && integer(v.projectWords) && optionalNumber(v.projectDeficit) && optionalNumber(v.journalBulk) &&
     optionalCount(v.legacyCredit) && optionalCount(v.entered) && optionalCount(v.projectEntered) && optionalCount(v.projectGrowth,-10_000_000) &&
-    integer(v.activeMs) && integer(v.breaks) && integer(v.peakWords) &&
+    optionalCount(v.projectEdits,-10_000_000) && optionalCount(v.journalEdits,-10_000_000) &&
+    optionalCount(v.nonWriting) && optionalCount(v.projectNonWriting) && optionalCount(v.badgePeak) &&
+    integer(v.activeMs) && optionalNumber(v.badgeActiveMs) && integer(v.breaks) && integer(v.peakWords) &&
+    (v.sessionTimeline===undefined || validTimeline(v.sessionTimeline)) &&
     nullableNumber(v.startedAt) && nullableNumber(v.completedAt) && nullableNumber(v.timeTo750Ms) && optionalNumber(v.breaksAtGoal) &&
-    isList(v.timeline) && v.timeline.every(point=>isList(point) && point.length===2 && point.every(integer));
+    validTimeline(v.timeline) && (v.badgeTimeline===undefined || validTimeline(v.badgeTimeline));
 }
 function isCredit(v: unknown): v is Credit {
-  return isRecord(v) && isString(v.date) && integer(v.words) && optionalNumber(v.removed) && optionalNumber(v.pasted) &&
-    optionalCount(v.entered) && optionalCount(v.growth,-10_000_000) &&
+  return isRecord(v) && isString(v.date) && integer(v.words) && optionalCount(v.activity) && optionalNumber(v.removed) && optionalNumber(v.pasted) &&
+    optionalCount(v.base) && optionalCount(v.baseActivity) && (v.live===undefined || validWordSet(v.live)) &&
+    optionalCount(v.entered) && optionalCount(v.growth,-10_000_000) && optionalCount(v.imported) &&
+    optionalCount(v.editGrowth,-10_000_000) &&
+    optionalCount(v.chapterEntered) && optionalCount(v.chapterGrowth,-10_000_000) &&
+    optionalCount(v.nonWriting) && optionalCount(v.pastNonWriting) && optionalCount(v.remainingImport) &&
+    optionalCount(v.joinedCuts) && optionalCount(v.joinedRewrites) &&
+    optionalCount(v.movedEntered,-10_000_000) && optionalCount(v.movedGrowth,-10_000_000) &&
     optionalNumber(v.cut) && (v.marks===undefined || validMarks(v.marks)) &&
     (v.clipboard===undefined || validClipboard(v.clipboard));
 }
 function isChapter(v: unknown): v is Chapter {
   return isRecord(v) && isString(v.id) && isString(v.title) && isString(v.text) && optionalNumber(v.written) &&
+    (v.ids===undefined || validIds(v.ids,v.origins)) &&
+    (v.tokens===undefined || validTokens(v.tokens,v.text,v.origins)) &&
+    optionalCount(v.frozen) && (v.origins===undefined || validLegacyOrigins(v.origins) || validOrigins(v.origins,v.text)) &&
+    (v.sources===undefined || validSources(v.sources,v.origins)) &&
+    optionalRanges(v.typed,v.text) && optionalRanges(v.importRanges,v.text) && optionalRanges(v.writing,v.text) &&
+    (v.startedHere===undefined || typeof v.startedHere==='boolean') &&
+    (v.firstPaste===undefined || (isRecord(v.firstPaste) && isString(v.firstPaste.date) && integer(v.firstPaste.words))) &&
+    (v.split===undefined || isSplit(v.split)) &&
+    (v.joinedIds===undefined || (isList(v.joinedIds) && v.joinedIds.every(isString))) &&
     (v.credit===undefined || isCredit(v.credit));
 }
 function validRemoved(value: unknown,chapters: Chapter[]){
@@ -158,17 +256,25 @@ function validRemoved(value: unknown,chapters: Chapter[]){
 }
 function isProject(v: unknown): v is Project {
   return isRecord(v) && version(v) && isString(v.id) && isString(v.title) && (v.kind==='story' || v.kind==='book') &&
-    typeof v.archived==='boolean' && optionalNumber(v.written) && (v.credit===undefined || isCredit(v.credit)) &&
+    (v.bank===undefined || validWordSet(v.bank)) &&
+    (v.legacyFloors===undefined || isRecord(v.legacyFloors) &&
+      Object.entries(v.legacyFloors).every(([id,value])=>uuid.test(id) && isCredit(value))) &&
+    (v.target===undefined || isProjectTarget(v.target)) &&
+    typeof v.archived==='boolean' && optionalCount(v.frozen) && optionalNumber(v.written) && (v.credit===undefined || isCredit(v.credit)) &&
     isList(v.chapters) && v.chapters.every(isChapter) && validRemoved(v.removedChapters,v.chapters);
 }
-function isDatedChapter(v: unknown): v is DatedChapter {
+function draftFields(v: unknown): v is DatedChapter {
   return isRecord(v) && isString(v.projectId) && isString(v.projectTitle) && isString(v.chapterId) &&
-    isString(v.title) && isString(v.text) && integer(v.updatedAt);
+    isString(v.title) && isString(v.text) && optionalRanges(v.typed,v.text) && integer(v.updatedAt) &&
+    (v.ids===undefined || validIds(v.ids,v.origins)) &&
+    (v.origins===undefined || validOrigins(v.origins,v.text)) && optionalCount(v.activity) &&
+    optionalCount(v.chapterWords) && optionalCount(v.projectWords) && hasValidSplits(v) && validDraftCounts(v);
 }
-const isDayDraft=(v: unknown): v is DayDraft=>isDatedChapter(v) && 'date' in v && isString(v.date);
+const isDatedChapter=(v: unknown): v is DatedChapter=>draftFields(v) && !!v.chapterId;
+const isDayDraft=(v: unknown): v is DayDraft=>draftFields(v) && 'date' in v && isString(v.date) && validDraftContent(v);
 function isReport(v: Fields): v is Fields & ImportResponse {
   return integer(v.imported) && integer(v.skipped) && integer(v.projectsImported) && integer(v.projectsSkipped) &&
-    optionalNumber(v.dayDraftsImported) && optionalNumber(v.dayDraftsSkipped);
+    optionalNumber(v.dayDraftsImported) && optionalNumber(v.dayDraftsSkipped) && optionalCount(v.badgesImported);
 }
 function isConflict(v: unknown,request: unknown): v is Conflict {
   if(!isRecord(v) || !isRecord(request))return false;
@@ -190,17 +296,37 @@ export class SaveError extends Error {
   status: number;
   conflict: Conflict | null = null;
   currentGoal?: number;
+  get readOnly(){return this.status===500 && this.message.startsWith('journal.sqlite3 is read-only.');}
   constructor(status: number,message: string){
     super(message);
     this.status=status;
   }
 }
+export class BackupDamage extends SaveError {}
 
 interface VersionsResponse { versions: Version[] }
 interface SavedGoal { goal: number, entry: Entry | null }
-type Backup = EntriesResponse & ProjectsResponse & DraftsResponse;
 type ApiResponse = EntriesResponse | ProjectsResponse | ChaptersResponse | DraftsResponse | VersionsResponse |
-  Settings | SavedGoal | Backup | Entry | SavedProject | ImportResponse;
+  Settings | SavedGoal | Backup | Entry | SavedProject | ImportResponse | BadgeRecords;
+
+const backupWarnings=new Set<string>();
+// The launch key and journal ID belong only on requests to this local API.
+export async function localRequest(path: string,method: string,body?: unknown){
+  if(differentJournal)await verifyJournal();
+  const reply=await request(path,method,apiKey,body);
+  const {data}=reply;
+  if(isRecord(data) && typeof data.backupWarning==='string'){
+    // A failed daily snapshot can affect every autosave. Keep its warning
+    // separate from the acknowledged document and show it once per session.
+    const message=data.backupWarning;
+    if(reply.response.ok)delete data.backupWarning;
+    if((reply.response.ok || path==='day-drafts') && !backupWarnings.has(message)){
+      backupWarnings.add(message);
+      window.dispatchEvent(new CustomEvent('backupwarning',{detail:message}));
+    }
+  }
+  return reply;
+}
 
 export function api(path: `${'entries' | 'projects'}/${string}/revisions/list`): Promise<VersionsResponse>;
 export function api(path: 'entries' | `entries/${string}/revisions${'' | `/${number}`}`): Promise<EntriesResponse>;
@@ -209,12 +335,12 @@ export function api(path: `entries/${string}/chapters`): Promise<ChaptersRespons
 export function api(path: 'day-drafts'): Promise<DraftsResponse>;
 export function api(path: 'backup'): Promise<Backup>;
 export function api(path: 'settings'): Promise<Settings>;
+export function api(path: 'badges', method: 'PUT', body: BadgeRecords): Promise<BadgeRecords>;
 export function api(path: 'settings', method: 'PUT', body: Pick<Entry,'goal'|'date'|'revision'>): Promise<SavedGoal>;
-export function api(path: `entries/${string}`, method: 'PUT', body: Entry): Promise<Entry>;
-export function api(path: `projects/${string}`, method: 'PUT', body: ProjectUpdate): Promise<SavedProject>;
+export function api(path: `entries/${string}`, method: 'PUT', body: Entry & {saveId?:string}): Promise<Entry & {settled?:boolean}>;
+export function api(path: `projects/${string}`, method: 'PUT', body: ProjectUpdate & {saveId?:string}): Promise<SavedProject>;
 export function api(path: 'import', method: 'POST', body: ImportBatch): Promise<ImportResponse>;
 export async function api(path: string,method='GET',body?: unknown): Promise<ApiResponse> {
-  if(differentJournal)await verifyJournal();
   // Only the first write can race a goal change on a still-blank day.
   // Keep the precondition out of saved documents and recovery copies.
   let firstGoal: number | undefined;
@@ -225,32 +351,38 @@ export async function api(path: string,method='GET',body?: unknown): Promise<Api
       body={...body,checkGoal:true};
     }
   }
-  const {response,data}=await request(path,method,apiKey,body);
+  const {response,data}=await localRequest(path,method,body);
   if(!response.ok) {
     const message=isRecord(data) && isString(data.error) && data.error;
+    if(response.status===500 && message && isRecord(data) && isString(data.backupWarning))
+      throw new BackupDamage(response.status,message);
     const error=new SaveError(response.status,message||(response.status===409?'A different version was saved on this Mac.':
-      'Wordhoard couldn’t complete the request. Please try again.'));
+      'Wordhoard couldn’t complete the request. Try again.'));
     if(response.status===409){
-      if(!isConflict(data,body))throw new Error('Incomplete save response. Please retry.');
+      if(!isConflict(data,body))throw new Error('Couldn’t confirm the save. Try again.');
       error.conflict=data;
     }else if(response.status===412){
       if(firstGoal===undefined || !isRecord(data) || !integer(data.goal) ||
-        data.goal<1 || data.goal>100000 || data.goal===firstGoal)throw Error('Incomplete goal response. Please retry.');
+        data.goal<1 || data.goal>100000 || data.goal===firstGoal)throw Error('Couldn’t confirm the goal. Try again.');
       error.currentGoal=data.goal;
     }
     throw error;
   }
   if(!isRecord(data))throw new Error('Invalid response from Wordhoard.');
+  if(path==='badges' && validEarned(data.earned))return {earned:data.earned};
   if(path==='settings' && optionalNumber(data.goal)){
     if(method==='GET'){
       const settings: Settings=data.goal===undefined?{}:{goal:data.goal};
-      if(data.moved===true)settings.moved=true;
+      if(data.earned!==undefined){
+        if(!validEarned(data.earned))throw Error('Invalid earned badges.');
+        settings.earned=data.earned;
+      }
       return settings;
     }
     const {goal,entry}=data;
     if(isRecord(body) && integer(goal) && goal===body.goal){
       if(body.revision===0 && entry===null)return {goal,entry};
-      if(body.revision!==0 && isEntry(entry) && entry.date===body.date && entry.goal===goal &&
+      if(body.revision!==0 && isEntry(entry) && entry.date===body.date && (entry.goal===goal || entry.survivors && entry.revision===body.revision) &&
         (entry.revision===body.revision || acknowledges(entry,body)))return {goal,entry};
     }
     throw Error('Couldn’t confirm the new goal.');
@@ -264,13 +396,17 @@ export async function api(path: string,method='GET',body?: unknown): Promise<Api
         if(!isEntry(data.activity) || !acknowledges(data.activity,body.activity))
           throw new Error('Missing or mismatched daily activity in the save response.');
       }
+      if(data.backfilled===true)draftHistory=undefined;
       trackBook(data);
       return data;
     }
   }else if(path==='backup'){
-    const {entries,projects,dayDrafts}=data;
-    if(isList(entries) && entries.every(isEntry) && isList(projects) && projects.every(isProject) &&
-      isList(dayDrafts) && dayDrafts.every(isDayDraft))return {entries,projects,dayDrafts};
+    const {version,entries,projects,dayDrafts,earned,goal,revisions,projectRevisions}=data;
+    if(version===2 && (goal===undefined || (integer(goal) && goal>=1 && goal<=100_000)) &&
+      isList(revisions) && revisions.every(isEntry) && isList(projectRevisions) && projectRevisions.every(isProject) &&
+      isList(entries) && entries.every(isEntry) && isList(projects) && projects.every(isProject) &&
+      isList(dayDrafts) && dayDrafts.every(isDayDraft) && (earned===undefined || validEarned(earned)))
+      return {version,entries,projects,dayDrafts,revisions,projectRevisions,...(goal && {goal}),...(earned && {earned})};
   }else if(path==='day-drafts'){
     if(isList(data.dayDrafts) && data.dayDrafts.every(isDayDraft))return {dayDrafts:data.dayDrafts};
   }else if(path.endsWith('/chapters')){
@@ -290,6 +426,7 @@ export async function importWriting(data: ImportRequest,progress: (batch: number
   const batches=importBatches(data);
   const id=crypto.randomUUID();
   const totals={imported:0,skipped:0,projectsImported:0,projectsSkipped:0,dayDraftsImported:0,dayDraftsSkipped:0};
+  let badgesImported:number|undefined;
   for(const [index,batch] of batches.entries()){
     progress(index+1,batches.length);
     let result;
@@ -307,13 +444,14 @@ export async function importWriting(data: ImportRequest,progress: (batch: number
     totals.projectsSkipped+=result.projectsSkipped;
     totals.dayDraftsImported+=result.dayDraftsImported??0;
     totals.dayDraftsSkipped+=result.dayDraftsSkipped??0;
+    if(result.badgesImported!==undefined)badgesImported=result.badgesImported;
   }
-  return totals;
+  return {...totals,...(badgesImported!==undefined && {badgesImported})};
 }
 // Check the normalized upload against a fresh read, including titles, chapter
 // order, credit and dated text. A matching key alone can belong to another tab.
-export async function checkImport(data: ImportRequest){
-  await loadAll();
+export async function checkImport(data: ImportRequest,priorBadges=new Set(Object.keys(earned)),badgesImported?:number){
+  const prefs=await loadAll();
   const matching:string[]=[], conflicts:string[]=[], missing:string[]=[];
   function check(label:string,present:boolean,same:boolean){
     if(!present)missing.push(label);
@@ -321,42 +459,139 @@ export async function checkImport(data: ImportRequest){
     else matching.push(label);
   }
   for(const {plainText,...day} of data.entries){
+    migrateCredit(day,[]);
     const saved=entries.get(day.date);
-    check(day.date,!!saved && (placeholder(day) || !placeholder(saved)),matches(day,saved));
+    // Restoring the last open day after midnight adds its closing
+    // snapshot. Verify the exact membership against the uploaded text.
+    if(saved?.survivors && !day.survivors)closeEntry(day,data.projects);
+    check(day.date,!!saved && (data.version===2 || placeholder(day) || !placeholder(saved)),matches(day,saved));
   }
-  for(const book of data.projects){
+  for(const original of data.projects){
+    const book=structuredClone(original);
+    migrateCredit(undefined,[book]);
     const saved=projects.get(book.id);
+    if(book.credit && entries.get(book.credit.date)?.survivors && !sameValue(book.bank,saved?.bank))
+      closeDay(book);
     check(book.title,!!saved,matches(book,saved));
   }
-  if(data.dayDrafts?.length){
+  // One fresh snapshot checks all archived bodies, even across a large restore.
+  // An unrelated damaged row can prevent a complete history read even
+  // after the transaction committed and loadAll confirmed the current text.
+  let unverified:string|undefined;
+  function damaged(error:unknown){
+    if(!(error instanceof BackupDamage))throw error;
+    unverified=error.message;
+  }
+  const snapshot=data.revisions?.length || data.projectRevisions?.length?await api('backup').catch(damaged):undefined;
+  if(snapshot){
+    const key=(doc:Entry|Project)=>('date' in doc?doc.date:doc.id)+'/'+doc.revision;
+    const versions=new Map([...snapshot.revisions,...snapshot.projectRevisions].map(doc=>[key(doc),doc]));
+    for(const doc of [...(data.revisions??[]),...(data.projectRevisions??[])]){
+      const saved=versions.get(key(doc));
+      check(('date' in doc?doc.date:doc.title)+' · version '+doc.revision,!!saved,sameValue(doc,saved));
+    }
+  }
+  if(data.goal!==undefined){
+    if(prefs.goal===undefined)missing.push('Daily goal');
+    else if(data.goal===prefs.goal)matching.push('Daily goal');
+  }
+  const history=snapshot || (data.dayDrafts?.length?await api('day-drafts').catch(damaged):undefined);
+  if(history && data.dayDrafts?.length){
     const key=(d: DayDraft)=>d.date+'/'+d.projectId+'/'+d.chapterId;
     // Early Mac drafts also stored chapter counters. Compare the supported
     // draft fields on both sides, including the full text and timestamp.
-    const fields=({date,projectId,chapterId,projectTitle,title,text,updatedAt}: DayDraft)=>
-      ({date,projectId,chapterId,projectTitle,title,text,updatedAt});
-    const drafts=new Map((await api('day-drafts')).dayDrafts.map(d=>[key(d),d]));
+    const fields=['date','projectId','chapterId','projectTitle','title','text','updatedAt','projectWords',...chapterFields] as const;
+    const drafts=new Map(history.dayDrafts.map(d=>[key(d),d]));
     for(const draft of data.dayDrafts){
       const saved=drafts.get(key(draft));
-      check([draft.date,draft.projectTitle,draft.title].join(' · '),!!saved,!!saved && sameValue(fields(draft),fields(saved)));
+      check([draft.date,draft.projectTitle,draft.title].join(' · '),!!saved,!!saved && fields.every(k=>sameValue(draft[k],saved[k])));
     }
   }
-  return {matching,conflicts,missing};
+  let verified=0, existing=0;
+  for(const [key,date] of Object.entries(data.earned??{})){
+    const label='Badge · '+key;
+    if(!prefs.earned || !Object.hasOwn(prefs.earned,key)){missing.push(label);continue;}
+    matching.push(label);
+    verified++;
+    if(priorBadges.has(key) || prefs.earned[key]!==date)existing++;
+  }
+  // Only the transaction sees concurrent awards with the very same date.
+  // After a lost reply fall back to the names and dates we can verify.
+  const restored=badgesImported!==undefined && badgesImported<=verified?badgesImported:verified-existing;
+  return {matching,conflicts,missing,...(unverified && {unverified}),...(verified && {badges:{restored,retained:verified-restored}}),
+    ...(data.goal!==undefined && prefs.goal!==data.goal && {keptGoal:prefs.goal})};
+}
+export async function saveEarned(additions:Earned){
+  const saved=await api('badges','PUT',{earned:additions});
+  if(Object.keys(additions).some(key=>!Object.hasOwn(saved.earned,key)))throw Error('Missing earned badges.');
+  Object.assign(earned,saved.earned);
+}
+// Save status describes the live editor. This event carries the separate
+// request snapshot that actually reached disk, including intermediate saves.
+export class SavedRevision extends Event {
+  readonly entry: Entry | null;
+  readonly project: Project | null;
+  constructor(entry:Entry | null,project:Project | null){
+    super('savedrevision');
+    this.entry=entry;
+    this.project=project;
+  }
+}
+// Past days are immutable between journal loads. The badge worker overlays
+// fresh chapter credit and prose from the current books after each save.
+let draftHistory:{today:string,drafts:Promise<DayDraft[]>}|undefined;
+export function badgeDrafts(today:string){
+  if(draftHistory?.today===today)return draftHistory.drafts;
+  const drafts=api('day-drafts').then(data=>data.dayDrafts).catch(error=>{
+    if(!(error instanceof BackupDamage) && draftHistory?.drafts===drafts)draftHistory=undefined;
+    throw error;
+  });
+  draftHistory={today,drafts};
+  return drafts;
 }
 async function readAll(){
   const protocol=globalThis.location?.protocol;
   if(!journalId && (protocol==='http:' || protocol==='wordhoard:')){
     await verifyJournal();
-    if(apiKey)try{sessionStorage.setItem('ink:launch',apiKey);}catch{}
+    persistLaunchKey();
   }
   const [days,books,prefs]=await Promise.all([api('entries'),api('projects'),api('settings')]);
+  // Never pick a winner by load order if an older store returns a damaged ID.
+  const seen=new Set<string>(),duplicates=new Set<string>();
+  for(const {id} of books.projects){
+    if(seen.has(id))duplicates.add(id);
+    seen.add(id);
+  }
+  if(duplicates.size){
+    books.projects=books.projects.filter(p=>!duplicates.has(p.id));
+    window.dispatchEvent(new CustomEvent('backupwarning',{detail:'Some manuscripts share an ID. Wordhoard left them unopened.'}));
+  }
   return ()=>{
     goal=prefs.goal||750;
-    entries.clear(); projects.clear(); savedText.clear();
-    days.entries.forEach(e=>entries.set(e.date,e));
+    Object.assign(earned,prefs.earned);
+    draftHistory=undefined;
+    entries.clear(); projects.clear(); savedChapters.clear();
+    days.entries.forEach(e=>{migrateCredit(e,[]);entries.set(e.date,e);});
+    migrateCredit(undefined,books.projects);
     books.projects.forEach(p=>{projects.set(p.id,p);trackBook(p);});
+    window.dispatchEvent(new Event('journalloaded'));
     return prefs;
   };
 }
+// Close the saved projection even if the writer leaves the new day
+// blank. A pending composition or autosave must reach disk first.
+export async function finishDay(entry:Entry){
+  if(entry.survivors || entry.tokens===undefined && !Object.keys(entry.manuscripts??{}).some(id=>id!=='legacy'))return;
+  closeEntry(entry,projects.values());
+  // A queued old-day save carries the closing snapshot with the last
+  // keystroke. Never race it with a separate request for the prior text.
+  if(dirty() || !entry.revision)return;
+  const {response,data}=await localRequest('entries/'+entry.date+'/close','PUT',{});
+  if(!response.ok || !isRecord(data) || !validWordSet(data.survivors))
+    throw Error('Couldn’t confirm the day’s final count. Wordhoard will check again on the next save.');
+  entry.survivors=data.survivors;
+}
+
 export async function loadAll(){
   const publish=await readAll();
   return publish();
@@ -367,9 +602,7 @@ export function entryFor(date=iso()){
     entry={...blankEntry(date),goal};
     entries.set(date,entry);
   }
-  // Keep reads used for backup and import comparisons faithful to disk.
-  // Seed only the day the writer is opening, before its first edit.
-  if(date===iso() && entry.entered===undefined)migrateCredit(entry,projects.values());
+  if(!entry.origins)migrateCredit(entry,[]);
   return entry;
 }
 let changingGoal: Promise<void> | undefined;
@@ -379,7 +612,7 @@ export async function setGoal(n: number,day=iso()) {
   try{await changingGoal;}finally{changingGoal=undefined;}
 }
 function applyGoal(entry: Entry,n: number){
-  if(entry.goal===n)return;
+  if(entry.survivors || entry.goal===n)return;
   // The old timestamp measured a different target. A recorded peak can
   // still earn the new goal, but can't say exactly when it was crossed.
   entry.goal=n;
@@ -399,25 +632,65 @@ async function saveGoal(n: number,live: Entry){
     if(!revision || !current || !matches(expected,current) || (await api('settings')).goal!==n)throw error;
     saved=current;
   }
-  if(saved && (saved.revision!==revision+Number(change) ||
+  if(saved && !saved.survivors && (saved.revision!==revision+Number(change) ||
       (change && (saved.completedAt!=null || saved.timeTo750Ms!=null || saved.breaksAtGoal!=null))))
     throw Error('Couldn’t confirm today’s goal.');
   goal=n;
+  if(saved?.survivors)live.survivors=saved.survivors;
   applyGoal(live,n);
-  if(saved)stamp(live,saved);
+  if(saved){
+    stamp(live,saved);
+    window.dispatchEvent(new SavedRevision(saved,null));
+  }
   if(pending)cache(true);
+  notify();
 }
 // A pending operation keeps live object references. Each request serializes at
-// send time. Only copy revision metadata back, never replace newer editor text.
+// send time. A reply must never replace newer editor text.
 export interface Pending {
   project: Project | null
   entry: Entry | null
   editedChapter: string | null
   editedChapters?: string[]
+  joinedChapter?: string
   staged?: boolean
 }
 interface Recovery extends Pending { when: number, key: string, retained: boolean }
-interface Attempt { live: Pending, sent: Pending }
+interface Attempt { live: Pending, sent: Pending, size?: number, saveId:string, provisional:boolean }
+// Measure the live chapters while the editor's count cache is still valid.
+// Freeze the size with the text so retries and midnight saves agree.
+function capture(live: Pending): Attempt {
+  const size=live.project && live.entry?projectSize(live.project):undefined;
+  const {project,entry,...pending}=live;
+  const sent:Pending={...structuredClone(pending),entry:null,project:null};
+  if(entry){
+    // Like chapter ranges, these are replaced as a unit. Copy only the
+    // mutable counters, manuscript shares and timeline for a retry.
+    const {origins,ids,live,survivors,...fields}=entry;
+    const copy:Entry=structuredClone(fields);
+    sent.entry=copy;
+    if(origins)copy.origins=origins;
+    if(ids)copy.ids=ids;
+    if(live)copy.live=live;
+    if(survivors)copy.survivors=survivors;
+  }
+  if(project){
+    const {bank,chapters,...metadata}=project;
+    const book:Project={...structuredClone(metadata),chapters:chapters.map(c=>{
+      const {origins,ids,sources,credit,tokens,...fields}=c;
+      const copy:Chapter=structuredClone(fields);
+      if(origins!==undefined)copy.origins=origins;
+      if(ids)copy.ids=ids;
+      if(tokens!==undefined)copy.tokens=tokens;
+      if(sources)copy.sources=sources;
+      if(credit)copy.credit={...credit};
+      return copy;
+    })};
+    if(bank)book.bank=bank;
+    sent.project=book;
+  }
+  return {live,sent,size,saveId:crypto.randomUUID(),provisional:!!live.entry && holdingProgress(live.entry)};
+}
 let pending: Pending | null=null, writing: Promise<boolean> | null=null;
 // The editor can cross midnight while a save is still in flight. Freeze the
 // old prose for its dated draft, retaining live references for revision stamps.
@@ -425,7 +698,7 @@ const earlierDays: (Attempt & {key:string})[]=[];
 export function endWritingDay(){
   if(!pending)return;
   cache(true);
-  earlierDays.push({live:pending,sent:structuredClone(pending),key:draftKey});
+  earlierDays.push({...capture(pending),key:draftKey});
   pending=null;
   draftKey=newDraftKey();
   lastCache=0;
@@ -441,7 +714,7 @@ const notify=()=>window.dispatchEvent(new Event('savestate'));
 const newDraftKey=()=>'draft-'+crypto.randomUUID();
 let draftKey=newDraftKey();
 export function keepDictation(entry:Entry){
-  return remember(newDraftKey(),{entry,when:Date.now(),journalId,retained:true});
+  return keepDraft(newDraftKey(),{entry,project:null,editedChapter:null});
 }
 // Each live draft holds its own Web Lock, including an unsaved previous
 // day. The browser releases it even when the tab exits without pagehide.
@@ -474,6 +747,27 @@ function largeBook(project: Project) {
   let chars=0;
   return project.chapters.some(c=>(chars+=c.text.length)>=65536);
 }
+// Retained drafts must stand on their own. Only the active tab's compact
+// cache can borrow unchanged chapters from its acknowledged baseline.
+function proseOnly(key:string,draft:Pending,when:number,retained=false){
+  const {entry,project:book}=draft;
+  const saved=!retained && book?savedChapters.get(book.id):undefined;
+  const keepText=writing || unconfirmed || earlierDays.length?draft.editedChapter:null;
+  const prose={...draft,when,journalId,compact:true,...(retained && {retained}),
+    entry:entry && {date:entry.date,title:entry.title,text:entry.text,revision:entry.revision,updatedAt:entry.updatedAt},
+    project:book && {id:book.id,kind:book.kind,title:book.title,archived:book.archived,
+      target:isProjectTarget(book.target)?book.target:undefined,
+      revision:book.revision,updatedAt:book.updatedAt,chapters:book.chapters.map(({id,title,text})=>
+        ({id,title,text:id===keepText || saved?.get(id)?.text!==text?text:undefined}))}};
+  if(remember(key,prose))return true;
+  if(!prose.project?.target)return false;
+  prose.project.target=undefined;
+  return remember(key,prose);
+}
+function keepDraft(key:string,draft:Pending){
+  const when=Date.now();
+  return remember(key,{...draft,when,journalId,retained:true}) || proseOnly(key,draft,when,true);
+}
 function cache(immediate=false) {
   const now=Date.now(), book=pending?.project;
   const wait=CACHE_INTERVAL-(now-lastCache);
@@ -491,16 +785,40 @@ function cache(immediate=false) {
   lastCache=now;
   holdDraft(draftKey);
   const draft={...pending,when:now,journalId};
-  if(remember(draftKey,draft) || !book)return;
+  // Undo can match the last acknowledgement while an earlier edit is
+  // still on its way to disk, or already there with a lost reply.
+  const keepText=writing || unconfirmed || earlierDays.length?draft.editedChapter:null;
+  // Local recovery and HTTP autosave serialize the same manuscript. Reuse
+  // the immutable runs for both, even when local storage is nearly full.
+  try{
+    const {project,entry,...fields}=draft;
+    const page=entry?fitWriting(entry,pageLimit).json:'null';
+    const manuscript=project?fitWriting(project,requestLimit,manuscriptJSON).json:'null';
+    const json=JSON.stringify(fields).slice(0,-1)+',"entry":'+page+',"project":'+manuscript+'}';
+    localStorage.setItem('ink:'+draftKey,json);
+    return;
+  }catch{}
 
   // If the whole manuscript exceeds the browser quota, retain all changed
   // chapters plus their order, headings, credit and the associated daily entry.
   // Never truncate the live draft, even when storage is entirely unavailable.
-  const baseline=savedText.get(book.id);
-  if(!baseline)return;
-  const chapters=book.chapters.map(({text,...chapter})=>
-    baseline.get(chapter.id)===text?chapter:{...chapter,text});
-  remember(draftKey,{...draft,compact:true,project:{...book,chapters}});
+  const baseline=book && savedChapters.get(book.id);
+  if(!book || !baseline)return proseOnly(draftKey,draft,now);
+  const chapters=book.chapters.map(chapter=>{
+    if(chapter.id===keepText)return chapter;
+    const saved=baseline.get(chapter.id);
+    if(saved?.text!==chapter.text || !sameValue(saved.ids,chapter.ids) ||
+        !sameValue(saved.origins,chapter.origins) || !sameValue(saved.sources,chapter.sources) ||
+        !sameValue(saved.tokens,chapter.tokens) || !sameValue(saved.credit?.live,chapter.credit?.live) || !rangeKeys.every(key=>sameValue(saved[key],chapter[key])))return chapter;
+    const {text,origins,sources,ids,tokens,...metadata}=chapter;
+    if(metadata.credit?.live){
+      metadata.credit={...metadata.credit};
+      delete metadata.credit.live;
+    }
+    for(const key of rangeKeys)delete metadata[key];
+    return metadata;
+  });
+  if(!remember(draftKey,{...draft,compact:true,project:{...book,chapters}}))proseOnly(draftKey,draft,now);
 }
 function cacheAndFlush(){
   if(!dirty())return;
@@ -528,12 +846,33 @@ export function drafts() {
       if(earlierDays.some(day=>'ink:'+day.key===k))continue;
       const d=read(k.slice(4));
       if(!isRecord(d) || !integer(d.when) || (d.journalId!==undefined && d.journalId!==journalId))continue;
-      const p=d.project??null, e=d.entry??null;
-      if(d.compact && isRecord(p) && isString(p.id) && isList(p.chapters)) {
-        const base=savedText.get(p.id);
-        for(const c of p.chapters) if(isRecord(c) && isString(c.id))c.text??=base?.get(c.id)??'';
+      const {entry,project}=d;
+      if(d.compact && isRecord(project) && isString(project.id) && isList(project.chapters)) {
+        const base=savedChapters.get(project.id);
+        for(const c of project.chapters) if(isRecord(c) && isString(c.id) && c.text==null){
+          // Older compact drafts kept ranges even when omitting the text.
+          // Another window may have shortened or removed this chapter.
+          delete c.origins;
+          delete c.sources;
+          delete c.ids;
+          delete c.tokens;
+          for(const key of rangeKeys)delete c[key];
+          Object.assign(c,copyText(base?.get(c.id)??{text:''}));
+        }
       }
-      if((p!==null && !isProject(p)) || (e!==null && !isEntry(e)) || (!p && !e))continue;
+      // Recovery only needs the writer's prose. A damaged run or counter
+      // must never hide the journal page or the accompanying manuscript.
+      const e=isEntry(entry)?entry:isRecord(entry) && isString(entry.date) && isString(entry.text)?
+        {...blankEntry(entry.date),text:entry.text,origins:uniform(entry.text,'pasted'),title:isString(entry.title)?entry.title:'',
+          revision:integer(entry.revision)?entry.revision:0,updatedAt:integer(entry.updatedAt)?entry.updatedAt:0}:null;
+      let p=isProject(project)?project:null;
+      if(!p && isRecord(project) && isList(project.chapters)){
+        const {id,title,kind,archived,revision,updatedAt,chapters,target}=project;
+        const prose={id,title,kind,archived,revision,updatedAt,...(isProjectTarget(target) && {target}),chapters:chapters.map(c=>
+          isRecord(c)?{id:c.id,title:c.title,text:c.text}:c)};
+        if(isProject(prose))p=prose;
+      }
+      if(!p && !e)continue;
       const book=p && projects.get(p.id), day=e && entries.get(e.date);
       if(d.retained || !matches(p,book) || !matches(e,day))list.push({project:p,entry:e,key:k,when:d.when,retained:d.retained===true,
         editedChapter:isString(d.editedChapter)?d.editedChapter:null});
@@ -549,8 +888,7 @@ export function drafts() {
 export async function reopenSaved(discard=false){
   const publish=await readAll();
   if(!discard){
-    const keep=(key:string,draft:Pending)=>remember(key,{...draft,when:Date.now(),journalId,retained:true});
-    if((pending && !keep(draftKey,pending)) || earlierDays.some(day=>!keep(day.key,day.sent)))return false;
+    if((pending && !keepDraft(draftKey,pending)) || earlierDays.some(day=>!keepDraft(day.key,day.sent)))return false;
     for(const key of heldDrafts.keys())releaseDraft(key);
     earlierDays.length=0;
     draftKey=newDraftKey();
@@ -607,7 +945,7 @@ export function mark(project: Project | null,entry: Entry | null=null,editedChap
 }
 // A chapter operation can finish on a timer or at Quit. Its callback stays
 // separate from the serializable draft and the frozen copy used for retries.
-interface ChapterResult { finish(error?: SaveError):void, deleting:boolean }
+interface ChapterResult { finish(error?: SaveError):void, deleting:boolean, joinedChapter?:string }
 let chapterResult: ChapterResult | undefined;
 // Dialog edits use the same retry and recovery path, but only replace the
 // displayed objects after confirmation. The staged copy owns its generated IDs.
@@ -615,7 +953,7 @@ export function stage(document: Project | Entry, activity?: Entry, editedChapter
   if(dirty())throw new Error('Save the current document before switching.');
   chapterResult=result;
   pending={staged:true,editedChapter:null,project:'chapters' in document?document:null,
-    entry:'date' in document?document:activity??null,editedChapters};
+    entry:'date' in document?document:activity??null,editedChapters,joinedChapter:result?.joinedChapter};
   cache(true);
   notify();
 }
@@ -631,6 +969,46 @@ export function pendingDrafts(){
   if(pending)list.push(pending);
   return list;
 }
+// A stale tab can legitimately save prose with an identity another book
+// now owns. Publish the store's projection to badge history and to the live
+// editor, keeping both editor references and any newer input intact.
+function settledRevision(live:Pending,sent:Pending,book:Project|null,page:Entry|null){
+  if(sent.entry && (!page || sent.entry.text!==page.text || sent.entry.title!==page.title) ||
+      sent.project && (!book || sent.project.title!==book.title || sent.project.chapters.length!==book.chapters.length ||
+        sent.project.chapters.some((c,i)=>{
+          const saved=book.chapters[i];
+          return c.id!==saved?.id || c.text!==saved.text || c.title!==saved.title;
+        })))throw Error('Couldn’t confirm the saved text.');
+  const current=matches(sent.entry,live.entry) && matches(sent.project,live.project);
+  function update(target:Chapter|Entry|Project,source:Chapter|Entry|Project){
+    for(const key of Object.keys(target))if(!Object.hasOwn(source,key))Reflect.deleteProperty(target,key);
+    Object.assign(target,source);
+  }
+  if(page && sent.entry){
+    // The next input mutates the live timeline and manuscript subtotals.
+    // Keep those separate from the confirmed revision queued for badges.
+    if(current && live.entry)update(live.entry,structuredClone(page));
+    update(sent.entry,page);
+  }
+  if(book && sent.project){
+    if(current && live.project){
+      const chapters=live.project.chapters;
+      // Runs and bank offsets are immutable. Reuse them on settlement so
+      // cutting one word doesn't evict the rest of the novel from cache.
+      for(const [id,offsets] of Object.entries(live.project.bank??{}))
+        if(book.bank && sameValue(book.bank[id],offsets))book.bank[id]=offsets;
+      chapters.forEach((c,i)=>{
+        const chapter=book.chapters[i];
+        if(chapter && !sameValue(c,chapter))update(c,chapter);
+      });
+      update(live.project,{...book,chapters});
+    }
+    update(sent.project,book);
+  }
+  draftHistory=undefined;
+  if(current)window.dispatchEvent(new Event('creditsettled'));
+}
+
 function stamp(target: Version,from: Version){target.revision=from.revision;target.updatedAt=from.updatedAt;}
 export async function flush(recheck=false): Promise<boolean> {
   // A queued edit to today's writing must use the goal transaction's revision.
@@ -643,7 +1021,7 @@ export async function flush(recheck=false): Promise<boolean> {
     let retriedGoal=false;
     while(dirty()) {
       clearTimeout(debounce);clearTimeout(deadline);deadline=undefined;
-      const attempt: Attempt | null=unconfirmed??earlierDays[0]??(pending && {live:pending,sent:structuredClone(pending)});
+      const attempt: Attempt | null=unconfirmed??earlierDays[0]??(pending && capture(pending));
       if(!attempt)break;
       const {live,sent}=attempt;
       const {project,entry,editedChapter,editedChapters}=sent;
@@ -654,30 +1032,44 @@ export async function flush(recheck=false): Promise<boolean> {
         if(retryPending && globalThis.location?.protocol==='http:')await verifyJournal();
         retryPending=false;
         if(project) {
-          const payload: ProjectUpdate=entry?{...project,activity:entry}:project;
+          const payload: ProjectUpdate={...project};
+          if(entry)payload.activity=entry;
           if(editedChapter)payload.editedChapter=editedChapter;
           if(editedChapters)payload.editedChapters=editedChapters;
-          const saved=await api(`projects/${project.id}`,'PUT',payload);
-          if(live.staged){
-            const {activity,...book}=saved;
-            if(!matches(project,book) || !matches(entry,activity))throw Error('Couldn’t confirm the manuscript contents.');
+          if(sent.joinedChapter)payload.joinedChapter=sent.joinedChapter;
+          if(attempt.size!==undefined)payload.projectSize=attempt.size;
+          const saved=await api(`projects/${project.id}`,'PUT',{...payload,saveId:attempt.saveId});
+          if(live.staged || saved.settled){
+            const {activity,backfilled,settled,...book}=saved;
+            if(settled)settledRevision(live,sent,book,activity??null);
+            else if(!matches(project,book) || !matches(entry,activity))throw Error('Couldn’t confirm the manuscript contents.');
           }
           if(live.entry && saved.activity)stamp(live.entry,saved.activity);
           if(live.project)stamp(live.project,saved);
-        } else if(entry && live.entry)stamp(live.entry,await api(`entries/${entry.date}`,'PUT',entry));
+        } else if(entry && live.entry){
+          const saved=await api(`entries/${entry.date}`,'PUT',{...entry,saveId:attempt.saveId});
+          if(saved.settled){
+            const {settled,...page}=saved;
+            settledRevision(live,sent,null,page);
+          }
+          stamp(live.entry,saved);
+        }
       }catch(error) {
         if(error instanceof SaveError && error.currentGoal!==undefined && live.entry){
           // Neither half was written. Rebuild from the live draft so edits
           // made while waiting also use the newly confirmed goal.
           unconfirmed=null;
           goal=error.currentGoal;
+          // Staged changes report goal crossings only after a confirmed save.
+          const incomplete=!live.staged && !done(live.entry);
           applyGoal(live.entry,goal);
           const first=earlierDays[0];
           if(first?.live.entry===live.entry && first.sent.entry)applyGoal(first.sent.entry,goal);
           const original=entries.get(live.entry.date);
           if(original && !original.revision && original!==live.entry)applyGoal(original,goal);
           cache(true);
-          window.dispatchEvent(new Event('goalupdated'));
+          const reached=incomplete && done(live.entry)?live.entry.date:undefined;
+          window.dispatchEvent(new CustomEvent('goalupdated',{detail:reached}));
           if(!retriedGoal){retriedGoal=true;continue;}
         }
         // A retry can get a 409 after the server committed but the reply was
@@ -704,9 +1096,20 @@ export async function flush(recheck=false): Promise<boolean> {
           if(!canReopen() && (!live.staged || chapterResult) && !(error instanceof SaveError && error.currentGoal))retry=setTimeout(flush,6000);
           return false;
         }
-        if(live.project && current.project){stamp(live.project,current.project);trackBook(current.project);}
+        if(live.project && current.project){
+          stamp(live.project,current.project);
+          trackBook(current.project);
+          // A lost acknowledgement may have included a credit backfill.
+          draftHistory=undefined;
+        }
         if(live.entry && current.entry)stamp(live.entry,current.entry);
       }
+      // Structural changes can remove a dated chapter from the cache.
+      // Normal typing is covered by the live chapter's dated credit.
+      if(project && (live.staged || entry && entry.date!==draftHistory?.today))draftHistory=undefined;
+      if(entry && live.entry)stamp(entry,live.entry);
+      if(project && live.project)stamp(project,live.project);
+      if(!attempt.provisional)window.dispatchEvent(new SavedRevision(entry,project));
       unconfirmed=null;
       retriedGoal=false;
       if(live.staged){

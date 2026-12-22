@@ -1,1 +1,30 @@
-[{"name": "write", "width": 1180, "height": 980, "steps": ["localStorage.setItem('ink:style',JSON.stringify({theme:'day'}));location.reload()"], "wait": 2500}, {"name": "book", "width": 1180, "height": 980, "fresh": false, "steps": ["document.querySelector('[data-go=library]').click()", "document.querySelector('.book-row [data-action=open]').click()"]}, {"name": "craft", "width": 1180, "height": 980, "fresh": false, "steps": ["document.querySelector('[data-go=stats]').click()", "[...document.querySelectorAll('.ins-tabs button')].find(b=>b.textContent.trim()==='Craft').click()", "(()=>{const s=document.querySelector('.ins-view select');const o=[...s.options].find(o=>o.textContent.includes('Glass'));s.value=o.value;s.dispatchEvent(new Event('change',{bubbles:true}));return o.value})()"], "wait": 2500}, {"name": "write-night", "width": 1180, "height": 980, "steps": ["localStorage.setItem('ink:style',JSON.stringify({theme:'night'}));location.reload()"], "wait": 2500}, {"name": "reset", "width": 1180, "height": 980, "steps": ["localStorage.setItem('ink:style',JSON.stringify({theme:'day'}));1"], "wait": 300}]
+[
+  {
+    "name": "write", "width": 1180, "height": 980,
+    "steps": ["document.activeElement.blur(); scrollTo(0, 0)"]
+  },
+  {
+    "name": "book", "width": 1180, "height": 980, "fresh": false,
+    "steps": [
+      "document.querySelector('[data-go=library]').click()",
+      "document.querySelector('.book-row [data-action=open]').click()",
+      "document.activeElement.blur(); scrollTo(0, 0)"
+    ]
+  },
+  {
+    "name": "craft", "width": 1180, "height": 980, "fresh": false, "wait": 2500,
+    "steps": [
+      "document.querySelector('[data-go=stats]').click()",
+      "document.querySelector('.ins-tabs [data-do=craft]').click()",
+      "(()=>{const s=document.querySelector('[data-change=source]');s.value=[...s.options].find(o=>o.textContent==='The Glass Orchard').value;s.dispatchEvent(new Event('change',{bubbles:true}))})()",
+      "document.activeElement.blur(); scrollTo(0, 0)"
+    ]
+  },
+  {
+    "name": "write-night", "width": 1180, "height": 980, "wait": 2500,
+    "steps": [
+      "localStorage.setItem('ink:theme',JSON.stringify('night'));location.reload()",
+      "document.activeElement.blur(); scrollTo(0, 0)"
+    ]
+  }
+]

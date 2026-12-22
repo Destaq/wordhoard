@@ -1,8 +1,21 @@
 import Foundation
 import Network
 
+typealias SpotifyCallback = @Sendable (Request) async -> Response
+
 @MainActor
-final class Loopback {
+protocol SpotifyListener: AnyObject, Sendable {
+    func startSpotify(port: UInt16, _ callback: @escaping SpotifyCallback) async throws
+    func stop()
+}
+
+private enum Endpoint: Sendable {
+    case app(WebService, HTTPSession)
+    case callback(@MainActor @Sendable (Request, NWConnection) async -> Response)
+}
+
+@MainActor
+final class Loopback: SpotifyListener {
     nonisolated static let port: UInt16 = 7517
     nonisolated static let url = URL(string: "http://127.0.0.1:\(port)/")!
 
@@ -11,27 +24,43 @@ final class Loopback {
     private var clients: [ObjectIdentifier: NWConnection] = [:]
 
     func start(_ service: WebService) async throws -> URL {
+        let session = HTTPSession(port: Self.port)
+        try await bind(.init(rawValue: Self.port)!, .app(service, session))
+        return session.launchURL
+    }
+
+    // Keep this socket alive to send the result. Only the callback with
+    // the current state should stop the listener and its other clients.
+    func startSpotify(port: UInt16, _ callback: @escaping SpotifyCallback) async throws {
+        let endpoint = Endpoint.callback { [weak self] request, client in
+            guard let self, clients.removeValue(forKey: ObjectIdentifier(client)) != nil else { return .forbidden }
+            return await callback(request)
+        }
+        try await bind(.init(rawValue: port)!, endpoint)
+    }
+
+    private func bind(_ port: NWEndpoint.Port, _ endpoint: Endpoint) async throws {
         guard listener == nil else { throw NWError.posix(.EADDRINUSE) }
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .init(rawValue: Self.port)!)
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
         parameters.allowLocalEndpointReuse = false
         let server = try NWListener(using: parameters)
-        let session = HTTPSession(port: Self.port)
         listener = server
 
         // Both handlers run on the main queue. Only load the page once our
         // own listener has successfully bound this exact local endpoint.
-        try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             startup = continuation
             server.stateUpdateHandler = { [weak self, weak server] state in
                 MainActor.assumeIsolated {
                     guard let self, let server, self.listener === server else { return }
                     switch state {
-                    case .ready where server.port?.rawValue == Self.port:
+                    case .ready:
+                        guard server.port == port
+                        else { return self.close(NWError.posix(.EADDRNOTAVAIL)) }
                         self.startup?.resume()
                         self.startup = nil
-                    case .ready: self.close(NWError.posix(.EADDRNOTAVAIL))
                     case .failed(let error): self.close(error)
                     case .waiting(let error) where self.startup != nil: self.close(error)
                     case .cancelled: self.stop()
@@ -43,15 +72,14 @@ final class Loopback {
                 MainActor.assumeIsolated {
                     guard let self, let server, self.listener === server, self.clients.count < 16
                     else { return client.cancel() }
-                    self.accept(client, service: service, session: session)
+                    self.accept(client, endpoint: endpoint)
                 }
             }
             server.start(queue: .main)
         }
-        return session.launchURL
     }
 
-    private func accept(_ client: NWConnection, service: WebService, session: HTTPSession) {
+    private func accept(_ client: NWConnection, endpoint: Endpoint) {
         let id = ObjectIdentifier(client)
         clients[id] = client
         client.start(queue: .global(qos: .userInitiated))
@@ -60,7 +88,7 @@ final class Loopback {
             client.cancel()
         }
         Task {
-            await HTTPExchange(connection: client, session: session).run(service)
+            await HTTPExchange(connection: client).run(endpoint)
             timeout.cancel()
             client.cancel()
             clients[id] = nil
@@ -113,7 +141,6 @@ extension Request {
 // the UI thread, including when the browser holds the database write lock.
 private struct HTTPExchange: Sendable {
     let connection: NWConnection
-    let session: HTTPSession
 
     private func receive(_ limit: Int) async throws -> (Data, Bool) {
         try await withCheckedThrowingContinuation { continuation in
@@ -124,7 +151,7 @@ private struct HTTPExchange: Sendable {
         }
     }
 
-    func run(_ service: WebService) async {
+    func run(_ endpoint: Endpoint) async {
         var headOnly = false
         do {
             var buffer = Data()
@@ -145,7 +172,14 @@ private struct HTTPExchange: Sendable {
             }
             let request = try Request(httpHead: buffer[..<end.lowerBound])
             headOnly = request.method == "HEAD"
-            if let reply = session.check(request) { return await send(reply, headOnly: headOnly) }
+            let service: WebService
+            switch endpoint {
+            case .callback(let handle):
+                return await send(await handle(request, connection), headOnly: headOnly)
+            case .app(let app, let session):
+                if let reply = session.check(request) { return await send(reply, headOnly: headOnly) }
+                service = app
+            }
             let length = try request.expectedBodySize.get()
             var body = request.write == nil ? Data() : Data(buffer[end.upperBound...])
             guard body.count <= length else { throw Response.invalid }
@@ -158,11 +192,7 @@ private struct HTTPExchange: Sendable {
                 complete = final
                 body.append(chunk)
             }
-            let response = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async { [body] in
-                    continuation.resume(returning: service.respond(to: request, body: body))
-                }
-            }
+            let response = await service.webResponse(to: request, body: body)
             await send(response, headOnly: headOnly)
         } catch let response as Response {
             await send(response, headOnly: headOnly)
@@ -173,9 +203,9 @@ private struct HTTPExchange: Sendable {
 
     private func send(_ response: Response, headOnly: Bool) async {
         let reason = [
-            200: "OK", 206: "Partial Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+            200: "OK", 206: "Partial Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
             409: "Conflict", 412: "Precondition Failed", 413: "Content Too Large", 415: "Unsupported Media Type",
-            416: "Range Not Satisfiable", 500: "Internal Server Error"
+            416: "Range Not Satisfiable", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"
         ][response.status] ?? "Error"
         var header = "HTTP/1.1 \(response.status) \(reason)\r\nConnection: close\r\n"
         for (name, value) in response.headers { header += "\(name): \(value)\r\n" }

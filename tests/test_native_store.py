@@ -1,6 +1,6 @@
 """Build with desktop/build.sh --test before running this compatibility test."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing
 from datetime import date, datetime, time as clock, timedelta
 from email.message import Message
 from io import BytesIO
@@ -23,13 +23,13 @@ import server
 DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 BINARY = DESKTOP / "build/Wordhoard.app/Contents/MacOS/Wordhoard"
 DESKTOP_TESTS = DESKTOP / "build/tests"
-requires_swap = unittest.skipUnless(sys.platform == "darwin", "Requires macOS renamex_np")
 DAY = "2024-02-29"
 ENTRY = "/api/entries/" + DAY
 BOOK_ID = "64f81d73-dff9-4442-8ab3-60913d25cb5d"
 BOOK = "/api/projects/" + BOOK_ID
 ONE = {"id": "a35466c2-8db4-48ef-bcdb-c825017b8648", "title": "Úvod", "text": "Řeka 🦦", "written": 1}
 TWO = {"id": "4a7b315f-70de-4b87-912d-46ea36520370", "title": "", "text": "二"}
+EMPTY_BACKUP = dict(version=2, entries=[], projects=[], dayDrafts=[], revisions=[], projectRevisions=[])
 READS = [
     "/api/settings", "/api/entries", "/api/projects", "/api/day-drafts", "/api/backup",
     ENTRY + "/chapters", ENTRY + "/revisions", BOOK + "/revisions",
@@ -74,36 +74,16 @@ class DataFolderTest(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.user = Path(root.name).resolve()
         self.env = {"HOME": str(self.user)}
-        support = self.user / "Library/Application Support"
-        self.old = support / server.LEGACY_FOLDER
-        self.home = support / "Wordhoard"
+        self.home = self.user / "Library/Application Support/Wordhoard"
         self.db = "journal.sqlite3"
 
     def command(self):
-        # A running application can keep a real SQLite transaction open in the parent process.
         return [sys.executable, "-B", "-c", """
-import errno, os, server
+import server
 from pathlib import Path
 server.PUBLIC = Path.home() / "public"
-if os.environ.get("RACE_LEGACY"):
-    symlink = os.symlink
-    def race(target, path):
-        path.mkdir(mode=0o700)
-        symlink(target, path)
-    os.symlink = race
-if os.environ.get("PAUSE_SWAP"):
-    swap = server.swap_folders
-    def paused_swap(old, home):
-        print("pending", flush=True)
-        if input() != "swap":
-            raise OSError(errno.ENOTSUP, "Swap unsupported")
-        swap(old, home)
-        print("swapped", flush=True)
-        input()
-    server.swap_folders = paused_swap
 journal = server.open_journal()
-print(server.dumps([str(journal.home), journal.settings(),
-                    journal.settings(include_notice=True), journal.settings(include_notice=True)]))
+print(server.dumps([str(journal.home), journal.settings()]))
 """]
 
     def run_command(self, command):
@@ -111,67 +91,43 @@ print(server.dumps([str(journal.home), journal.settings(),
 
     def opened(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
-        home, plain, first, second = json.loads(result.stdout)
-        self.assertNotIn("moved", plain)
-        moved = "moved" in first
-        if moved:
-            self.assertIs(first.pop("moved"), True)
-        self.assertEqual(first, plain)
-        self.assertEqual(second, plain)
+        home, settings = json.loads(result.stdout)
         # Foundation can return /var for the same temporary directory Python sees as /private/var.
-        return Path(home).resolve(strict=True), moved
+        return Path(home).resolve(strict=True), settings
 
-    def launch(self, *, fails=False, moved=False):
+    def launch(self, *, fails=False):
         result = self.run_command(self.command())
         self.log = result.stderr
         if fails:
             self.assertEqual(result.returncode, 1, self.log)
             self.assertEqual(result.stdout, "")
             return
-        home, notice = self.opened(result)
-        self.assertEqual(notice, moved)
-        return home
+        return self.opened(result)[0]
 
     def test_fresh_install(self):
         self.assertEqual(self.launch(), self.home)
-        self.assertTrue((self.home / self.db).is_file())
-        self.assertTrue(self.old.is_symlink())
-        self.assertEqual(os.readlink(self.old), self.home.name)
-        self.assertTrue((self.old / self.db).samefile(self.home / self.db))
-        self.assertEqual(server.Journal(self.old).save(DAY, {"text": "Old", "revision": 0})[0], 200)
-        self.assertEqual(server.Journal(self.home).save(DAY, {"text": "New", "revision": 0})[0], 409)
+        self.assertEqual(list(self.home.parent.iterdir()), [self.home])
+        self.assertEqual(list(self.home.iterdir()), [self.home / self.db])
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.home / self.db).stat().st_mode & 0o777, 0o600)
+        server.Journal(self.home).set_goal({"goal": 400})
+        self.assertEqual(self.opened(self.run_command(self.command())), (self.home, {"goal": 400}))
 
-    def test_legacy_directory_appears_during_fresh_install(self):
-        self.env["RACE_LEGACY"] = "1"
-        self.launch(fails=True)
-        for folder in (self.old, self.home):
-            self.assertIn(str(folder), self.log)
-            self.assertFalse(folder.is_symlink())
-            self.assertEqual(list(folder.iterdir()), [])
-
-    def test_interrupted_fresh_install_reserves_legacy_name(self):
+    def test_interrupted_fresh_install(self):
         self.home.mkdir(mode=0o700, parents=True)
         self.assertEqual(self.launch(), self.home)
-        self.assertTrue(self.old.is_symlink())
-        self.assertTrue(self.old.samefile(self.home))
 
-    def test_restored_journal_reserves_legacy_name(self):
-        restored = server.Journal(self.home)
-        restored.save(DAY, {"text": "Restored", "revision": 0})
-        self.assertEqual(self.launch(), self.home)
-        self.assertEqual(os.readlink(self.old), self.home.name)
-        status, conflict = server.Journal(self.old).save(DAY, {"text": "Stale", "revision": 0})
-        self.assertEqual(status, 409)
-        self.assertEqual(conflict["entry"]["text"], "Restored")
-
-    def test_legacy_directory_appears_during_restore(self):
-        restored = server.Journal(self.home)
-        before = restored.path.stat()
-        self.env["RACE_LEGACY"] = "1"
+    def test_folder_must_be_private(self):
+        self.home.mkdir(parents=True)
+        self.home.chmod(0o755)
         self.launch(fails=True)
-        self.assertIn("two journal folders", self.log)
-        self.assertEqual(list(self.old.iterdir()), [])
-        self.assertTrue(os.path.samestat(before, restored.path.stat()))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_file_in_place_of_folder(self):
+        self.home.parent.mkdir(parents=True)
+        self.home.write_bytes(b"other data")
+        self.launch(fails=True)
+        self.assertEqual(self.home.read_bytes(), b"other data")
 
     def test_failed_schema_creation_can_retry(self):
         # Allow the empty file to be created, then fail SQLite's first write.
@@ -197,9 +153,9 @@ os.execv(sys.argv[1], sys.argv[1:])
                 self.assertTrue(os.path.samestat(original, path.stat()))
                 self.assertEqual(path.read_bytes(), data)
 
-    def check_unrelated_sqlite(self, folder, schema):
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = folder / self.db
+    def check_unrelated_sqlite(self, schema):
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = self.home / self.db
         with closing(sqlite3.connect(path)) as db:
             db.executescript(schema)
         path.chmod(0o640)
@@ -207,16 +163,14 @@ os.execv(sys.argv[1], sys.argv[1:])
         self.launch(fails=True)
         self.assertEqual(path.stat().st_mode & 0o777, 0o640)
         self.assertEqual(path.read_bytes(), original)
-        other = self.home if folder == self.old else self.old
-        self.assertFalse(os.path.lexists(other))
 
     def test_unrelated_sqlite_is_untouched(self):
-        self.check_unrelated_sqlite(self.home, "CREATE TABLE notes (text TEXT)")
+        self.check_unrelated_sqlite("CREATE TABLE notes (text TEXT)")
 
-    def test_unrelated_entries_table_is_not_migrated(self):
-        self.check_unrelated_sqlite(self.old, "CREATE TABLE entries (text TEXT)")
+    def test_unrelated_entries_table_is_untouched(self):
+        self.check_unrelated_sqlite("CREATE TABLE entries (text TEXT)")
 
-    def test_incompatible_managed_table_is_not_migrated(self):
+    def test_incompatible_managed_table_is_untouched(self):
         for table in (
             "projects (body TEXT NOT NULL, id TEXT PRIMARY KEY)",
             "projects (id TEXT PRIMARY KEY, body TEXT GENERATED ALWAYS AS (id))",
@@ -226,17 +180,17 @@ os.execv(sys.argv[1], sys.argv[1:])
             "day_drafts (day TEXT, projectId TEXT, chapterId TEXT, PRIMARY KEY (day,projectId,chapterId))",
         ):
             with self.subTest(table=table):
-                self.check_unrelated_sqlite(self.old, f"""
+                self.check_unrelated_sqlite(f"""
                     CREATE TABLE entries (day TEXT PRIMARY KEY, body TEXT NOT NULL);
                     CREATE TABLE {table};
                 """)
-                (self.old / self.db).unlink()
+                (self.home / self.db).unlink()
 
-    def test_invalid_legacy_bodies_are_untouched(self):
+    def test_invalid_bodies_are_untouched(self):
         for body in ("Plain text", '{"date":"2024-01-01","text":"Wrong day"}',
                      '{"date":"2024-02-29","text":9}', '{"date":"2024-02-29","text":"Bad JSON",}'):
             with self.subTest(body=body):
-                self.check_unrelated_sqlite(self.home, f"""
+                self.check_unrelated_sqlite(f"""
                     CREATE TABLE entries (day TEXT PRIMARY KEY, body TEXT NOT NULL);
                     INSERT INTO entries (day,body) VALUES ('2001-01-01','{{"date":"2001-01-01","text":"Valid"}}');
                     INSERT INTO entries (day,body) VALUES ('{DAY}','{body}');
@@ -251,15 +205,21 @@ os.execv(sys.argv[1], sys.argv[1:])
         self.assertEqual(self.launch(), self.home)
         self.assertEqual(server.Journal(self.home).read()["entries"][0]["text"], "First")
 
+    def check_concurrent_launches(self, home, commands):
+        with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+            results = list(pool.map(self.run_command, commands))
+        for result in results:
+            self.assertEqual(self.opened(result), (home, {}))
+        self.assertEqual(list(home.iterdir()), [home / self.db])
+        self.assertEqual((home / self.db).stat().st_mode & 0o777, 0o600)
+
+    def test_concurrent_fresh_install(self):
+        self.check_concurrent_launches(self.home, [self.command()] * 4)
+
     def test_concurrent_fresh_override(self):
         shared = self.user / "shared"
         self.env["WORDS_HOME"] = str(shared)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(self.run_command, [self.command()] * 4))
-        for result in results:
-            self.assertEqual(self.opened(result), (shared, False))
-        self.assertEqual(list(shared.iterdir()), [shared / self.db])
-        self.assertEqual((shared / self.db).stat().st_mode & 0o777, 0o600)
+        self.check_concurrent_launches(shared, [self.command()] * 4)
         self.assertFalse(self.home.exists())
 
     def test_another_store_publishes_first(self):
@@ -282,273 +242,53 @@ os.execv(sys.argv[1], sys.argv[1:])
         self.assertEqual(journal.settings(), {"goal": 400})
         self.assertEqual(list(shared.iterdir()), [journal.path])
 
-    @requires_swap
-    def test_previous_folder_without_database(self):
-        self.old.mkdir(mode=0o700, parents=True)
-        (self.old / ".extra").write_bytes(b"other data")
-        self.assertEqual(self.launch(moved=True), self.home)
-        self.assertTrue(self.old.is_symlink())
-        self.assertEqual((self.home / ".extra").read_bytes(), b"other data")
-
-    @requires_swap
-    def test_move_whole_folder_and_launch_again(self):
-        old = server.Journal(self.old)
-        old.save(DAY, {"text": "First", "revision": 0})
-        old.save(DAY, {"text": "Second", "revision": 1})
-        with closing(old.connect()) as writer:
-            writer.execute("PRAGMA journal_mode=WAL")
-        (self.old / ".extra").write_bytes(b"other data")
-        backup = next((self.old / "backups").glob("*.json"))
-        paths = [self.old, old.path, self.old / ".extra", backup]
-        before = [path.stat() for path in paths]
-        self.assertEqual(self.launch(moved=True), self.home)
-        self.assertTrue(self.old.is_symlink())
-        self.assertTrue(self.old.samefile(self.home))
-        self.assertEqual(os.readlink(self.old), self.home.name)
-        for path, original in zip(paths, before):
-            self.assertTrue(os.path.samestat(path.stat(), original), path)
-        self.assertEqual(old.save(DAY, {"text": "Through the link", "revision": 2})[0], 200)
-        self.assertEqual(self.launch(), self.home)
-        self.assertEqual(server.Journal(self.home).read()["entries"][0]["text"], "Through the link")
-
-    def wait_for_swap(self, process, step):
-        ready, _, _ = select.select([process.stdout], [], [], 20)
-        self.assertTrue(ready, f"Timed out waiting for {step}")
-        self.assertEqual(process.stdout.readline().strip(), step)
-
-    @contextmanager
-    def pending_swap(self):
-        # Pause only in the test drivers, immediately around the real swap.
-        with subprocess.Popen(self.command(), cwd=DESKTOP.parent, env=dict(self.env, PAUSE_SWAP="1"),
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True) as process:
-            try:
-                self.wait_for_swap(process, "pending")
-                self.assertEqual(os.readlink(self.home), self.home.name)
-                self.assertFalse(self.old.is_symlink())
-                self.assertTrue(self.old.is_dir())
-                yield process
-            finally:
-                if process.poll() is None:
-                    process.kill()
-
-    def swap(self, process):
-        process.stdin.write("swap\n")
-        process.stdin.flush()
-        self.wait_for_swap(process, "swapped")
-        self.assertEqual(os.readlink(self.old), self.home.name)
-        self.assertTrue(self.old.samefile(self.home))
-        self.assertFalse(self.home.is_symlink())
-
-    def finish(self, process, *, fail=False):
-        out, err = process.communicate("fail\n" if fail else "finish\n", timeout=20)
-        result = subprocess.CompletedProcess(process.args, process.returncode, out, err)
-        self.assertEqual(self.opened(result), (self.old, False) if fail else (self.home, True))
-        if fail:
-            self.assertIn("Using the previous folder", err)
-
-    @requires_swap
-    def test_crash_before_swap(self):
-        old = server.Journal(self.old)
-        old.set_goal({"goal": 400})
-        with self.pending_swap() as process:
-            process.kill()
-        self.assertEqual(os.readlink(self.home), self.home.name)
-        self.assertEqual(self.launch(moved=True), self.home)
-        self.assertTrue(self.old.samefile(self.home))
-        self.assertEqual(old.settings(), {"goal": 400})
-        self.assertEqual(self.launch(), self.home)
-
-    def test_swap_failure_keeps_only_previous_directory(self):
-        old = server.Journal(self.old)
-        before = old.path.stat()
-        with self.pending_swap() as process:
-            self.finish(process, fail=True)
-        self.assertEqual(list(self.old.parent.iterdir()), [self.old])
-        self.assertFalse(self.old.is_symlink())
-        self.assertEqual(list(self.old.iterdir()), [old.path])
-        self.assertTrue(os.path.samestat(before, old.path.stat()))
-        old.set_goal({"goal": 400})
-        if sys.platform != "darwin":
-            self.assertEqual(self.launch(), self.old)
-            self.assertIn("Using the previous folder", self.log)
-            self.assertEqual(list(self.old.parent.iterdir()), [self.old])
-            return
-        self.assertEqual(self.launch(moved=True), self.home)
-        self.assertEqual(server.Journal(self.home).settings(), {"goal": 400})
-
-    @requires_swap
-    def test_older_store_launches_on_each_side_of_swap(self):
-        # Pin main's pre-migration server so this still tests an older copy after merge.
-        source = subprocess.run(["git", "show", "61f5bec904d67b1f236721fb934c24ff882dd19e:server.py"],
-                                cwd=DESKTOP.parent, capture_output=True)
-        if source.returncode:
-            self.skipTest("Requires the pre-migration server from git history")
-        (self.user / "legacy.py").write_bytes(source.stdout)
-
-        def save(revision, text):
-            command = [sys.executable, "-B", "-c", """
-import legacy, sys
-assert str(legacy.DEFAULT_HOME) == sys.argv[1]
-journal = legacy.Journal(legacy.DEFAULT_HOME)
-print(legacy.dumps(journal.save(sys.argv[2], {"revision": int(sys.argv[3]), "text": sys.argv[4]})))
-""", self.old, DAY, str(revision), text]
-            result = subprocess.run(command, cwd=self.user, env=self.env, capture_output=True, text=True, timeout=20)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            status, entry = json.loads(result.stdout)
-            self.assertEqual((status, entry["revision"]), (200, revision + 1))
-
-        old = server.Journal(self.old)
-        before = old.path.stat()
-        with self.pending_swap() as process:
-            save(0, "While pending")
-            self.swap(process)
-            save(1, "After swap")
-            self.finish(process)
-        self.assertTrue(os.path.samestat(before, (self.home / self.db).stat()))
-        new = server.Journal(self.home)
-        self.assertEqual(new.read()["entries"][0]["text"], "After swap")
-        self.assertEqual(new.read(DAY)["entries"][0]["text"], "While pending")
-
-    @requires_swap
-    def test_open_rollback_transaction_survives_move(self):
-        self.check_open_transaction("DELETE", "-journal")
-
-    @requires_swap
-    def test_open_wal_transaction_survives_move(self):
-        self.check_open_transaction("WAL", "-wal")
-
-    def check_open_transaction(self, mode, suffix):
-        old = server.Journal(self.old)
-        with closing(old.connect()) as writer:
-            writer.execute("PRAGMA journal_mode=" + mode)
-            writer.execute("INSERT INTO settings VALUES ('goal', 400)")
-            with self.pending_swap() as process:
-                writer.commit()  # Includes deleting the rollback journal through the old name.
-                self.assertEqual(old.settings(), {"goal": 400})
-                entry = {"date": DAY, "revision": 1, "text": "Written across the swap"}
-                writer.execute("INSERT INTO entries VALUES (?, ?)", (DAY, server.dumps(entry)))
-                sidecar = self.db + suffix
-                before = (self.old / sidecar).stat()
-                self.swap(process)
-                self.assertTrue(os.path.samestat(before, (self.home / sidecar).stat()))
-                writer.commit()  # Still inside migration, before the new store opens.
-                self.assertEqual(old.read()["entries"][0]["text"], entry["text"])
-                self.finish(process)
-        new = server.Journal(self.home)
-        self.assertEqual(new.settings(), {"goal": 400})
-        self.assertEqual(new.read()["entries"][0]["text"], entry["text"])
-
-    @requires_swap
     @unittest.skipIf(os.geteuid() == 0, "Root bypasses directory permissions")
-    def test_link_creation_failure_then_retry_with_previous_store_open(self):
-        server.Journal(self.old)
-        self.old.parent.chmod(0o500)
-        try:
-            self.assertEqual(self.launch(), self.old)
-            self.assertIn("Using the previous folder", self.log)
-            self.assertFalse(self.home.exists())
-            self.assertFalse(self.old.is_symlink())
-            self.assertFalse(self.home.is_symlink())
-            previous = server.Journal(self.old)
-            previous.save(DAY, {"text": "First", "revision": 0})
-        finally:
-            self.old.parent.chmod(0o700)
-        self.assertEqual(self.launch(moved=True), self.home)
-        self.assertEqual(previous.save(DAY, {"text": "Second", "revision": 1})[0], 200)
-        status, conflict = server.Journal(self.home).save(DAY, {"text": "Stale", "revision": 1})
-        self.assertEqual(status, 409)
-        self.assertEqual(conflict["entry"]["text"], "Second")
-
-    def test_both_present(self):
-        old = server.Journal(self.old)
-        old.set_goal({"goal": 400})
-        self.home.mkdir(mode=0o700)
-        self.launch(fails=True)
-        self.assertFalse((self.home / self.db).exists())
-        new = server.Journal(self.home)
-        new.set_goal({"goal": 900})
-        self.launch(fails=True)
-        self.assertIn(str(self.old), self.log)
-        self.assertIn(str(self.home), self.log)
-        self.assertEqual(old.settings(), {"goal": 400})
-        self.assertEqual(new.settings(), {"goal": 900})
-
-    def test_new_name_links_to_original_directory(self):
-        original = server.Journal(self.old)
-        self.home.symlink_to(self.old.name)
-        self.assertEqual(self.launch(), self.old)
-        self.assertFalse(self.old.is_symlink())
-        self.assertEqual(os.readlink(self.home), self.old.name)
-        self.assertTrue((self.home / self.db).samefile(original.path))
-
-    @unittest.skipIf(os.geteuid() == 0, "Root bypasses directory permissions")
-    def test_inaccessible_destination(self):
+    def test_inaccessible_folder(self):
         server.Journal(self.home)
-        self.old.symlink_to(self.home.name)
         self.home.chmod(0o600)
         try:
             self.launch(fails=True)
-            self.assertNotIn("Using the previous folder", self.log)
-            # An earlier release could also have left a writable, stale journal here.
-            self.old.unlink()
-            server.Journal(self.old)
-            self.launch(fails=True)
-            self.assertNotIn("Using the previous folder", self.log)
         finally:
             self.home.chmod(0o700)
+        self.assertEqual(list(self.home.iterdir()), [self.home / self.db])
 
     def test_dangling_link_does_not_start_a_new_journal(self):
-        self.old.parent.mkdir(parents=True)
-        self.old.symlink_to(self.home.name)
-        self.launch(fails=True)
-        self.assertFalse(self.home.exists())
-        self.assertFalse(self.home.is_symlink())
+        self.home.parent.mkdir(parents=True)
+        for target in ("missing", self.home.name):
+            with self.subTest(target=target):
+                self.home.symlink_to(target)
+                self.launch(fails=True)
+                self.assertEqual(os.readlink(self.home), target)
+                self.assertEqual(list(self.home.parent.iterdir()), [self.home])
+                self.home.unlink()
 
-    def test_relocated_journal_gets_a_second_link(self):
+    def test_relocated_journal(self):
         relocated = server.Journal(self.user / "elsewhere")
         relocated.set_goal({"goal": 400})
-        self.old.parent.mkdir(parents=True)
-        (self.old.parent / "alias").symlink_to(relocated.home)
-        self.old.symlink_to("alias")
+        self.home.parent.mkdir(parents=True)
+        self.home.symlink_to(relocated.home)
         original = relocated.path.stat()
-        self.assertEqual(self.launch(), relocated.home)
-        self.assertEqual(os.readlink(self.old), "alias")
-        self.assertEqual(Path(os.readlink(self.home)).name, relocated.home.name)
+        self.assertEqual(self.opened(self.run_command(self.command())), (relocated.home, {"goal": 400}))
+        self.assertEqual(Path(os.readlink(self.home)), relocated.home)
         self.assertTrue(os.path.samestat(original, (self.home / self.db).stat()))
-        self.assertTrue(self.old.samefile(self.home))
-        self.assertEqual(self.launch(), relocated.home)
-        self.assertEqual(server.Journal(self.home).settings(), {"goal": 400})
-        self.old.unlink()
-        self.assertEqual(self.launch(), relocated.home)
-        self.assertTrue(os.path.samestat(original, (self.home / self.db).stat()))
-        self.assertEqual(os.readlink(self.old), self.home.name)
-        self.assertTrue(self.old.samefile(relocated.home))
-        self.old.unlink()
-        self.old.symlink_to(server.Journal(self.user / "other").home)
-        self.launch(fails=True)
-        self.assertTrue(self.home.samefile(relocated.home))
 
-    def test_invalid_relocated_journal_does_not_get_a_link(self):
-        self.old.parent.mkdir(parents=True)
+    def test_invalid_relocated_journal(self):
+        self.home.parent.mkdir(parents=True)
         target = self.user / "elsewhere"
         target.mkdir()
         target.chmod(0o755)
-        self.old.symlink_to(target)
+        self.home.symlink_to(target)
         self.launch(fails=True)
-        self.assertFalse(self.home.is_symlink())
         self.assertEqual(list(target.iterdir()), [])
         target.chmod(0o700)
         (target / self.db).write_bytes(b"broken journal")
         self.launch(fails=True)
-        self.assertFalse(self.home.is_symlink())
         self.assertEqual((target / self.db).read_bytes(), b"broken journal")
-        self.old.unlink()
+        self.home.unlink()
         public = self.user / "public"
         public.mkdir(mode=0o700)
-        self.old.symlink_to(public)
+        self.home.symlink_to(public)
         self.launch(fails=True)
-        self.assertFalse(self.home.is_symlink())
         self.assertEqual(list(public.iterdir()), [])
 
     def test_public_alias_by_case(self):
@@ -559,50 +299,25 @@ print(legacy.dumps(journal.save(sys.argv[2], {"revision": int(sys.argv[3]), "tex
             self.skipTest("Requires a case-insensitive filesystem")
         notes = public / "notes"
         notes.mkdir(mode=0o700)
-        self.old.parent.mkdir(parents=True)
-        self.old.symlink_to(alias / "notes")
+        self.home.parent.mkdir(parents=True)
+        self.home.symlink_to(alias / "notes")
         self.launch(fails=True)
         self.assertIn("public/", self.log)
-        self.assertFalse(self.home.is_symlink())
         self.assertEqual(list(notes.iterdir()), [])
         self.env["WORDS_HOME"] = str(alias / "new/home")
         self.launch(fails=True)
         self.assertFalse((public / "new").exists())
 
-    def test_unrelated_destination_link_is_preserved(self):
-        server.Journal(self.old)
-        self.home.symlink_to("missing")
-        self.launch(fails=True)
-        self.assertEqual(os.readlink(self.home), "missing")
-        self.assertFalse(self.old.is_symlink())
-
-    def test_link_to_another_journal_is_a_conflict(self):
-        server.Journal(self.home)
-        other = server.Journal(self.user / "other")
-        self.old.symlink_to(other.home)
-        self.launch(fails=True)
-        self.assertTrue(self.old.samefile(other.home))
-
-    def test_corrupt_journal(self):
-        self.old.mkdir(mode=0o700, parents=True)
-        for data in (b"broken journal", b""):
-            with self.subTest(data=data):
-                (self.old / self.db).write_bytes(data)
-                self.launch(fails=True)
-                self.assertEqual((self.old / self.db).read_bytes(), data)
-                self.assertFalse(self.home.exists())
-
     def test_orphaned_sidecars_do_not_start_an_empty_journal(self):
-        self.old.mkdir(mode=0o700, parents=True)
+        self.home.mkdir(mode=0o700, parents=True)
         for suffix in ("-wal", "-shm", "-journal"):
             with self.subTest(suffix=suffix):
-                log = self.old / (self.db + suffix)
+                log = self.home / (self.db + suffix)
                 log.write_bytes(b"unrecovered")
                 self.launch(fails=True)
                 self.assertIn("restore", self.log.lower())
                 self.assertEqual(log.read_bytes(), b"unrecovered")
-                self.assertFalse((self.old / self.db).exists())
-                self.assertFalse(self.home.exists())
+                self.assertFalse((self.home / self.db).exists())
                 log.unlink()
 
     def check_backups_without_database(self, folder):
@@ -620,40 +335,36 @@ print(legacy.dumps(journal.save(sys.argv[2], {"revision": int(sys.argv[3]), "tex
         self.assertEqual(list(folder.iterdir()), [backups])
         self.assertEqual({p.name: p.read_bytes() for p in backups.iterdir()}, copies)
 
-    def test_previous_backups_without_database(self):
-        self.check_backups_without_database(self.old)
-        self.assertFalse(self.home.exists())
-
-    def test_destination_backups_without_database(self):
+    def test_backups_without_database(self):
         self.check_backups_without_database(self.home)
-        self.assertFalse(self.old.exists())
+
+    def test_recovery_advice_after_clock_rollback(self):
+        self.home.mkdir(mode=0o700, parents=True)
+        folder = self.home / "backups"
+        folder.mkdir()
+        for sequence, name in enumerate(("2099-12-31.json", "2000-01-01.json", "1999-12-31.json")):
+            copy = folder / name
+            snapshot = dict(entries=[dict(date=DAY, text=name)])
+            if sequence:
+                snapshot = dict(snapshotSequence=sequence, **snapshot)
+            copy.write_text(server.dumps(snapshot))
+            os.utime(copy, (4100000000 - sequence,) * 2)
+        self.launch(fails=True)
+        self.assertIn("Newest backup is backups/1999-12-31.json.", self.log)
 
     def test_override_backups_without_database(self):
         folder = self.user / "override"
         self.env["WORDS_HOME"] = str(folder)
         self.check_backups_without_database(folder)
 
-    def test_failed_integrity_check_prevents_switch(self):
-        old = server.Journal(self.old)
-        with closing(old.connect()) as db:
-            db.executescript("""
-                CREATE TABLE extra (n INTEGER CHECK(n > 0));
-                PRAGMA ignore_check_constraints=ON;
-                INSERT INTO extra VALUES (0);
-            """)
-        self.launch(fails=True)
-        self.assertIn("integrity check failed", self.log)
-        self.assertFalse(self.home.exists())
-
     def test_override(self):
-        server.Journal(self.old)
         self.env["WORDS_HOME"] = ""
         self.launch(fails=True)
         self.assertIn("WORDS_HOME", self.log)
         self.env["WORDS_HOME"] = "~/isolated"
         self.assertEqual(self.launch(), self.user / "isolated")
         self.assertFalse(self.home.exists())
-        self.home.mkdir(mode=0o700)
+        server.Journal(self.home)
         self.assertEqual(self.launch(), self.user / "isolated")
 
     def test_override_parent_traversal(self):
@@ -687,15 +398,7 @@ class NativeDataFolderTest(DataFolderTest):
         return [DESKTOP_TESTS, "--data-folder", self.user]
 
     def test_browser_and_native_launch_together(self):
-        old = server.Journal(self.old)
-        old.set_goal({"goal": 400})
-        before = old.path.stat()
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = pool.map(self.run_command, [super().command(), self.command()])
-        self.assertCountEqual([self.opened(result) for result in results], [(self.home, True), (self.home, False)])
-        self.assertTrue(self.old.samefile(self.home))
-        self.assertTrue(os.path.samestat(before, (self.home / self.db).stat()))
-        self.assertEqual(server.Journal(self.home).settings(), {"goal": 400})
+        self.check_concurrent_launches(self.home, [super().command(), self.command()] * 2)
 
 
 class StoreTestCase(unittest.TestCase):
@@ -727,6 +430,24 @@ class StoreTestCase(unittest.TestCase):
 
         return request
 
+    def check_repair(self, request, path, body):
+        # PUT repairs bookkeeping on the way to disk. A backup import is
+        # still strict, including when it would skip the malformed record.
+        project = path == BOOK
+        records = "projects" if project else "entries"
+        saved = request("GET", "/api/" + records)["body"][records]
+        payload = dict(body, revision=saved[0]["revision"] if saved else 0)
+        result = request("PUT", path, payload)
+        self.assertEqual(result["status"], 200, result)
+        record = result["body"]
+        self.assertTrue(record.pop("settled"))
+        record.pop("backfilled", None)
+        self.assertEqual(request("GET", "/api/" + records)["body"][records], [record])
+        if project:
+            self.assertEqual([c["text"] for c in record["chapters"]], [c["text"] for c in body["chapters"]])
+        else:
+            self.assertEqual(record["text"], body["text"])
+
     def stores(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -736,7 +457,1273 @@ class StoreTestCase(unittest.TestCase):
             yield home / "swift", self.launch(home / "swift")
 
 
+class OwnershipTest(StoreTestCase):
+    other = "3659a476-60ae-45c5-8ac1-da3a80c718e8"
+    today = date.today().isoformat()
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    address = {TWO["id"]: [0]}
+
+    def entry(self, day, **overrides):
+        return dict(dict(date=day, text="", origins=[], tokens="", revision=0), **overrides)
+
+    def book(self, key, day, text="rain", *, offset=0):
+        words = int(bool(text))
+        live = day == self.yesterday
+        credit = dict(date=day, words=words if live else 0)
+        c = dict(ONE, text=text, frozen=0, written=words, origins=[], tokens="", credit=credit)
+        if text:
+            c.update(origins=[[0, len(text), "typed", self.yesterday]], ids={"0": [TWO["id"], offset]},
+                     tokens=f"0,{len(text)}")
+            if live:
+                c["credit"] = dict(credit, live={TWO["id"]: [offset]})
+        result = dict(id=key, title="Book", kind="book", archived=False, revision=0, updatedAt=1,
+                      chapters=[c], frozen=0, written=words, credit=credit)
+        if not live:
+            result["bank"] = self.address
+        return result
+
+    def test_partial_word_does_not_reach_goal_when_only_first_letter_is_free(self):
+        self.yesterday = self.today
+        note = self.entry(self.today, manuscripts={BOOK_ID: 1}, projectWords=1, floor=748, peakWords=749)
+        left = self.book(BOOK_ID, self.today, "ain", offset=1)
+        right = self.book(self.other, self.today)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", BOOK, dict(left, activity=note))["status"], 200)
+                incoming = dict(entries=[note], projects=[self.book(BOOK_ID, self.today, ""), right])
+                self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
+                saved = request("GET", "/api/backup")["body"]
+                [page] = saved["entries"]
+                self.assertEqual((page["projectWords"], page["peakWords"], page["completedAt"]), (1, 749, None))
+                b = next(p for p in saved["projects"] if p["id"] == self.other)
+                self.assertEqual(b["written"], 0)
+                [chapter] = b["chapters"]
+                self.assertEqual(chapter["origins"], [[0, 1, "typed", self.today], [1, 4, "pasted"]])
+                self.assertEqual(chapter["tokens"], "")
+
+    def test_skipped_projects_cannot_contribute_activity_via_missing_drafts(self):
+        self.yesterday = self.today
+        note = self.entry(self.today, floor=300, peakWords=300)
+        inactive = self.book(BOOK_ID, self.today, "")
+        other = self.book(BOOK_ID, self.today)
+        draft = server.dated_chapter(other, other["chapters"][0], self.today)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", BOOK, dict(inactive, activity=note))["status"], 200)
+                branch = self.entry(self.today, manuscripts={BOOK_ID: 1}, projectWords=1)
+                batch = dict(entries=[branch], projects=[other], dayDrafts=[draft])
+                result = request("POST", "/api/import", batch)["body"]
+                self.assertEqual((result["skipped"], result["projectsSkipped"], result["dayDraftsImported"]), (1, 1, 1))
+                [copy] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(copy["text"], "rain")
+                self.assertEqual((copy["chapterWords"], copy["projectWords"], copy.get("activity", 0)), (0, 0, 0))
+                self.assertEqual(copy["kind"], "structure")
+
+    def cut(self, request):
+        note = self.entry(self.yesterday, manuscripts={BOOK_ID: 1}, projectWords=1, peakWords=1)
+        before = self.book(BOOK_ID, self.yesterday)
+        self.assertEqual(request("PUT", BOOK, dict(before, activity=note, editedChapter=ONE["id"]))["status"], 200)
+        cut = self.book(BOOK_ID, self.today, "")
+        result = request("PUT", BOOK, dict(cut, revision=1, activity=self.entry(self.today)))
+        self.assertEqual(result["status"], 200)
+        return result["body"]["activity"]
+
+    def test_stale_restore_keeps_text_and_drops_only_duplicate_banked_ownership(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                activity = self.cut(request)
+                destination = self.book(self.other, self.today)
+                saved = request("PUT", "/api/projects/" + self.other, dict(destination, activity=activity))
+                self.assertEqual(saved["body"]["written"], 1)
+                stale = self.book(BOOK_ID, self.tomorrow)
+                updated = request("PUT", BOOK, dict(stale, revision=2, activity=self.entry(self.tomorrow)))
+                self.assertEqual(updated["status"], 200)
+                book = updated["body"]
+                self.assertEqual(book["written"], 0)
+                self.assertTrue(book["settled"])
+                self.assertEqual(book["chapters"][0]["text"], "rain")
+                self.assertEqual(book["chapters"][0]["origins"], [[0, 4, "pasted"]])
+                self.assertEqual(sum(p["written"] for p in request("GET", "/api/projects")["body"]["projects"]), 1)
+
+    def test_delayed_first_save_cannot_close_today(self):
+        def page(day, key, text):
+            starts = list(range(0, len(text), 5))
+            return self.entry(day, text=text, origins=[[0, len(text), "typed", day]], ids={"0": [key, 0]},
+                              tokens="0,4" + ",1,4" * (len(starts) - 1), live={key: starts}, pageWords=len(starts))
+
+        path = "/api/entries/" + self.today
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", path, page(self.today, ONE["id"], "Dawn"))["body"]
+                late = page(self.yesterday, TWO["id"], "Dusk")
+                self.assertEqual(request("PUT", "/api/entries/" + self.yesterday, late)["status"], 200)
+                more = page(self.today, ONE["id"], "Dawn rain song")
+                self.assertEqual(request("PUT", path, dict(more, revision=first["revision"]))["status"], 200)
+                today, yesterday = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual((today["text"], today["pageWords"]), (more["text"], 3))
+                self.assertNotIn("survivors", today)
+                self.assertEqual(yesterday["survivors"], self.address)
+
+    def test_closed_days_are_immutable_in_both_clock_directions(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                activity = self.cut(request)
+                path = "/api/entries/" + self.yesterday
+                [_, old] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(old.get("survivors"), self.address)
+                stale = dict(old, survivors={}, projectWords=0, manuscripts={}, peakWords=0, text="sky",
+                             origins=[[0, 3, "typed", self.yesterday]], ids={"0": [ONE["id"], 0]},
+                             tokens="0,3", pageWords=1, live={ONE["id"]: [0]})
+                response = request("PUT", path, stale)
+                self.assertEqual(response["status"], 200)
+                settled = response["body"]
+                self.assertEqual(settled["text"], "sky")
+                self.assertEqual(settled["survivors"], self.address)
+                self.assertEqual((settled["projectWords"], settled["peakWords"], settled.get("pageWords", 0)), (1, 1, 0))
+                [future, _] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(future, activity)  # A late page save cannot close today.
+                goal = dict(date=self.yesterday, goal=2, revision=settled["revision"])
+                response = request("PUT", "/api/settings", goal)
+                self.assertEqual(response["status"], 200)
+                self.assertEqual(response["body"]["goal"], 2)
+                self.assertEqual(response["body"]["entry"]["goal"], 750)
+
+    def test_a_move_after_midnight_can_keep_survivors_banked_in_another_book(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.cut(request)
+                first = request("GET", "/api/backup")["body"]
+                moved = self.book(self.other, self.today)
+                second = dict(first, projects=first["projects"] + [moved])
+                restore = home / "merge"
+                target = self.launch(restore) if home.name == "swift" else Reference(server.Journal(restore)).request
+                for backup in (first, second):
+                    self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                saved = target("GET", "/api/backup")["body"]
+                self.assertEqual(sum(p["written"] for p in saved["projects"]), 1)
+                b = next(p for p in saved["projects"] if p["id"] == self.other)
+                self.assertEqual(b["written"], 1)
+                self.assertEqual(b["bank"], self.address)
+
+    def test_explicit_close_snapshots_saved_page_and_books_once_without_editing_text(self):
+        note = self.entry(self.yesterday, text="sky ", origins=[[0, 4, "typed", self.yesterday]],
+                          tokens="0,3", ids={"0": [BOOK_ID, 0]}, live={BOOK_ID: [0]}, pageWords=1,
+                          manuscripts={BOOK_ID: 1}, projectWords=1)
+        book = self.book(BOOK_ID, self.yesterday)
+        path = "/api/entries/" + self.yesterday + "/close"
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", path, {})["body"], {"survivors": None})
+                self.assertEqual(request("PUT", "/api/entries/2026-02-29/close", {})["status"], 400)
+                self.assertEqual(request("PUT", path, {"survivors": {}})["status"], 400)
+                saved = request("PUT", BOOK, dict(book, activity=note))["body"]["activity"]
+                expected = dict(survivors={**self.address, BOOK_ID: [0]})
+                for _ in range(2):
+                    self.assertEqual(request("PUT", path, {})["body"], expected)
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [dict(saved, **expected)])
+
+    def test_closing_a_misidentified_entry_cannot_overwrite_another_day(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                path = "/api/entries/" + self.today
+                self.assertEqual(request("PUT", ENTRY, dict(text="safe", revision=0))["status"], 200)
+                self.assertEqual(request("PUT", path, self.entry(self.today))["status"], 200)
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                    db.execute("UPDATE entries SET body=json_set(body,'$.date',?) WHERE day=?", (DAY, self.today))
+                self.assertEqual(request("PUT", path + "/close", {})["status"], 400)
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db:
+                    body, = db.execute("SELECT body FROM entries WHERE day=?", (DAY,)).fetchone()
+                    self.assertEqual(json.loads(body)["text"], "safe")
+
+    def test_metadata_only_save_freezes_yesterday_without_rewriting_the_draft(self):
+        note = self.entry(self.yesterday, manuscripts={BOOK_ID: 1}, projectWords=1)
+        book = self.book(BOOK_ID, self.yesterday)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, dict(book, activity=note, editedChapter=ONE["id"]))["body"]
+                before = request("GET", "/api/day-drafts")["body"]
+                first.pop("activity")
+                saved = request("PUT", BOOK, dict(first, title="After midnight"))["body"]
+                self.assertEqual(saved["credit"], book["credit"])
+                self.assertEqual(saved["chapters"], book["chapters"])
+                [day] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(day["survivors"], self.address)
+                self.assertEqual(request("GET", "/api/day-drafts")["body"], before)
+
+    def test_stale_destination_can_recover_eligible_word_without_a_local_bank(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                page = self.cut(request)
+                path = "/api/projects/" + self.other
+                empty = self.book(self.other, self.today, "")
+                empty.pop("bank")
+                initial = request("PUT", path, dict(empty, activity=page))["body"]
+                moved = self.book(self.other, self.today)
+                moved.pop("bank")
+                moved["written"] = moved["chapters"][0]["written"] = 0
+                saved = request("PUT", path, dict(moved, activity=initial["activity"], revision=1))["body"]
+                self.assertTrue(saved["settled"])
+                self.assertEqual((saved["written"], saved["bank"]), (1, self.address))
+
+    def test_duplicate_live_claim_does_not_set_progress_on_save(self):
+        self.yesterday = self.today
+        note = self.entry(self.today, manuscripts={BOOK_ID: 1}, projectWords=1, peakWords=749, floor=748)
+        first = self.book(BOOK_ID, self.today)
+        next_book = self.book(self.other, self.today)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, dict(first, activity=note))["body"]
+                page = dict(saved["activity"], manuscripts={BOOK_ID: 1, self.other: 1}, projectWords=2,
+                            peakWords=750, completedAt=9, timeTo750Ms=3, breaksAtGoal=0)
+                result = request("PUT", "/api/projects/" + self.other, dict(next_book, activity=page))["body"]
+                self.assertTrue(result["settled"])
+                page = result["activity"]
+                self.assertEqual((page["projectWords"], page["peakWords"], page["completedAt"]), (1, 749, None))
+                self.assertNotIn("breaksAtGoal", page)
+                self.assertEqual(result["chapters"][0]["text"], "rain")
+
+    def test_discontinuous_visible_word_must_keep_all_spans_after_a_page_conflict(self):
+        day = self.today
+        page = self.entry(day, text="in", tokens="0,2", origins=[[0, 2, "typed", day]],
+                          ids={"0": [TWO["id"], 2]}, live={TWO["id"]: [2]}, pageWords=1)
+        runs = [[0, 2, "typed", day], [2, 4, "pasted"], [4, 6, "typed", day], [6, 9, "pasted"], [9, 13, "typed", day]]
+        ids = {"0": [TWO["id"], 0], "2": [TWO["id"], 2], "4": [TWO["id"], 5]}
+        chapter = dict(ONE, text="ra**in** wind", tokens="0,-2,2,2,3,4", origins=runs, ids=ids, frozen=0,
+                       written=2, credit=dict(date=day, words=2, live={TWO["id"]: [0, 5]}))
+        book = dict(self.book(BOOK_ID, day), chapters=[chapter], credit=dict(date=day, words=2), written=2)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                local = request("PUT", "/api/entries/" + day, page)["body"]
+                activity = dict(local, projectWords=2, manuscripts={BOOK_ID: 2})
+                result = request("PUT", BOOK, dict(book, activity=activity))["body"]
+                [saved] = result["chapters"]
+                self.assertEqual(saved["text"], chapter["text"])
+                self.assertEqual(saved["tokens"], "9,4")
+                self.assertEqual(saved["credit"]["live"], {TWO["id"]: [5]})
+                self.assertEqual((result["written"], result["activity"]["projectWords"]), (1, 1))
+
+    def test_import_closes_an_unsaved_midnight_before_replacing_a_placeholder(self):
+        day = self.yesterday
+        incoming = self.entry(day, text="rain", origins=[[0, 4, "typed", day]], tokens="0,4",
+                              ids={"0": [TWO["id"], 0]}, live=self.address, pageWords=1)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", "/api/entries/" + day, self.entry(day))["body"]
+                report = request("POST", "/api/import", dict(entries=[incoming]))["body"]
+                self.assertEqual(report["skipped"], 1)
+                [old] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(old, dict(saved, survivors={}))
+
+    def test_move_in_backup_can_recover_word_without_reassigning_closed_day_activity(self):
+        day = self.yesterday
+        book = self.book(self.other, day)
+        draft = server.dated_chapter(book, book["chapters"][0], day)
+        branch = self.entry(day, manuscripts={self.other: 1}, projectWords=1)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.cut(request)
+                batch = dict(entries=[branch], projects=[book], dayDrafts=[draft])
+                self.assertEqual(request("POST", "/api/import", batch)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                other = next(p for p in backup["projects"] if p["id"] == self.other)
+                self.assertEqual((other["written"], other["credit"]["words"]), (1, 0))
+                copies = {d["projectId"]: d for d in backup["dayDrafts"]}
+                self.assertEqual(copies[self.other]["text"], "rain")
+                self.assertEqual((copies[self.other]["chapterWords"], copies[self.other]["projectWords"]), (0, 0))
+                self.assertEqual(copies[BOOK_ID]["projectWords"], 1)
+
+    def test_skipped_manuscript_drafts_never_override_retained_project_activity(self):
+        day = self.yesterday
+        branch = self.entry(day, manuscripts={BOOK_ID: 2}, projectWords=2)
+        old = dict(date=day, projectId=BOOK_ID, chapterId=TWO["id"], projectTitle="Book", title="",
+                   text="sky", projectWords=2, chapterWords=1, updatedAt=9999999999999)
+        modern = dict(old, chapterId=self.other, origins=[[0, 3, "typed", day]], ids={"0": [BOOK_ID, 0]})
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.cut(request)
+                batch = dict(entries=[branch], projects=[self.book(BOOK_ID, day)], dayDrafts=[old, modern])
+                self.assertEqual(request("POST", "/api/import", batch)["status"], 200)
+                copies = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(len(copies), 3)
+                for d in copies:
+                    if d["chapterId"] == ONE["id"]:
+                        self.assertEqual(d["projectWords"], 1)
+                    else:
+                        self.assertEqual(d["text"], "sky")
+                        self.assertEqual(d["chapterWords"], 0)
+                        self.assertNotIn("projectWords", d)
+
+    def test_rejected_compact_draft_without_prose_cannot_insert_a_counter(self):
+        day = self.yesterday
+        total = dict(date=day, projectId=BOOK_ID, chapterId="", projectTitle="Book", title="",
+                     text="", projectWords=999, updatedAt=9999999999999)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.cut(request)
+                report = request("POST", "/api/import", dict(entries=[], dayDrafts=[total]))["body"]
+                self.assertEqual((report["dayDraftsImported"], report["dayDraftsSkipped"]), (0, 1))
+                [retained] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(retained["projectWords"], 1)
+
+    def test_versioned_restore_settles_ownership_after_restoring_history(self):
+        day = self.yesterday
+        prior = self.entry(day, text="rain", origins=[[0, 4, "typed", day]], tokens="0,4",
+                           ids={"0": [TWO["id"], 0]}, live=self.address, pageWords=1)
+        moved = self.entry(self.today, text="rain", origins=prior["origins"], tokens="0,4", ids=prior["ids"],
+                           revision=4, updatedAt=2)
+        older = self.entry(self.today, text="sky", origins=[[0, 3, "pasted"]], revision=3, updatedAt=1)
+        data = dict(version=2, entries=[moved], revisions=[older], projectRevisions=[])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", "/api/entries/" + day, prior)["status"], 200)
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                saved = request("GET", "/api/backup")["body"]
+                page = saved["entries"][0]
+                self.assertEqual((page["text"], page["origins"], page["revision"]), ("rain", [[0, 4, "pasted"]], 5))
+                old, submitted = saved["revisions"]
+                self.assertEqual((old["text"], old["revision"]), ("sky", 3))
+                self.assertEqual((submitted["ids"], submitted["revision"]), (prior["ids"], 4))
+
+    def test_imported_page_preserves_original_revision_when_an_old_claim_is_removed(self):
+        day = self.yesterday
+        prior = self.entry(day, text="rain", origins=[[0, 4, "typed", day]], tokens="0,4",
+                           ids={"0": [TWO["id"], 0]}, live=self.address, pageWords=1)
+        moved = self.entry(self.today, text="rain", origins=prior["origins"], tokens="0,4", ids=prior["ids"])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", "/api/entries/" + day, prior)["status"], 200)
+                self.assertEqual(request("POST", "/api/import", dict(entries=[moved]))["status"], 200)
+                [saved, _] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual((saved["text"], saved["origins"], saved["revision"]), ("rain", [[0, 4, "pasted"]], 2))
+                [submitted] = request("GET", "/api/entries/" + self.today + "/revisions")["body"]["entries"]
+                self.assertEqual((submitted["ids"], submitted["revision"]), (prior["ids"], 1))
+
+    def test_new_active_page_cannot_keep_peak_from_rejected_manuscript(self):
+        self.yesterday = self.today
+        day = self.today
+        page = self.entry(day, floor=749, manuscripts={BOOK_ID: 1}, projectWords=1,
+                          peakWords=750, completedAt=9, breaksAtGoal=0, timeTo750Ms=8)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", BOOK, self.book(BOOK_ID, day, ""))["status"], 200)
+                batch = dict(entries=[page], projects=[self.book(BOOK_ID, day)])
+                self.assertEqual(request("POST", "/api/import", batch)["status"], 200)
+                [saved] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual((saved["projectWords"], saved["peakWords"], saved["completedAt"]), (0, 749, None))
+                self.assertIsNone(saved["timeTo750Ms"])
+                self.assertNotIn("breaksAtGoal", saved)
+
+    def test_failed_save_id_write_rolls_back_the_page_manuscript_and_draft(self):
+        note = self.entry(self.today, text="rain", saveId=ONE["id"])
+        book = dict(self.book(BOOK_ID, self.today), saveId=TWO["id"], activity=note, editedChapter=ONE["id"])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                request("GET", "/api/health")
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                    db.execute("""
+                        CREATE TRIGGER block_id BEFORE INSERT ON settings WHEN new.name LIKE 'save:%' BEGIN
+                            SELECT RAISE(ABORT, 'failed to record save');
+                        END
+                    """)
+                for path, change in (("/api/entries/" + self.today, note), (BOOK, book)):
+                    self.assertEqual(request("PUT", path, change)["status"], 500)
+                    self.assertEqual(request("GET", "/api/backup")["body"], EMPTY_BACKUP)
+
+    def test_bad_offsets_cannot_hide_a_page_or_chapter_and_retries_are_idempotent(self):
+        text = "> Rain\n    Wind\nSky\n\nDay"
+        bad = self.entry(self.today, text=text, origins=[[0, len(text), "typed", self.today]],
+                         tokens="2,4,5,4,1,3,-3,3", ids={"0": [ONE["id"], 0]})
+        book = self.book(BOOK_ID, self.today)
+        book.update(saveId=self.other, activity=bad, editedChapter=ONE["id"],
+                    projectSize=-1, chapters=[dict(ONE, text=text, origins=[[0, 3, "typed", self.today]]), TWO])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                result = request("PUT", BOOK, book)
+                self.assertEqual(result["status"], 200)
+                saved = result["body"]
+                self.assertTrue(saved["settled"])
+                self.assertEqual(saved["chapters"][1], TWO)
+                self.assertEqual(saved["chapters"][0]["text"], text)
+                self.assertEqual(saved["activity"]["text"], text)
+                self.assertEqual(request("PUT", BOOK, book), result)
+                self.assertEqual(request("PUT", BOOK, dict(book, saveId=ONE["id"]))["status"], 409)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertNotIn("saveId", server.dumps(backup))
+                [draft] = backup["dayDrafts"]
+                self.assertEqual(draft["text"], text)
+                self.assertEqual(request("POST", "/api/import", backup)["status"], 200)
+                path = "/api/entries/" + self.today
+                newer = dict(bad, revision=1, text=text + " 🌙", saveId=TWO["id"], timeline=[[1, 10**7 + 1]])
+                page = request("PUT", path, newer)
+                self.assertEqual(page["body"]["text"], newer["text"])
+                self.assertEqual(request("PUT", path, newer), page)
+                self.assertEqual(request("PUT", BOOK, book)["status"], 409)
+
+    def test_title_only_page_closes_credit_received_by_import(self):
+        self.yesterday = self.today
+        path = "/api/entries/" + self.today
+        incoming = dict(entries=[self.entry(self.today, manuscripts={BOOK_ID: 1}, projectWords=1)],
+                        projects=[self.book(BOOK_ID, self.today)])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                request("PUT", path, dict(text="", title="Morning", revision=0))
+                self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
+                [saved] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual((saved["title"], saved["tokens"], saved["projectWords"]), ("Morning", "", 1))
+                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow))
+                [_, closed] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(closed["survivors"], self.address)
+
+    def test_legacy_page_without_runs_still_closes_imported_credit(self):
+        self.yesterday = self.today
+        path = "/api/entries/" + self.today
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                request("PUT", path, dict(text="rain", revision=0, entered=1))
+                incoming = dict(entries=[], projects=[self.book(BOOK_ID, self.today)])
+                self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
+                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow))
+                [_, saved] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertNotIn("origins", saved)
+                self.assertEqual((saved["text"], saved["survivors"]), ("rain", self.address))
+
+    def test_day_draft_keeps_its_own_offsets_across_different_utf8_spellings(self):
+        self.yesterday = self.today
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                page = self.entry(self.today, manuscripts={BOOK_ID: 1}, projectWords=1)
+                saved = self.book(BOOK_ID, self.today, "café")
+                request("PUT", BOOK, dict(saved, activity=page))
+                other = self.book(BOOK_ID, self.today, "cafe\u0301")
+                draft = server.dated_chapter(other, other["chapters"][0], self.today)
+                incoming = dict(entries=[page], projects=[other], dayDrafts=[draft])
+                self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                [copy] = backup["dayDrafts"]
+                self.assertEqual((copy["text"], copy["origins"]), (draft["text"], draft["origins"]))
+                self.assertEqual(request("POST", "/api/import", backup)["status"], 200)
+
+    def test_intact_backup_preserves_running_draft_totals(self):
+        self.yesterday = self.today
+        page = self.entry(self.today, manuscripts={BOOK_ID: 2}, projectWords=2)
+        book = self.book(BOOK_ID, self.today)
+        first = book["chapters"][0]
+        second = self.book(BOOK_ID, self.today, offset=5)["chapters"][0]
+        second["id"] = TWO["id"]
+        book.update(chapters=[first, second], written=2, credit=dict(date=self.today, words=2))
+        copies = [server.dated_chapter(book, c, self.today) for c in book["chapters"]]
+        copies[0]["projectWords"] = 1
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                incoming = dict(entries=[page], projects=[book], dayDrafts=copies)
+                self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
+                self.assertEqual(request("GET", "/api/day-drafts")["body"]["dayDrafts"], copies)
+
+    def test_invalid_token_ranges_and_closed_word_sets(self):
+        note = self.entry(self.today)
+        book = self.book(BOOK_ID, self.today)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in (None, [0, 4], "range", "0", "0,0", "0,-1", "-1,2", "0,3,0,2", "0,5", "00,4", "0,+4",
+                            "0,4,", "0,1,,2", "1,-0", "0,004", "0, 2", "2,999999999999999999999999"):
+                    c = dict(book["chapters"][0], tokens=bad)
+                    self.check_repair(request, BOOK, dict(book, chapters=[c]))
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[dict(note, tokens=bad)]))["status"], 400)
+                for bad in (None, [], {BOOK_ID: [1, 0]}, {"invalid": [0]}):
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[dict(note, survivors=bad)]))["status"], 400)
+
+
 class JournalTest(StoreTestCase):
+    def test_partial_restore_reconciles_live_writing_under_the_import_lock(self):
+        today = date.today().isoformat()
+        path = "/api/entries/" + today
+        note = dict(date=today, text="one", revision=0, origins=[[0, 3, "typed", today]], pageWords=1,
+                    floor=13, manuscripts={"legacy": 12}, projectWords=12, goal=763, peakWords=14)
+        chapter = dict(ONE, text="rain " * 749, origins=[[0, 3745, "typed", today]], ids={"0": [BOOK_ID, 0]},
+                       credit=dict(date=today, words=756, base=7, baseActivity=3, live={BOOK_ID: list(range(0, 3745, 5))}),
+                       written=756, frozen=7)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[chapter],
+                    written=756, frozen=7, credit=dict(date=today, words=756, base=7))
+        batch = dict(id=TWO["id"], total=2, index=0)
+        incoming = dict(entries=[dict(note, text="two")], projects=[book])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                old = request("PUT", ENTRY, dict(note, date=DAY))["body"]
+                self.assertEqual(request("POST", "/api/import", dict(incoming, batch=batch))["status"], 200)
+                # A different tab wrote the page after the first batch was staged.
+                local = request("PUT", path, note)["body"]
+                result = request("POST", "/api/import", dict(entries=[], batch=dict(batch, index=1)))["body"]
+                self.assertEqual((result["skipped"], result["projectsImported"]), (1, 1))
+                new = request("GET", "/api/entries")["body"]["entries"][0]
+                self.assertEqual((new["text"], new["floor"], new["projectWords"]), ("one", 13, 761))
+                self.assertEqual(new["manuscripts"], {"legacy": 12, BOOK_ID: 749})
+                self.assertEqual(new["revision"], local["revision"] + 1)
+                self.assertEqual(new["peakWords"], 763)
+                self.assertIsNotNone(new["completedAt"])
+                self.assertEqual(request("PUT", path, local)["status"], 409)
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [new, old])
+                self.assertEqual(request("POST", "/api/import", incoming)["body"]["projectsSkipped"], 1)
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [new, old])
+
+    def test_partial_restore_cannot_duplicate_a_move_from_the_journal(self):
+        today = date.today().isoformat()
+        path = "/api/entries/" + today
+        note = dict(date=today, revision=0, text="rain", origins=[[0, 4, "typed", today]],
+                    ids={"0": [TWO["id"], 0]}, live={TWO["id"]: [0]}, pageWords=1)
+        chapter = dict(ONE, text="rain wind", origins=[[0, 9, "typed", today]], ids=note["ids"], tokens="0,4,1,4",
+                       credit=dict(date=today, words=2, live={TWO["id"]: [0, 5]}), written=2, frozen=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[chapter],
+                    written=2, frozen=0, credit=dict(date=today, words=2))
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", path, note)["status"], 200)
+                draft = server.dated_chapter(dict(book, updatedAt=1), chapter, today)
+                data = dict(entries=[], projects=[book], dayDrafts=[draft])
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                new = request("GET", "/api/entries")["body"]["entries"][0]
+                self.assertEqual(new["manuscripts"], {BOOK_ID: 1})
+                [updated] = request("GET", "/api/projects")["body"]["projects"]
+                [restored] = updated["chapters"]
+                self.assertEqual(updated["written"], 1)
+                self.assertEqual(restored["text"], chapter["text"])
+                self.assertEqual(restored["origins"], [[0, 4, "pasted"], [4, 9, "typed", today]])
+                self.assertEqual(restored["ids"], {"1": [TWO["id"], 4]})
+                self.assertEqual(restored["credit"]["live"], {TWO["id"]: [5]})
+                [saved] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(saved["ids"], restored["ids"])
+                self.assertEqual(saved["origins"], restored["origins"])
+                self.assertEqual((saved["chapterWords"], saved["projectWords"]), (1, 1))
+
+    def test_reconciliation_failure_rolls_back_the_whole_import(self):
+        today = date.today().isoformat()
+        note = dict(date=today, revision=0, text="", floor=10**7, origins=[])
+        credit = dict(date=today, words=1)
+        chapter = dict(ONE, text="rain", origins=[[0, 4, "typed", today]], credit=credit, frozen=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, chapters=[chapter],
+                    written=1, frozen=0, credit=credit)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                local = request("PUT", "/api/entries/" + today, note)["body"]
+                batch = dict(entries=[dict(date=DAY, text="More")], projects=[book])
+                self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+                self.assertEqual(request("GET", "/api/backup")["body"], dict(EMPTY_BACKUP, entries=[local]))
+
+    def test_partial_restore_preserves_preupgrade_floor_inputs(self):
+        today = date.today().isoformat()
+        note = dict(date=today, revision=0, text="rain", projectWords=99, entered=100, projectGrowth=99)
+        credit = dict(date=today, words=1)
+        chapter = dict(ONE, text="wind", origins=[[0, 4, "typed", today]], credit=credit, frozen=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, chapters=[chapter],
+                    written=1, frozen=0, credit=credit)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                local = request("PUT", "/api/entries/" + today, note)["body"]
+                self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[book]))["status"], 200)
+                [saved] = request("GET", "/api/entries")["body"]["entries"]
+                self.assertEqual(saved, dict(local, revision=2, updatedAt=saved["updatedAt"],
+                                             manuscripts={"legacy": 99, BOOK_ID: 1}))
+
+    def test_partial_restore_does_not_reopen_closed_days(self):
+        note = dict(date=DAY, text="one", revision=0, origins=[[0, 3, "typed", DAY]], pageWords=1, manuscripts={})
+        chapter = dict(ONE, text="one", origins=note["origins"], ids={"0": [TWO["id"], 0]}, tokens="0,3",
+                       credit=dict(date=DAY, words=1, live={TWO["id"]: [0]}), written=1, frozen=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[chapter],
+                    written=1, frozen=0, credit=dict(date=DAY, words=1), bank={TWO["id"]: [0]})
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                local = request("PUT", ENTRY, note)["body"]
+                draft = server.dated_chapter(dict(book, updatedAt=1), chapter, DAY)
+                data = dict(entries=[note], projects=[book], dayDrafts=[draft])
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [local])
+                [updated] = request("GET", "/api/projects")["body"]["projects"]
+                self.assertEqual(updated["written"], 0)
+                self.assertEqual(updated["bank"], {})
+                [restored] = updated["chapters"]
+                self.assertEqual((restored["written"], restored["credit"]["words"]), (0, 0))
+                [copy] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((copy["text"], copy["chapterWords"], copy["projectWords"]), ("one", 0, 0))
+
+    def test_restoring_a_later_move_never_banks_the_retained_books_words_twice(self):
+        other = "3659a476-60ae-45c5-8ac1-da3a80c718e8"
+        note = dict(date=DAY, text="", revision=0, origins=[], manuscripts={BOOK_ID: 1, other: 1}, projectWords=2)
+        first = {ONE["id"]: [0]}
+        a = dict(ONE, text="rain", origins=[[0, 4, "typed", DAY]], ids={"0": [ONE["id"], 0]},
+                 credit=dict(date=DAY, words=1, live=first), written=1, frozen=0)
+        local = dict(id=BOOK_ID, title="Local", kind="book", archived=False, revision=0, chapters=[a],
+                     written=1, frozen=0, credit=dict(date=DAY, words=1), bank=first, activity=note)
+        both = {**first, TWO["id"]: [0]}
+        note["survivors"] = both
+        b = dict(TWO, text="rain wind", origins=[[0, 5, "typed", DAY], [5, 9, "typed", DAY]], tokens="0,4,1,4",
+                 ids={"0": [ONE["id"], 0], "1": [TWO["id"], 0]},
+                 credit=dict(date=DAY, words=2, live=both), written=2, frozen=0)
+        incoming = dict(id=other, title="Backup", kind="book", archived=False, chapters=[b],
+                        written=2, frozen=0, credit=dict(date=DAY, words=2), bank=both)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                entry = request("PUT", BOOK, local)["body"]["activity"]
+                draft = server.dated_chapter(dict(incoming, updatedAt=1), b, DAY)
+                data = dict(entries=[note], projects=[incoming], dayDrafts=[draft])
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [entry])
+                projects = request("GET", "/api/projects")["body"]["projects"]
+                self.assertEqual(sum(p["written"] for p in projects), 2)
+                restored = next(p for p in projects if p["id"] == other)
+                self.assertEqual(restored["bank"], {TWO["id"]: [0]})
+                self.assertEqual(restored["chapters"][0]["origins"][0], [0, 4, "pasted"])
+                self.assertEqual(restored["credit"]["words"], 1)
+                copies = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                saved = next(d for d in copies if d["projectId"] == other)
+                self.assertEqual((saved["chapterWords"], saved["projectWords"]), (1, 1))
+
+    def test_damaged_manuscript_credit_keeps_the_other_fields_on_read_and_backup(self):
+        today = date.today().isoformat()
+        credit = dict(date=today, words=3)
+        chapter = dict(ONE, text="Moon and tide.", frozen=0, written=3, origins=[[0, 14, "typed", today]],
+                       ids={"0": [TWO["id"], 0]}, tokens="0,4,1,3,1,4", credit=dict(credit, live={TWO["id"]: [0, 5, 9]}))
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[chapter],
+                    frozen=0, written=3, bank={}, legacyFloors={}, removedChapters=[], credit=credit)
+        note = dict(date=today, revision=0, text="", origins=[], manuscripts={BOOK_ID: 3}, projectWords=3)
+        for home, request in self.stores():
+            saved = request("PUT", BOOK, dict(book, activity=note))["body"]
+            saved.pop("activity")
+            for field in ("frozen", "written", "credit", "removedChapters", "legacyFloors", "bank"):
+                with self.subTest(store=home.name, field=field):
+                    broken = dict(saved, **{field: {"bad": []}})
+                    with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                        db.execute("UPDATE projects SET body=?", (server.dumps(broken),))
+                    expected = {k: v for k, v in saved.items() if k != field}
+                    self.assertEqual(request("GET", "/api/projects")["body"]["projects"], [expected])
+                    backup = request("GET", "/api/backup")["body"]
+                    self.assertEqual(backup["projects"], [expected])
+                    if field == "bank":
+                        restored = home / "restored"
+                        target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                        self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                        self.assertEqual(target("GET", "/api/projects")["body"]["projects"], [expected])
+
+    def test_legacy_floors_survive_missing_chapters_revisions_and_backup(self):
+        credit = dict(date=DAY, words=270, base=15, baseActivity=8)
+        floors = {ONE["id"]: credit, TWO["id"]: dict(date=DAY, words=90)}
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[ONE])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in (None, [], {"unknown": credit}, {TWO["id"]: {}}, {ONE["id"]: dict(credit, words=-1)},
+                            {ONE["id"]: dict(credit, base=True)}, {TWO["id"]: dict(credit, date="2023-02-29")}):
+                    invalid = dict(book, legacyFloors=bad)
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[invalid]))["status"], 400)
+                saved = request("PUT", BOOK, dict(book, legacyFloors=floors))["body"]
+                self.assertEqual(saved["legacyFloors"], floors)
+                self.assertEqual(request("PUT", BOOK, dict(saved, chapters=[ONE, TWO]))["status"], 200)
+                [version] = request("GET", BOOK + "/revisions/1")["body"]["projects"]
+                self.assertEqual(version["legacyFloors"], floors)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["projects"][0]["legacyFloors"], floors)
+
+    def test_word_ids_banked_offsets_and_migrated_subtotals_round_trip(self):
+        ids = {"0": [TWO["id"], 18]}
+        note = dict(date=DAY, text="ab", revision=0, origins=[[0, 2, "typed", DAY]], ids=ids, pageWords=1)
+        credit = dict(date=DAY, words=7, base=6)
+        chapter = dict(ONE, text="ab", origins=note["origins"], ids=ids, credit=credit)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[chapter],
+                    bank={ONE["id"]: [0, 4, 1000000000]}, credit=credit, editedChapter=ONE["id"], activity=note)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["activity"]["ids"], ids)
+                self.assertEqual(saved["activity"]["pageWords"], 1)
+                self.assertEqual(saved["chapters"], [chapter])
+                self.assertEqual(saved["credit"], credit)
+                self.assertEqual(saved["bank"], book["bank"])
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["dayDrafts"][0]["ids"], ids)
+                self.assertEqual(backup["projects"][0]["bank"], book["bank"])
+                self.assertEqual(request("POST", "/api/import", backup)["status"], 200)
+
+    def test_invalid_word_ids_banked_offsets_and_subtotals_are_repaired(self):
+        note = dict(date=DAY, text="ab", revision=0, origins=[[0, 2, "typed", DAY]])
+        chapter = dict(ONE, text="ab", origins=note["origins"])
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, chapters=[chapter])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in (None, [], {"0": ["unknown", 1]}, {"1": [BOOK_ID, 1]}, {"00": [BOOK_ID, 1]},
+                            {"0": [BOOK_ID]}, {"0": [BOOK_ID, 0, 1]}, {"0": [BOOK_ID, True]}, {"0": [BOOK_ID, -1]},
+                            {"0": [BOOK_ID, 1000000001]}):
+                    self.check_repair(request, ENTRY, dict(note, ids=bad))
+                    invalid = dict(book, chapters=[dict(chapter, ids=bad)])
+                    self.check_repair(request, BOOK, invalid)
+                for bad in (None, [], {"unknown": [1]}, {BOOK_ID: None}, {BOOK_ID: [-1]}, {BOOK_ID: [True]},
+                            {BOOK_ID: [1, 1]}, {BOOK_ID: [3, 2]}, {BOOK_ID: [1000000000, 1000000001]}):
+                    self.check_repair(request, BOOK, dict(book, bank=bad))
+                    self.check_repair(request, ENTRY, dict(note, live=bad))
+                    invalid = dict(chapter, credit=dict(date=DAY, words=9, live=bad))
+                    self.check_repair(request, BOOK, dict(book, chapters=[invalid]))
+                for bad in (-1, None, True, 10**7 + 1):
+                    self.check_repair(request, ENTRY, dict(note, pageWords=bad))
+                    invalid = dict(book, credit=dict(date=DAY, words=9, base=bad))
+                    self.check_repair(request, BOOK, invalid)
+                    invalid = dict(book, credit=dict(date=DAY, words=9, baseActivity=bad))
+                    self.check_repair(request, BOOK, invalid)
+
+    def test_word_origins_survive_revisions_dated_copies_and_backup(self):
+        # The otter takes two UTF-16 offsets. Include dated legacy locations
+        # and adjacent typed runs that belong to different chapter sessions.
+        runs = [[0, 3, "legacy"], [3, 7, "legacy", "2024-02-28"], [7, 11, "typed", DAY],
+                [11, 15, "typed", DAY], [15, 21, "dictated", DAY], [21, 26, "short paste", DAY],
+                [26, 32, "pasted"], [32, 40, "imported"]]
+        note = dict(date=DAY, text="🦦 old one two three four paste imported", revision=0, origins=runs, floor=9,
+                    projectWords=5, manuscripts={BOOK_ID: 4, "legacy": 1})
+        credit = dict(date=DAY, words=4)
+        chapter = dict(ONE, text=note["text"], origins=runs, sources={"2": TWO["id"]},
+                       credit=dict(credit, activity=3), frozen=1, written=5)
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, credit=credit,
+                    frozen=1, written=5, chapters=[chapter], editedChapter=ONE["id"], activity=note, projectSize=7)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["chapters"], [chapter])
+                self.assertEqual(saved["frozen"], 1)
+                for key in ("origins", "floor", "manuscripts"):
+                    self.assertEqual(saved["activity"][key], note[key])
+                [draft] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(draft["origins"], runs)
+                self.assertEqual((draft["chapterWords"], draft["activity"], draft["projectWords"]), (4, 3, 4))
+                self.assertNotIn("entered", draft)
+                self.assertNotIn("growth", draft)
+                # Replacing the same spelling changes its origin and still
+                # needs an archived version. A stale tab cannot overwrite it.
+                page = dict(saved["activity"], origins=[[0, 40, "pasted"]])
+                update = dict(saved, activity=page, chapters=[dict(chapter, sources={}, credit=credit)])
+                self.assertEqual(request("PUT", BOOK, update)["status"], 200)
+                stale = request("PUT", BOOK, saved)
+                self.assertEqual(stale["status"], 409)
+                self.assertEqual(stale["body"]["entry"]["origins"], page["origins"])
+                self.assertEqual(request("GET", ENTRY + "/revisions/1")["body"]["entries"], [saved["activity"]])
+                [version] = request("GET", BOOK + "/revisions/1")["body"]["projects"]
+                self.assertEqual(version["chapters"], [chapter])
+                page = stale["body"]["entry"]
+                self.assertEqual(request("PUT", ENTRY, dict(page, origins=runs))["status"], 200)
+                self.assertEqual(request("GET", ENTRY + "/revisions/2")["body"]["entries"], [page])
+                backup = request("GET", "/api/backup")["body"]
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                returned = target("GET", "/api/backup")["body"]
+                # Historical manuscript activity closes with the imported projection.
+                backup["entries"][0]["survivors"] = {}
+                self.assertEqual(returned, backup)
+
+    def test_saves_repair_run_coverage_kinds_dates_and_metadata(self):
+        note = dict(date=DAY, text="ab", revision=0, origins=[[0, 2, "typed", DAY]])
+        chapter = dict(ONE, text=note["text"], origins=note["origins"])
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, chapters=[chapter])
+        draft = dict(date=DAY, projectId=BOOK_ID, projectTitle="Title", chapterId=ONE["id"],
+                     title="", text=note["text"], origins=note["origins"], updatedAt=1)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in (None, {}, [], [None], [[]], [[0, 2]], [[0, 2, "x"]], [[0, 2, "typed"]],
+                            [[0, 2, "dictated"]], [[0, 2, "short paste"]], [[0, 2, "imported", DAY]],
+                            [[0, 2, "pasted", DAY]], [[0, 2, "legacy", "0000-01-01"]], [[0, 2, "typed", None]],
+                            [[0, 2, "typed", "2023-02-29"]], [[0, 2, "typed", DAY, 1]], [[0, 1, "legacy"]],
+                            [[0, 0, "legacy"], [0, 2, "legacy"]], [[1, 2, "legacy"]], [[0, 3, "legacy"]],
+                            [[0, 1, "legacy"], [0, 2, "pasted"]], [[0, 2, "legacy"], [2, 3, "legacy"]],
+                            [[False, 2, "legacy"]], [[0, 2.0, "pasted"]]):
+                    with self.subTest(origins=bad):
+                        self.check_repair(request, ENTRY, dict(note, origins=bad))
+                        invalid = dict(book, chapters=[dict(chapter, origins=bad)])
+                        self.check_repair(request, BOOK, invalid)
+                        batch = {"entries": [], "dayDrafts": [dict(draft, origins=bad)]}
+                        self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+                for bad in (-1, 10**7 + 1, True, None):
+                    self.check_repair(request, ENTRY, dict(note, floor=bad))
+                    self.check_repair(request, BOOK, dict(book, frozen=bad))
+                    invalid = dict(book, chapters=[dict(chapter, frozen=bad)])
+                    self.check_repair(request, BOOK, invalid)
+                    batch = {"entries": [], "dayDrafts": [dict(draft, activity=bad)]}
+                    self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+                for bad in (None, [], {BOOK_ID: True}, {BOOK_ID: 0}, {"unknown": 1}, {"legacy": -1}):
+                    self.check_repair(request, ENTRY, dict(note, manuscripts=bad))
+                for bad in (None, [], {"0": "unknown"}, {"1": TWO["id"]}, {"-1": TWO["id"]}, {"00": TWO["id"]}):
+                    invalid = dict(book, chapters=[dict(chapter, sources=bad)])
+                    self.check_repair(request, BOOK, invalid)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(request("POST", "/api/import", backup)["status"], 200)
+
+    def test_dated_order_survives_reordering_deletion_and_full_backup(self):
+        day = date.today().isoformat()
+        one = dict(ONE, text="Letter.[^1]")
+        two = dict(TWO, text="[^1]: Private.")
+        third = dict(two, id="3659a476-60ae-45c5-8ac1-da3a80c718e8", text="[^1]: Other.")
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, frozen=0,
+                    chapters=[one, two, third], editedChapters=[c["id"] for c in [one, two, third]],
+                    activity=dict(date=day, revision=0, text=""), projectSize=1)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                def order():
+                    drafts = request("GET", "/api/entries/" + day + "/chapters")["body"]["chapters"]
+                    self.assertEqual(len(drafts), 3)  # Deleted prose remains available for recovery.
+                    return [d["chapterOrder"] for d in drafts if "chapterOrder" in d]
+
+                saved = request("PUT", BOOK, book)["body"]
+                activity = saved.pop("activity")
+                self.assertEqual(order(), [book["editedChapters"]])
+                moved = request("PUT", BOOK, dict(saved, chapters=[one, third, two]))["body"]
+                self.assertEqual(order(), [[one["id"], third["id"], two["id"]]])
+                request("PUT", BOOK, dict(moved, chapters=[one, two], activity=activity, projectSize=1))
+                self.assertEqual(order(), [[one["id"], two["id"]]])
+                backup = request("GET", "/api/backup")["body"]
+                target = self.launch(home / "copy") if home.name == "swift" else Reference(server.Journal(home / "copy")).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/day-drafts")["body"]["dayDrafts"], backup["dayDrafts"])
+                for bad in ([one["id"], one["id"]], ["unknown"], None):
+                    batch = dict(entries=[], dayDrafts=[dict(backup["dayDrafts"][0], chapterOrder=bad)])
+                    self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+
+    def test_deletion_zeros_current_credit_and_keeps_a_readable_copy(self):
+        note = dict(date=DAY, revision=0, text="", origins=[], projectWords=1, manuscripts={BOOK_ID: 1})
+        credit = dict(date=DAY, words=1)
+        one = dict(ONE, text="writing", origins=[[0, 7, "typed", DAY]], credit=credit, frozen=0, written=1)
+        two = dict(TWO, origins=[[0, 1, "imported"]], frozen=0)
+        third = dict(two, id="3659a476-60ae-45c5-8ac1-da3a80c718e8")
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, credit=credit,
+                    frozen=0, written=1, chapters=[one, two, third], editedChapter=ONE["id"], activity=note, projectSize=3)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                after = dict(saved, activity=dict(saved["activity"], projectWords=0, manuscripts={}),
+                             chapters=[two, third], credit=dict(date=DAY, words=0), written=0, projectSize=2)
+                deleted = request("PUT", BOOK, after)["body"]
+                # Restoring the list of remaining chapters can stamp their
+                # zero credit without recording an editing day.
+                remaining = dict(third, credit=after["credit"])
+                last = request("PUT", BOOK, dict(deleted, chapters=[remaining], projectSize=1))["body"]
+                tomorrow = dict(date="2024-03-01", words=0)
+                edit = dict(last, chapters=[dict(remaining, credit=tomorrow)], editedChapter=third["id"],
+                            credit=tomorrow, activity=dict(date=tomorrow["date"], text="", revision=0), projectSize=1)
+                self.assertEqual(request("PUT", BOOK, edit)["status"], 200)
+                drafts = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                [readable, removal] = [d for d in drafts if d["date"] == DAY]
+                self.assertEqual((readable["text"], readable["origins"]), (one["text"], one["origins"]))
+                self.assertEqual((removal["kind"], removal["origins"]), ("removal", []))
+                for copy in (readable, removal):
+                    self.assertEqual((copy["chapterWords"], copy["projectWords"]), (0, 0))
+                    self.assertNotIn("entered", copy)
+                    self.assertNotIn("growth", copy)
+                batch = {"entries": [], "dayDrafts": [readable, removal]}
+                self.assertEqual(request("POST", "/api/import", batch)["body"]["dayDraftsSkipped"], 2)
+
+    def test_restoring_a_pure_split_keeps_the_previous_edit_date_for_salmon(self):
+        self.check_restored_split("\n\n")
+
+    def test_restoring_scene_breaks_preserves_salmon_and_book_stats(self):
+        for divider in ("\n⁂\n", "\n\n * * *\n\n", "\n---\n", "\n☾\n"):
+            with self.subTest(divider=divider):
+                self.check_restored_split(divider)
+
+    def check_restored_split(self, divider):
+        old, tomorrow = "2024-01-01", "2024-03-01"
+        source = "alpha" + divider + "beta"
+        whole = dict(ONE, text=source, origins=[[0, len(source), "typed", old]], frozen=0, written=2,
+                     credit=dict(date=old, words=2))
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, chapters=[whole],
+                    written=2, frozen=0, credit=whole["credit"], editedChapter=ONE["id"], projectSize=2,
+                    activity=dict(date=old, revision=0, text="", projectWords=2, origins=[]))
+        credit = dict(date=DAY, words=0)
+        first = dict(ONE, text="alpha", origins=[[0, 5, "typed", old]], frozen=1, written=1, credit=credit)
+        next_part = dict(TWO, text="beta", origins=[[0, 4, "typed", old]], frozen=1, written=1, credit=credit,
+                         split=dict(date=DAY, at=source.index("beta"), before=2, words=1, **{"from": ONE["id"]}))
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                halves = dict(saved, chapters=[first, next_part], editedChapters=[ONE["id"], TWO["id"]],
+                              credit=credit, frozen=2, projectSize=2, activity=dict(date=DAY, revision=0, text="", origins=[]))
+                split = request("PUT", BOOK, halves)["body"]
+                undo = dict(split, chapters=[dict(whole, credit=credit, frozen=2)], editedChapters=[ONE["id"]], projectSize=2)
+                restored = request("PUT", BOOK, undo)["body"]
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((draft.get("kind"), draft["chapterWords"], draft["text"]), ("structure", 0, whole["text"]))
+                later = dict(date=tomorrow, words=500)
+                text = whole["text"] + " rain" * 500
+                chapter = dict(whole, text=text, origins=whole["origins"] + [[len(source), len(text), "typed", tomorrow]],
+                               credit=later, frozen=2, written=502)
+                edit = dict(restored, chapters=[chapter], editedChapter=ONE["id"], projectSize=502,
+                            credit=later, written=502, activity=dict(date=tomorrow, revision=0, text="", origins=[], projectWords=500))
+                self.assertEqual(request("PUT", BOOK, edit)["status"], 200)
+                history = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual([(d["date"], d["chapterWords"]) for d in history if not d.get("kind")], [(old, 2), (tomorrow, 500)])
+
+    def test_restoring_a_join_and_rejoining_preserves_real_edits(self):
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0,
+                    chapters=[ONE, TWO], activity=dict(date=DAY, revision=0, text=""))
+        joined = dict(ONE, text=ONE["text"] + "\n\n" + TWO["text"], joinedIds=[TWO["id"]])
+        ids = [ONE["id"], TWO["id"]]
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                merged = request("PUT", BOOK, dict(saved, chapters=[joined], editedChapters=ids[:1], joinedChapter=ids[1]))["body"]
+                restored = request("PUT", BOOK, dict(merged, chapters=[ONE, TWO], editedChapters=ids))["body"]
+                drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual([d.get("kind") for d in drafts], ["structure", "structure"])
+                second = dict(TWO, text=TWO["text"] + "!")
+                both = request("PUT", BOOK, dict(restored, chapters=[ONE, second], editedChapter=ids[1]))["body"]
+                single = dict(joined, text=joined["text"] + "!")
+                self.assertEqual(request("PUT", BOOK, dict(both, chapters=[single], editedChapters=ids[:1]))["status"], 200)
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertNotIn("kind", draft)
+
+    def check_saved_journal(self, chapter, entry, fields, earned=None):
+        # Reopen the old rows directly. Going through today's import validator
+        # first could hide a field that it silently discarded.
+        entry = dict(date=DAY, text="", goal=750, revision=1, updatedAt=10, timeline=[], peakWords=1,
+                     startedAt=10, completedAt=None, timeTo750Ms=None, activeMs=0, breaks=0, **entry)
+        credit = {"date": DAY, "words": 1, "entered": entry["projectEntered"], "growth": 1}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 1,
+                "updatedAt": 10, "chapters": [chapter], "credit": credit, "written": 1}
+        draft = dict(date=DAY, projectId=BOOK_ID, projectTitle=book["title"], chapterId=chapter["id"],
+                     title=chapter["title"], text=chapter["text"], updatedAt=10, **fields)
+        expected = dict(EMPTY_BACKUP, entries=[entry], projects=[book], dayDrafts=[draft])
+        if earned:
+            expected["earned"] = earned
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        for store in ("python", "swift") if current_build(BINARY, "Sources") else ("python",):
+            with self.subTest(store=store):
+                home = Path(root.name) / store
+                with closing(server.Journal(home).connect()) as db, db:
+                    db.execute("INSERT INTO entries VALUES (?,?)", (DAY, server.dumps(entry)))
+                    db.execute("INSERT INTO projects VALUES (?,?)", (BOOK_ID, server.dumps(book)))
+                    db.execute("INSERT INTO day_drafts VALUES (?,?,?,?)",
+                               (DAY, BOOK_ID, chapter["id"], server.dumps(draft)))
+                    for key, day in (earned or {}).items():
+                        db.execute("INSERT INTO settings VALUES (?,?)", ("badge:" + key, day))
+                request = self.launch(home) if store == "swift" else Reference(server.Journal(home)).request
+                self.assertEqual(request("GET", "/api/backup")["body"], expected)
+                tomorrow = dict(credit, date="2024-03-01", entered=1)
+                change = dict(book, credit=tomorrow, chapters=[dict(ONE, text="Řeka 🦦 boat", credit=tomorrow)],
+                              editedChapter=ONE["id"], projectSize=2,
+                              activity={"date": tomorrow["date"], "revision": 0, "text": "", "projectWords": 1})
+                self.assertEqual(request("PUT", BOOK, change)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["entries"][-1], entry)
+                self.assertEqual(backup["dayDrafts"][0], dict(draft, projectWords=1))
+                self.assertEqual(backup.get("earned"), earned)
+
+    def test_reopen_main_ledger_journal(self):
+        counts = dict(entered=2, growth=1, joinedRewrites=1, joinedCuts=1)
+        chapter = dict(ONE, joinedIds=[TWO["id"]], credit=dict(counts, date=DAY, words=1))
+        self.check_saved_journal(chapter, dict(entered=2, projectEntered=2, projectGrowth=1, projectWords=1),
+                                 dict(counts, projectSize=1))
+
+    def test_reopen_navigation_journal(self):
+        counts = dict(entered=1, growth=1, editGrowth=-1)
+        chapter = dict(ONE, origins="t", credit=dict(counts, date=DAY, words=1))
+        self.check_saved_journal(chapter, dict(entered=1, projectEntered=1, projectGrowth=1, projectWords=1,
+                                               projectEdits=-1, journalEdits=2),
+                                 dict(counts, projectSize=1))
+
+    def test_reopen_badges_journal(self):
+        credit = dict(date=DAY, words=1, entered=1, growth=1, chapterEntered=0, chapterGrowth=0)
+        chapter = dict(ONE, typed=[0, 4], credit=credit)
+        self.check_saved_journal(chapter, dict(entered=1, projectEntered=1, projectGrowth=1, projectWords=1,
+                                               badgePeak=1, sessionTimeline=[[10, 1]]),
+                                 dict(typed=[0, 4], chapterWords=0, projectWords=1), {"robin": DAY})
+
+    def test_project_only_credit_survives_an_untouched_join_until_a_removal_records_the_balance(self):
+        third = dict(TWO, id="3659a476-60ae-45c5-8ac1-da3a80c718e8")
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, chapters=[ONE, TWO, third],
+                    credit={"date": DAY, "words": 3})
+        total = dict(date=DAY, projectId=BOOK_ID, projectTitle="Title", chapterId="", title="", text="",
+                     updatedAt=10, projectWords=3)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                data = {"entries": [], "projects": [book], "dayDrafts": [total]}
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                merged = dict(ONE, text=ONE["text"] + " " + TWO["text"], joinedIds=[TWO["id"]])
+                join = dict(book, revision=1, chapters=[merged, third], editedChapters=[ONE["id"]],
+                            joinedChapter=TWO["id"], projectSize=3, activity={"text": "", "date": DAY, "revision": 0})
+                saved = request("PUT", BOOK, join)["body"]
+                self.assertEqual(request("GET", "/api/day-drafts")["body"]["dayDrafts"], [total])
+                removed = dict(id=third["id"], written=0, credit=dict(date=DAY, entered=0, growth=-1, words=0))
+                change = dict(saved, chapters=[merged], projectSize=2, removedChapters=[removed],
+                              credit=dict(date=DAY, entered=3, growth=2, words=2))
+                self.assertEqual(request("PUT", BOOK, change)["status"], 200)
+                [draft] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual((draft["kind"], draft["projectWords"], draft["growth"]), ("removal", 2, -1))
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], [])
+
+    def test_drafts_share_the_chapter_ledger_with_original_activity_offsets(self):
+        credit = dict(date=DAY, entered=5, growth=2, words=2, nonWriting=1, joinedCuts=1)
+        old = dict(credit, chapterEntered=6, chapterGrowth=1)
+        current = dict(credit, movedEntered=-2, movedGrowth=1)
+        chapter = dict(ONE, credit=old, typed=[0, 4])
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, credit=credit,
+                    chapters=[chapter], editedChapter=ONE["id"], projectSize=1,
+                    activity={"date": DAY, "revision": 0, "text": ""})
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                [draft] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertNotIn("chapterWords", draft)
+                self.assertEqual((draft["entered"], draft["growth"], draft["nonWriting"]), (5, 2, 1))
+                self.assertEqual((draft["movedEntered"], draft["movedGrowth"]), (-2, 1))
+                self.assertEqual((draft["typed"], draft["projectWords"], draft["projectSize"]), ([0, 4], 2, 1))
+                edit = dict(first, chapters=[dict(chapter, credit=current)], editedChapter=ONE["id"], projectSize=1)
+                second = request("PUT", BOOK, edit)["body"]
+                self.assertEqual(second["chapters"][0]["credit"], current)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["dayDrafts"], [dict(draft, updatedAt=second["updatedAt"])])
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                restored_backup = target("GET", "/api/backup")["body"]
+                self.assertEqual(restored_backup["dayDrafts"], backup["dayDrafts"])
+                self.assertEqual(restored_backup["projects"][0]["chapters"], second["chapters"])
+
+    def test_chapter_deletion_does_not_date_the_remaining_chapter_on_rollover(self):
+        older, today = "2024-01-01", "2024-03-01"
+        prior = {"date": older, "words": 1}
+        one, two = dict(ONE, credit=prior), dict(TWO, credit=prior)
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": {"date": older, "revision": 0, "text": "", "projectWords": 2},
+                "credit": {"date": older, "words": 2}, "chapters": [one, two],
+                "editedChapters": [one["id"], two["id"]]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                deletion = dict(saved, chapters=[one], credit={"date": DAY, "words": 0, "growth": -1},
+                                activity={"date": DAY, "revision": 0, "text": "", "projectWords": 0})
+                deleted = request("PUT", BOOK, deletion)["body"]
+                credit = {"date": today, "words": 500}
+                edit = dict(deleted, credit=credit, editedChapter=one["id"],
+                            chapters=[dict(one, text=one["text"] + " new" * 500, credit=credit)],
+                            activity={"date": today, "revision": 0, "text": "", "projectWords": 500})
+                self.assertEqual(request("PUT", BOOK, edit)["status"], 200)
+                drafts = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual([d["date"] for d in drafts], [older, older, today])
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], [])
+
+    def test_legacy_project_only_credit_survives_without_creating_a_chapter(self):
+        today = "2024-03-01"
+        book = {"id": BOOK_ID, "title": "Old", "kind": "story", "archived": False, "updatedAt": 20,
+                "credit": {"date": DAY, "words": 1100, "nonWriting": 100}, "chapters": [ONE, TWO]}
+        total = {"date": DAY, "projectId": BOOK_ID, "projectTitle": "Old", "projectWords": 1000,
+                 "chapterId": "", "title": "", "text": "", "updatedAt": 20}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("POST", "/api/import", {"entries": [], "projects": [book]})["status"], 200)
+                credit = {"date": today, "words": 1}
+                edit = dict(book, revision=1, credit=credit, editedChapter=ONE["id"],
+                            chapters=[dict(ONE, credit=credit), TWO],
+                            activity={"date": today, "revision": 0, "text": "", "projectWords": 1})
+                self.assertTrue(request("PUT", BOOK, edit)["body"]["backfilled"])
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["dayDrafts"][0], total)
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], [])
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/day-drafts")["body"]["dayDrafts"], backup["dayDrafts"])
+                self.assertEqual(target("GET", ENTRY + "/chapters")["body"]["chapters"], [])
+                for invalid in ({"projectWords": 0}, {"chapterWords": 0}, {"typed": []}, {"text": "prose"}, {"title": "A"},
+                                {"entered": 0, "growth": 0}, {"editGrowth": 1}, {"kind": "structure"}, {"projectSize": 2},
+                                {"movedEntered": 1}, {"movedGrowth": -1}, {"nonWriting": 3}, {"splitIds": []}):
+                    data = {"entries": [], "dayDrafts": [dict(total, **invalid)]}
+                    self.assertEqual(target("POST", "/api/import", data)["status"], 400)
+                # A restored total can belong to the current writing day.
+                # A later deletion can reduce that balance to zero.
+                deletion = dict(book, revision=backup["projects"][0]["revision"], chapters=[ONE], credit={"date": DAY, "words": 0},
+                                activity={"date": DAY, "revision": 0, "text": ""})
+                self.assertEqual(target("PUT", BOOK, deletion)["status"], 200)
+                remaining = target("GET", "/api/backup")["body"]["dayDrafts"]
+                self.assertFalse(any(d["date"] == DAY for d in remaining))
+
+    def test_imported_word_balance_is_validated_and_preserved(self):
+        credit = {"date": DAY, "words": 0, "imported": 10}
+        book = {"id": BOOK_ID, "title": "Imported", "kind": "book", "archived": False, "revision": 0,
+                "credit": credit, "chapters": [dict(ONE, credit=credit, typed=[])]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["credit"], credit)
+                self.assertEqual(saved["chapters"], book["chapters"])
+                [project] = request("GET", "/api/backup")["body"]["projects"]
+                self.assertEqual(project, saved)
+                for n in (-1, True, 1.5, 10**7 + 1):
+                    invalid = dict(saved, credit=dict(credit, imported=n))
+                    self.check_repair(request, BOOK, invalid)
+
+    def test_writing_and_import_ranges_survive_saves_revisions_and_backup(self):
+        # The opening words are imported. Both later words count for writing,
+        # but only the first of them was typed by hand.
+        credit = dict(date=DAY, entered=2, growth=3, words=2, remainingImport=1)
+        chapter = dict(ONE, text="🦦 river rain wind", typed=[9, 13], writing=[9, 18],
+                       importRanges=[0, 9], credit=credit, written=2)
+        activity = dict(date=DAY, revision=0, text="sun 🌤", typed=[], importRanges=[0, 6])
+        book = dict(id=BOOK_ID, title="Imported", kind="book", archived=False, revision=0,
+                    credit=dict(credit, imported=1), chapters=[chapter, dict(TWO, writing=[], importRanges=[])],
+                    activity=activity, editedChapter=ONE["id"], projectSize=4)
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["chapters"], book["chapters"])
+                self.assertEqual(saved["credit"], book["credit"])
+                self.assertEqual(saved["activity"]["importRanges"], activity["importRanges"])
+                backup = request("GET", "/api/backup")["body"]
+                [draft] = backup["dayDrafts"]
+                self.assertEqual((draft["remainingImport"], draft["typed"]), (1, [9, 13]))
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/backup")["body"], backup)
+                updated = dict(saved, title="Renamed", activity=dict(saved["activity"], text="sun 🌤!"))
+                self.assertEqual(request("PUT", BOOK, updated)["status"], 200)
+                self.assertEqual(request("GET", BOOK + "/revisions/1")["body"]["projects"], backup["projects"])
+                self.assertEqual(request("GET", ENTRY + "/revisions/1")["body"]["entries"], backup["entries"])
+
+    def test_legacy_import_backfills_empty_typing_without_changing_saved_ranges_or_text(self):
+        old = dict(date=DAY, words=0, entered=0, growth=100)
+        text = " ".join("word" + str(i) for i in range(100))
+        ids = [ONE["id"], TWO["id"], "3659a476-60ae-45c5-8ac1-da3a80c718e8", BOOK_ID]
+        chapters = [dict(id=key, title="", text=text, credit=old, written=0) for key in ids]
+        book = dict(id=BOOK_ID, title="Old", kind="book", archived=False, updatedAt=10, chapters=chapters,
+                    credit=dict(old, growth=400, imported=400), written=0)
+        draft = dict(date=DAY, projectId=BOOK_ID, projectTitle="Old", title="", text=text, updatedAt=10)
+        # One chapter has no dated row. Two older formats saved prose alone
+        # or the final word count, and the last row already has provenance.
+        drafts = [dict(draft, chapterId=ids[1], text=text + "!"),
+                  dict(draft, chapterId=ids[2], chapterWords=0, projectWords=0),
+                  dict(draft, chapterId=ids[3], typed=[0, 5])]
+        tomorrow = dict(old, date="2024-03-01", growth=0)
+        changed = dict(chapters[0], text=text + ".", typed=[], credit=tomorrow)
+        edit = dict(book, revision=1, credit=tomorrow, chapters=[changed, *chapters[1:]],
+                    activity=dict(text="", date=tomorrow["date"], revision=0), editedChapter=ids[0])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                data = {"entries": [], "projects": [book], "dayDrafts": drafts}
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                self.assertTrue(request("PUT", BOOK, edit)["body"]["backfilled"])
+                rows = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                saved = {row["chapterId"]: row for row in rows}
+                self.assertEqual([saved[key].get("typed") for key in ids], [[], [], [], [0, 5]])
+                self.assertEqual(saved[ids[1]]["text"], text + "!")
+                self.assertEqual(saved[ids[2]]["chapterWords"], 0)
+
+    def test_legacy_manuscript_credit_is_backfilled_before_the_next_days_edit(self):
+        # Early drafts only carried prose. The second chapter has no dated
+        # copy at all, and its most recent credit predates the book total.
+        older, today = "2024-01-30", "2024-03-01"
+        credit = {"date": DAY, "words": 1000, "entered": 1010, "nonWriting": 15}
+        book = {"id": BOOK_ID, "title": "Old", "kind": "story", "archived": False, "credit": credit,
+                "updatedAt": 20, "chapters": [dict(ONE, credit=credit), dict(TWO, credit={"date": older, "words": 500})]}
+        draft = {"date": DAY, "chapterId": ONE["id"], "title": "Earlier", "text": "Original",
+                 "projectId": BOOK_ID, "projectTitle": "Old", "updatedAt": 10}
+        new_credit = {"date": today, "words": 1}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                data = {"entries": [], "projects": [book], "dayDrafts": [draft]}
+                self.assertEqual(request("POST", "/api/import", data)["status"], 200)
+                update = dict(book, revision=1, chapters=[dict(ONE, credit=new_credit), TWO], credit=new_credit,
+                              activity={"text": "", "date": today, "revision": 0}, editedChapter=ONE["id"])
+                saved = request("PUT", BOOK, update)["body"]
+                self.assertTrue(saved["backfilled"])
+                backup = request("GET", "/api/backup")["body"]
+                self.assertNotIn("backfilled", backup["projects"][0])
+                missing, backfilled, current = backup["dayDrafts"]
+                self.assertEqual(backfilled, dict(draft, chapterWords=995, projectWords=995))
+                self.assertEqual((missing["date"], missing["text"], missing["chapterWords"]), (older, TWO["text"], 500))
+                self.assertEqual((current["chapterWords"], current["projectWords"]), (1, 1))
+                saved["editedChapter"] = ONE["id"]
+                self.assertNotIn("backfilled", request("PUT", BOOK, saved)["body"])
+
+    def test_typed_ranges_sessions_and_original_chapter_credit_survive_a_backup(self):
+        activity = {"date": DAY, "text": "fox 🦊", "typed": [0, 3, 4, 6], "revision": 0,
+                    "sessionTimeline": [[1, 500], [2, 1500]], "activeMs": 3600123, "badgeActiveMs": 123}
+        credit = {"date": DAY, "words": 500, "chapterEntered": 0, "chapterGrowth": -2}
+        chapter = dict(ONE, credit=credit, typed=[0, 4])
+        book = {"id": BOOK_ID, "title": "Joined", "kind": "book", "archived": False, "revision": 0,
+                "activity": activity, "editedChapter": ONE["id"], "credit": {"date": DAY, "words": 500},
+                "chapters": [chapter, dict(TWO, typed=[])]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["chapters"], book["chapters"])
+                for key in ("typed", "sessionTimeline", "badgeActiveMs"):
+                    self.assertEqual(saved["activity"][key], activity[key])
+                backup = request("GET", "/api/backup")["body"]
+                [draft] = backup["dayDrafts"]
+                self.assertEqual(draft["typed"], chapter["typed"])
+                self.assertEqual((draft["chapterWords"], draft["projectWords"]), (0, 500))
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/backup")["body"], backup)
+
+    def test_repair_invalid_badge_metadata(self):
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0}
+        draft = {"date": DAY, "projectId": BOOK_ID, "chapterId": ONE["id"], "title": "",
+                 "projectTitle": "Title", "text": "abc", "updatedAt": 0}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for typed in (None, "abc", [-1, 1], [0], [1, 1], [0, 1, 1, 2], [0, 4], [False, 1]):
+                    for field in ("typed", "importRanges", "writing"):
+                        if field != "writing":
+                            page = {"text": "abc", "revision": 0, field: typed}
+                            self.check_repair(request, ENTRY, page)
+                        chapter = dict(ONE, text="abc", **{field: typed})
+                        self.check_repair(request, BOOK, dict(book, chapters=[chapter]))
+                    batch = {"entries": [], "dayDrafts": [dict(draft, typed=typed)]}
+                    self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+                for key, value in (("sessionTimeline", [[1, -1]]), ("badgeActiveMs", -1)):
+                    page = {"text": "abc", "revision": 0, key: value}
+                    self.check_repair(request, ENTRY, page)
+                for key, value in (("chapterEntered", -1), ("chapterGrowth", -10**7-1)):
+                    chapter = dict(ONE, credit={"date": DAY, "words": 1, key: value})
+                    self.check_repair(request, BOOK, dict(book, chapters=[chapter]))
+
+    def test_earned_dates_persist_across_recounts_and_legacy_backup_restore(self):
+        earned = {"hatchling": DAY, "the-nest": DAY}
+        old = {"date": DAY, "revision": 1, "text": "rain " * 750, "updatedAt": 42}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("POST", "/api/import", {"entries": [old]})["status"], 200)
+                self.assertEqual(request("PUT", "/api/badges", {"earned": earned})["body"], {"earned": earned})
+                again = request("PUT", "/api/badges", {"earned": {"hatchling": "2025-02-28"}})
+                self.assertEqual(again["body"], {"earned": earned})
+                self.assertEqual(request("GET", "/api/settings")["body"]["earned"], earned)
+                self.assertEqual(request("PUT", ENTRY, {"revision": 1, "text": ""})["status"], 200)
+                automatic = json.loads(next((home / "backups").glob("*.json")).read_text())
+                self.assertEqual(automatic["earned"], earned)
+                self.assertEqual(request("GET", "/api/backup")["body"]["earned"], earned)
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", automatic)["status"], 200)
+                backup = target("GET", "/api/backup")["body"]
+                self.assertEqual(backup["earned"], earned)
+                for key, value in old.items():
+                    self.assertEqual(backup["entries"][0][key], value)
+
+    def test_earned_imports_merge_only_at_publication_and_validate_keys_and_dates(self):
+        first = {"entries": [], "earned": {"rowan": DAY}, "batch": {"id": BOOK_ID, "index": 0, "total": 2}}
+        last = {"entries": [], "earned": {"rowan": "2025-01-01", "foxglove": DAY},
+                "batch": dict(first["batch"], index=1)}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in (None, [], {"23": DAY}, {"x" * 65: DAY}, {"rowan": "2024-02-30"},
+                            {f"plant-{i}": DAY for i in range(257)}):
+                    self.assertEqual(request("PUT", "/api/badges", {"earned": bad})["status"], 400)
+                    self.assertEqual(request("POST", "/api/import", {"entries": [], "earned": bad})["status"], 400)
+                self.assertEqual(request("POST", "/api/import", first)["status"], 200)
+                self.assertNotIn("earned", request("GET", "/api/settings")["body"])
+                earlier = "2023-01-01"
+                self.assertEqual(request("PUT", "/api/badges", {"earned": {"foxglove": earlier}})["status"], 200)
+                result = request("POST", "/api/import", last)
+                self.assertEqual(result["status"], 200)
+                self.assertEqual(result["body"]["badgesImported"], 1)
+                again = request("POST", "/api/import", {"entries": [], "earned": last["earned"]})
+                self.assertEqual(again["body"]["badgesImported"], 0)
+                self.assertEqual(request("GET", "/api/settings")["body"]["earned"], {"rowan": DAY, "foxglove": earlier})
+
     def test_wrong_journal_header_blocks_reads_even_with_the_current_launch_key(self):
         for home, request in self.stores():
             with self.subTest(store=home.name):
@@ -771,7 +1758,7 @@ class JournalTest(StoreTestCase):
                 saved.rename(original)
                 self.assertEqual(request("GET", "/api/health")["body"]["journalId"], expected)
                 self.assertEqual(request("GET", "/api/entries")["body"], {"entries": []})
-                self.assertEqual(request("GET", "/api/backup")["body"], {"entries": [], "projects": [], "dayDrafts": []})
+                self.assertEqual(request("GET", "/api/backup")["body"], EMPTY_BACKUP)
 
     def test_health_identifies_a_journal_across_restarts_and_rejects_other_journals_writes(self):
         for home, request in self.stores():
@@ -792,10 +1779,11 @@ class JournalTest(StoreTestCase):
                         "revision": 0, "chapters": [ONE]}
                 for method, path, body in [("PUT", ENTRY, entry), ("PUT", BOOK, book),
                                            ("PUT", "/api/settings", {"goal": 200}),
+                                           ("PUT", "/api/badges", {"earned": {"rowan": DAY}}),
                                            ("POST", "/api/import", {"entries": [dict(entry, date=DAY)]})]:
                     self.assertEqual(request(method, path, body, headers=different),
                                      {"status": 403, "body": {"error": "This is a different journal", "differentJournal": True}})
-                self.assertEqual(request("GET", "/api/backup")["body"], {"entries": [], "projects": [], "dayDrafts": []})
+                self.assertEqual(request("GET", "/api/backup")["body"], EMPTY_BACKUP)
                 self.assertEqual(journal.settings(), {})
                 self.assertEqual(request("PUT", ENTRY, entry, headers={"X-Wordhoard-Journal": identity})["status"], 200)
 
@@ -803,14 +1791,27 @@ class JournalTest(StoreTestCase):
         # UUID order and the request's selection order both disagree with reading order.
         ids = [ONE["id"], TWO["id"]]
         book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
-                "activity": {"date": DAY, "revision": 0, "text": ""},
-                "chapters": [ONE, TWO], "editedChapters": ids[::-1]}
+                "activity": {"date": DAY, "revision": 0, "text": "", "projectWords": 7, "entered": 8,
+                             "nonWriting": 5, "projectNonWriting": 5, "badgePeak": 3,
+                             "timeline": [[1000, 4], [2000, 7]], "badgeTimeline": [[1000, 0], [2000, 3]]},
+                "credit": {"date": DAY, "words": 7, "entered": 8, "nonWriting": 5, "pastNonWriting": 9},
+                "editedChapters": ids[::-1],
+                "chapters": [dict(ONE, credit={"date": DAY, "words": 4, "entered": 4, "nonWriting": 4}),
+                             dict(TWO, credit={"date": DAY, "words": 3, "entered": 4, "nonWriting": 1})]}
         for home, request in self.stores():
             with self.subTest(store=home.name):
                 saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual(saved["activity"]["nonWriting"], 5)
+                self.assertEqual(saved["activity"]["projectNonWriting"], 5)
+                self.assertEqual(saved["activity"]["badgePeak"], 3)
+                self.assertEqual(saved["activity"]["badgeTimeline"], book["activity"]["badgeTimeline"])
+                self.assertEqual(saved["credit"], book["credit"])
+                self.assertEqual(saved["chapters"], book["chapters"])
                 drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
                 self.assertEqual([c["chapterId"] for c in drafts], ids)
                 self.assertEqual([c["updatedAt"] for c in drafts], [saved["updatedAt"]] * 2)
+                self.assertEqual([c["chapterWords"] for c in drafts], [0, 3])
+                self.assertEqual([c["projectWords"] for c in drafts], [3, 3])
                 backup = request("GET", "/api/backup")["body"]
                 self.assertEqual([c["chapterId"] for c in backup["dayDrafts"]], ids)
                 self.assertEqual(request("GET", "/api/day-drafts")["body"]["dayDrafts"], backup["dayDrafts"])
@@ -823,7 +1824,278 @@ class JournalTest(StoreTestCase):
                 restored = home / "restored"
                 target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
                 self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/backup")["body"], backup)
                 self.assertEqual(target("GET", ENTRY + "/chapters")["body"]["chapters"], drafts)
+
+    def test_dated_chapters_only_capture_their_own_days_ledger(self):
+        note = {"date": DAY, "revision": 0, "text": ""}
+        credit = {"date": DAY, "words": 1, "entered": 2, "growth": 1}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": note, "chapters": [dict(ONE, credit=credit)], "editedChapter": ONE["id"], "projectSize": 1}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                self.assertNotIn("projectSize", first)
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((draft["entered"], draft["growth"], draft["projectSize"]), (2, 1, 1))
+                self.assertNotIn("credit", draft)
+                changed = dict(ONE, text="", credit=dict(credit, words=0, growth=0))
+                payload = dict(first, chapters=[changed], editedChapter=ONE["id"], projectSize=0)
+                last = request("PUT", BOOK, payload)["body"]
+                [today] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual(today, dict(draft, date=DAY, text="", growth=0, projectSize=0,
+                                             updatedAt=last["updatedAt"]))
+
+                # The unchanged chapter's credit is stale on the next day. A legacy
+                # credit with words but no complete counter pair is also insufficient.
+                new_day = dict(note, date="2024-03-01")
+                legacy = dict(TWO, credit={"date": new_day["date"], "words": 1})
+                payload = dict(last, activity=new_day, chapters=[changed, legacy], editedChapters=[ONE["id"], TWO["id"]])
+                self.assertEqual(request("PUT", BOOK, payload)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertNotIn("projectSize", backup["projects"][0])
+                past, stale, older = backup["dayDrafts"]
+                self.assertEqual(past, today)
+                for row in [stale, older]:
+                    self.assertFalse({"entered", "growth", "projectSize"}.intersection(row))
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/day-drafts")["body"]["dayDrafts"], backup["dayDrafts"])
+
+    def test_title_only_restore_records_zero_instead_of_reusing_yesterdays_credit(self):
+        yesterday = {"date": "2024-02-28", "words": 1, "entered": 2, "growth": 1}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [dict(ONE, credit=yesterday), TWO]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                changed = dict(first, title="Restored", activity={"date": DAY, "revision": 0, "text": ""},
+                               editedChapters=[ONE["id"], TWO["id"]], projectSize=2)
+                restored = request("PUT", BOOK, changed)["body"]
+                self.assertEqual(restored["chapters"], book["chapters"])
+                drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual([(d["entered"], d["growth"], d["projectSize"]) for d in drafts], [(0, 0, 2)] * 2)
+                self.assertEqual([d.get("kind") for d in drafts], ["structure", "structure"])
+                edited = dict(ONE, text=ONE["text"] + "!", credit=dict(date=DAY, words=0, entered=0, growth=0))
+                update = dict(restored, chapters=[edited, TWO], editedChapter=ONE["id"], projectSize=2)
+                live = request("PUT", BOOK, update)["body"]
+                # Another title change and a retired ID cannot demote a real
+                # punctuation edit to a structural row or date it twice.
+                change = dict(live, title="Title", chapters=[edited], editedChapters=[ONE["id"]], projectSize=1)
+                self.assertEqual(request("PUT", BOOK, change)["status"], 200)
+                [remaining] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual(remaining["chapterId"], ONE["id"])
+                self.assertNotIn("kind", remaining)
+
+    def test_join_reconciles_actual_drafts_after_a_title_only_restore(self):
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [ONE, TWO]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                activity = {"date": DAY, "revision": 0, "text": ""}
+                changed = dict(first, title="Restored", activity=activity,
+                               editedChapters=[ONE["id"], TWO["id"]], projectSize=2)
+                restored = request("PUT", BOOK, changed)["body"]
+                merged = dict(ONE, text=ONE["text"] + "\n\n" + TWO["text"])
+                joining = dict(restored, chapters=[merged], joinedChapter=TWO["id"],
+                               editedChapters=[ONE["id"]], projectSize=2)
+                self.assertEqual(request("PUT", BOOK, dict(joining, joinedChapter=ONE["id"]))["status"], 400)
+                joined = request("PUT", BOOK, joining)["body"]
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((draft["text"], draft.get("kind")), (merged["text"], "structure"))
+                credit = {"date": DAY, "words": 1, "entered": 1, "growth": 1}
+                edited = dict(merged, text=merged["text"] + " five", credit=credit)
+                after = dict(joined, chapters=[edited], editedChapter=ONE["id"], projectSize=3)
+                self.assertEqual(request("PUT", BOOK, after)["status"], 200)
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual(draft["text"], edited["text"])
+                self.assertNotIn("kind", draft)
+
+    def test_join_records_transferred_definitions_even_without_prior_edits_today(self):
+        link = dict(TWO, text="[archive]: https://north.example")
+        book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, chapters=[ONE, link])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                merged = dict(ONE, text=ONE["text"] + "\n\n" + link["text"])
+                joining = dict(first, activity=dict(date=DAY, revision=0, text=""), chapters=[merged],
+                               joinedChapter=link["id"], editedChapters=[ONE["id"]], projectSize=1)
+                self.assertEqual(request("PUT", BOOK, joining)["status"], 200)
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((draft["kind"], draft["text"]), ("structure", merged["text"]))
+
+    def test_a_partial_import_cannot_supply_an_order_for_a_legacy_day(self):
+        letter = dict(date=DAY, projectId=BOOK_ID, projectTitle="Title", chapterId=ONE["id"], title="",
+                      text="Letter.[^1]", updatedAt=1)
+        note = dict(letter, chapterId=TWO["id"], text="[^1]: Private.", chapterOrder=[ONE["id"], TWO["id"]])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for draft in (letter, note):
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[], dayDrafts=[draft]))["status"], 200)
+                drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual([d["text"] for d in drafts], [letter["text"], note["text"]])
+                self.assertFalse(any("chapterOrder" in d for d in drafts))
+
+    def test_join_without_dated_copies_is_not_a_new_draft(self):
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [ONE, TWO]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                merged = dict(ONE, text=ONE["text"] + "\n\n" + TWO["text"])
+                joining = dict(first, activity={"date": DAY, "revision": 0, "text": ""}, chapters=[merged],
+                               joinedChapter=TWO["id"], editedChapters=[ONE["id"]], projectSize=2)
+                self.assertEqual(request("PUT", BOOK, joining)["status"], 200)
+                self.assertEqual(request("GET", "/api/day-drafts")["body"]["dayDrafts"], [])
+
+    def test_removal_without_a_reading_copy_survives_backup_and_restore(self):
+        old = dict(TWO, text="word " * 1000)
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [dict(ONE, text=""), old]}
+        removed = {"id": old["id"], "written": 1000, "credit": {"date": DAY, "entered": 0, "growth": -1000, "words": 0}}
+        for scenario in ["deletion", "after writing", "version restore"]:
+            for home, request in self.stores():
+                with self.subTest(store=home.name, scenario=scenario):
+                    saved = request("PUT", BOOK, book)["body"]
+                    saved["activity"] = {"date": DAY, "revision": 0, "text": ""}
+                    size = 0
+                    if scenario == "after writing":
+                        size = 5
+                        chapter = dict(ONE, text="one two three four five",
+                                       credit={"date": DAY, "entered": 5, "growth": 5, "words": 5})
+                        edit = dict(saved, chapters=[chapter, old], editedChapter=ONE["id"], projectSize=1005)
+                        saved = request("PUT", BOOK, edit)["body"]
+                    deleting = dict(saved, chapters=saved["chapters"][:1], removedChapters=[removed], projectSize=size)
+                    if scenario == "version restore":
+                        deleting["editedChapters"] = [ONE["id"]]
+                    self.assertEqual(request("PUT", BOOK, deleting)["status"], 200)
+                    backup = request("GET", "/api/backup")["body"]
+                    rows = backup["dayDrafts"]
+                    self.assertEqual(rows[-1]["projectSize"] if rows else None, size)
+                    [row] = [d for d in rows if d["chapterId"] == old["id"]]
+                    self.assertEqual((row["kind"], row["growth"], row["text"]), ("removal", -1000, ""))
+                    restored = home / "restored"
+                    target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                    self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                    self.assertEqual(target("GET", "/api/day-drafts")["body"]["dayDrafts"], rows)
+                    for read in [request, target]:
+                        chapters = read("GET", ENTRY + "/chapters")["body"]["chapters"]
+                        self.assertNotIn(old["id"], [c["chapterId"] for c in chapters])
+
+    def test_draft_ledger_validation_on_save_and_import(self):
+        note = {"date": DAY, "revision": 0, "text": ""}
+        credit = {"date": DAY, "words": 0, "entered": 10**7, "growth": -10**7}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": note, "chapters": [dict(ONE, credit=credit)], "editedChapter": ONE["id"], "projectSize": 10**7}
+        invalid = []
+        for field, minimum in [("projectSize", 0), ("entered", 0), ("growth", -10**7), ("editGrowth", -10**7),
+                               ("remainingImport", 0), ("joinedCuts", 0), ("joinedRewrites", 0), ("nonWriting", 0),
+                               ("movedEntered", -10**7), ("movedGrowth", -10**7)]:
+            invalid.extend((field, n) for n in [None, True, 1.5, "1", 10**7 + 1, minimum - 1])
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for field, bad in invalid:
+                    if field != "projectSize":
+                        payload = dict(book, chapters=[dict(ONE, credit={**credit, field: bad})])
+                        batch = dict(entries=[], projects=[payload])
+                        self.assertEqual(request("POST", "/api/import", batch)["status"], 400, (field, bad))
+                self.assertEqual(request("PUT", BOOK, book)["status"], 200)
+                [valid] = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertEqual((valid["entered"], valid["growth"], valid["projectSize"]), (10**7, -10**7, 10**7))
+                other = dict(valid, chapterId=TWO["id"], growth=10**7, entered=2, joinedCuts=1, joinedRewrites=2)
+                malformed = [{**other, field: bad} for field, bad in invalid]
+                malformed.extend(dict(other, kind=bad) for bad in [True, "unknown", None, "removal"])
+                for missing in ["entered", "growth"]:
+                    malformed.append({k: v for k, v in other.items() if k != missing})
+                for draft in malformed:
+                    payload = {"entries": [], "dayDrafts": [draft]}
+                    self.assertEqual(request("POST", "/api/import", payload)["status"], 400, draft)
+                result = request("POST", "/api/import", {"entries": [], "dayDrafts": [other]})
+                self.assertEqual(result["body"]["dayDraftsImported"], 1)
+                other.pop("chapterOrder")
+                self.assertEqual(request("GET", "/api/day-drafts")["body"]["dayDrafts"], [valid, other])
+
+    def test_passage_origins_and_edit_growth_survive_saves_and_backups(self):
+        credit = {"date": DAY, "words": 1, "growth": 2, "entered": 2, "editGrowth": 1}
+        chapter = dict(ONE, credit=credit, text="one two three four five", origins="bpteg")
+        note = {"date": DAY, "text": "", "revision": 0, "projectEdits": 1, "journalEdits": -2}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [chapter], "credit": credit, "editedChapter": ONE["id"], "projectSize": 5, "activity": note}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in [None, "p!", "pt\n", 1]:
+                    invalid = dict(book, chapters=[dict(chapter, origins=bad)])
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[invalid]))["status"], 400)
+                for key in ["projectEdits", "journalEdits"]:
+                    for bad in [True, None, 1.5, 10**7 + 1, -10**7 - 1]:
+                        batch = dict(entries=[{**note, key: bad}])
+                        self.assertEqual(request("POST", "/api/import", batch)["status"], 400)
+                self.assertEqual(request("PUT", BOOK, book)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["projects"][0]["chapters"], [chapter])
+                self.assertEqual(backup["projects"][0]["credit"], credit)
+                self.assertEqual(backup["entries"][0]["projectEdits"], 1)
+                self.assertEqual(backup["entries"][0]["journalEdits"], -2)
+                self.assertEqual(backup["dayDrafts"][0]["editGrowth"], 1)
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/backup")["body"], backup)
+
+    def test_join_ancestry_and_ledger_round_trip(self):
+        credit = {"date": DAY, "entered": 5, "growth": 2, "words": 2, "joinedCuts": 3, "joinedRewrites": 1}
+        chapter = dict(ONE, credit=credit, joinedIds=[TWO["id"]])
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [chapter], "editedChapter": ONE["id"], "projectSize": 5,
+                "activity": {"date": DAY, "text": "", "revision": 0}}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for invalid in [[ONE["id"]], [TWO["id"], TWO["id"]], ["bad"], None]:
+                    payload = dict(book, chapters=[dict(chapter, joinedIds=invalid)])
+                    self.assertEqual(request("PUT", BOOK, payload)["status"], 400)
+                self.assertEqual(request("PUT", BOOK, book)["status"], 200)
+                backup = request("GET", "/api/backup")["body"]
+                self.assertEqual(backup["projects"][0]["chapters"], [chapter])
+                [row] = backup["dayDrafts"]
+                self.assertEqual([row["joinedCuts"], row["joinedRewrites"]], [3, 1])
+                restored = home / "restored"
+                target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(target("GET", "/api/backup")["body"], backup)
+
+    def test_reference_definition_change_captures_only_affected_chapters(self):
+        credit = {"date": DAY, "words": 2, "entered": 2, "growth": 2}
+        one = dict(ONE, text="[boat][river]", credit=credit)
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": {"date": DAY, "revision": 0, "text": ""}, "chapters": [one, TWO],
+                "editedChapter": ONE["id"], "projectSize": 3}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                linked = dict(one, credit=dict(credit, words=1, growth=1))
+                definition = dict(TWO, text="[river]: /water", credit=dict(credit, words=0, growth=-1, entered=0))
+                second = request("PUT", BOOK, dict(first, chapters=[linked, definition], editedChapter=TWO["id"],
+                                                   projectSize=1))["body"]
+                left, right = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual((left["text"], left["entered"], left["growth"], left["projectSize"]),
+                                 (one["text"], 2, 1, 1))
+                self.assertEqual((right["entered"], right["growth"]), (0, -1))
+                # A later edit to the second chapter leaves the first copy alone.
+                revised = dict(definition, text=definition["text"] + "\n\nNext",
+                               credit=dict(credit, words=0, growth=0, entered=1))
+                later = dict(second, chapters=[linked, revised], editedChapter=TWO["id"], projectSize=2)
+                saved = request("PUT", BOOK, later)["body"]
+                original, changed = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual(original, left)
+                self.assertEqual((changed["projectSize"], changed["growth"]), (2, 0))
+                # Deleting the definition makes the reference label visible again.
+                removed = {"id": TWO["id"], "credit": dict(revised["credit"], growth=-1), "written": 0}
+                deleted = dict(saved, chapters=[one], removedChapters=[removed], projectSize=2)
+                self.assertEqual(request("PUT", BOOK, deleted)["status"], 200)
+                drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual({d["chapterId"]: d["growth"] for d in drafts}, {ONE["id"]: 2, TWO["id"]: -1})
 
     def test_an_older_journal_gets_one_identity_without_changing_its_goal(self):
         root = tempfile.TemporaryDirectory()
@@ -848,7 +2120,7 @@ class JournalTest(StoreTestCase):
         credit = {"date": DAY, "words": 0, "entered": 19, "growth": -2}
         for home, request in self.stores():
             with self.subTest(store=home.name):
-                self.assertEqual(request("GET", "/api/backup")["body"], {"entries": [], "projects": [], "dayDrafts": []})
+                self.assertEqual(request("GET", "/api/backup")["body"], EMPTY_BACKUP)
                 journal = server.Journal(home)
                 with closing(journal.connect()) as db:
                     db.execute("PRAGMA journal_mode=WAL")
@@ -877,7 +2149,9 @@ class JournalTest(StoreTestCase):
                         self.assertEqual(project["credit"], credit)
                     writer.result()
                 latest = request("GET", "/api/backup")["body"]
-                self.assertEqual(latest, {**journal.read(), **journal.projects(), **journal.day_drafts()})
+                self.assertEqual(latest, {**journal.read(), **journal.projects(), **journal.day_drafts(), "version": 2,
+                                          "revisions": journal.history(DAY, None)["entries"][::-1],
+                                          "projectRevisions": journal.history(BOOK_ID, None, project=True)["projects"][::-1]})
                 self.assertEqual(latest["entries"][0]["text"], "20")
 
     def test_goal_change_checks_revision_and_rolls_back_both_writes(self):
@@ -930,7 +2204,7 @@ class JournalTest(StoreTestCase):
                 stale = {"status": 412, "body": {"goal": 50}}
                 self.assertEqual(request("PUT", path, dict(entry, checkGoal=True)), stale)
                 self.assertEqual(request("PUT", BOOK, book), stale)
-                self.assertEqual(request("GET", "/api/backup")["body"], {"entries": [], "projects": [], "dayDrafts": []})
+                self.assertEqual(request("GET", "/api/backup")["body"], dict(EMPTY_BACKUP, goal=50))
                 self.assertEqual(request("PUT", BOOK, dict(book, revision=1))["status"], 409)
                 self.assertEqual(request("PUT", ENTRY, dict(entry, date=DAY, checkGoal=True))["status"], 200)
                 saved = request("PUT", BOOK, dict(book, activity=dict(entry, goal=50)))["body"]
@@ -938,6 +2212,35 @@ class JournalTest(StoreTestCase):
                 self.assertNotIn("checkGoal", saved)
                 self.assertEqual(request("PUT", path, dict(entry, checkGoal=True))["status"], 409)
                 self.assertEqual(request("PUT", BOOK, book)["status"], 409)
+
+    def test_restore_rejects_exhausted_revisions_before_publishing_any_writing(self):
+        note = dict(date=DAY, text="Old", revision=2, updatedAt=1)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, chapters=[ONE], revision=2, updatedAt=1)
+        backup = dict(version=2, entries=[note], projects=[book], revisions=[dict(note, revision=1, text="Earlier")])
+        for home, request in self.stores():
+            for section in ("entries", "projects"):
+                with self.subTest(store=home.name, section=section):
+                    bad = {**backup, section: [dict(backup[section][0], revision=server.MAX_REVISION)]}
+                    self.assertEqual(request("POST", "/api/import", bad)["status"], 400)
+                    self.assertEqual(request("GET", "/api/backup")["body"], EMPTY_BACKUP)
+            self.assertEqual(request("POST", "/api/import", backup)["status"], 200)
+            self.assertEqual(request("PUT", ENTRY, dict(note, text="Updated"))["status"], 200)
+            restored = server.Journal(home).backup()
+            self.assertEqual([e["text"] for e in restored["revisions"]], ["Earlier", "Old"])
+            self.assertEqual(restored["entries"][0]["text"], "Updated")
+
+    def test_preexisting_revision_limit_never_writes_an_unreadable_version(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                self.assertEqual(request("PUT", ENTRY, dict(revision=0, text=""))["status"], 200)
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                    db.execute("UPDATE entries SET body=json_set(body,'$.revision',?)", (server.MAX_REVISION,))
+                before = request("GET", "/api/backup")
+                self.assertEqual(before["status"], 200)
+                note = dict(date=DAY, text="New", revision=server.MAX_REVISION)
+                self.assertEqual(request("PUT", ENTRY, note)["status"], 400)
+                self.assertEqual(request("POST", "/api/import", dict(entries=[note]))["status"], 400)
+                self.assertEqual(request("GET", "/api/backup"), before)
 
     def test_batched_import_snapshots_the_complete_restored_journal(self):
         part = {"id": TWO["id"], "index": 0, "total": 2}
@@ -978,7 +2281,8 @@ class JournalTest(StoreTestCase):
                 self.assertFalse(backup.exists())
                 result = request("POST", "/api/import", dict(last, entries=more["entries"]))["body"]
                 self.assertEqual((result["imported"], result["skipped"]), (1, 3))
-                self.assertEqual(json.loads(backup.read_text()), {"entries": [saved], "projects": []})
+                self.assertEqual(json.loads(backup.read_text()),
+                                 {"snapshotSequence": 1, "version": 2, "entries": [saved], "projects": []})
                 self.assertEqual(request("POST", "/api/import", last)["status"], 400)
 
     def test_batch_commit_preserves_concurrent_edits_and_rolls_back_all_tables_on_failure(self):
@@ -1032,7 +2336,55 @@ class JournalTest(StoreTestCase):
                 self.assertEqual([d["chapterId"] for d in before], [ONE["id"]])
                 deleted = dict(first, chapters=[TWO], activity=dict(first["activity"], projectWords=0))
                 self.assertEqual(request("PUT", BOOK, deleted)["status"], 200)
-                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], before)
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"],
+                                 [dict(before[0], chapterOrder=[TWO["id"]])])
+
+    def test_chapter_deletion_corrects_dated_credit_without_changing_prose(self):
+        one = dict(ONE, credit={"date": DAY, "words": 500})
+        two = dict(TWO, credit={"date": DAY, "words": 100})
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": {"date": DAY, "revision": 0, "text": "", "projectWords": 600},
+                "credit": {"date": DAY, "words": 600}, "chapters": [one, two],
+                "editedChapters": [one["id"], two["id"]]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                a, b = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                prior = dict(a, date="2024-02-28")
+                other = dict(a, projectId=TWO["id"])
+                self.assertEqual(request("POST", "/api/import", {"entries": [], "dayDrafts": [prior, other]})["status"], 200)
+                deletion = dict(first, chapters=[two], credit={"date": DAY, "words": 100, "nonWriting": 9},
+                                activity=dict(first["activity"], projectWords=100))
+                self.assertEqual(request("PUT", BOOK, deletion)["status"], 200)
+                drafts = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
+                self.assertCountEqual(drafts, [prior, other, dict(a, chapterWords=0, chapterOrder=[two["id"]]),
+                                               dict(b, projectWords=91)])
+
+    def test_deletion_updates_only_the_existing_copy_of_the_just_removed_chapter(self):
+        credit = {"date": DAY, "words": 1, "entered": 1, "growth": 1}
+        third = dict(TWO, id="3659a476-60ae-45c5-8ac1-da3a80c718e8", text="")
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "activity": {"date": DAY, "revision": 0, "text": "", "projectWords": 1},
+                "chapters": [dict(ONE, credit=dict(credit, growth=2, editGrowth=1)), TWO, third], "editedChapter": ONE["id"], "projectSize": 2}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", BOOK, book)["body"]
+                [draft] = request("GET", ENTRY + "/chapters")["body"]["chapters"]
+                self.assertEqual(draft.pop("editGrowth"), 1)
+                removed = {"id": ONE["id"], "written": 0, "credit": dict(credit, growth=0, words=0)}
+                deleted = dict(first, title="Renamed", chapters=[TWO, third], removedChapters=[removed],
+                               activity=dict(first["activity"], projectWords=0), projectSize=1)
+                saved = request("PUT", BOOK, deleted)["body"]
+                expected = [dict(draft, entered=1, growth=0, updatedAt=saved["updatedAt"], projectSize=1,
+                                 chapterOrder=[TWO["id"], third["id"]])]
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], expected)
+                # The second chapter had no dated copy. The first one's removal
+                # balance still travels with the project but is no longer new.
+                other = dict(removed, id=TWO["id"], credit=dict(credit, entered=0, growth=-1, words=0))
+                again = dict(saved, chapters=[third], removedChapters=[removed, other], projectSize=0)
+                self.assertEqual(request("PUT", BOOK, again)["status"], 200)
+                expected[0]["chapterOrder"] = [third["id"]]
+                self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], expected)
 
     def test_split_keeps_both_dated_chapters_after_only_the_first_is_edited(self):
         one, two = dict(ONE, text="left " * 150, written=150), dict(TWO, text="right " * 150, written=150)
@@ -1068,9 +2420,11 @@ class JournalTest(StoreTestCase):
                                  {one["id"]: edited["text"], two["id"]: two["text"]})
 
     def test_restore_retires_only_superseded_drafts_for_that_day_in_the_same_transaction(self):
+        whole = "one two three four"
+        original_credit = {"date": DAY, "words": 0, "entered": 0, "growth": 0}
         book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
-                "activity": {"date": DAY, "revision": 0, "text": "", "projectWords": 2},
-                "chapters": [dict(ONE, text="alpha beta")], "editedChapter": ONE["id"]}
+                "activity": {"date": DAY, "revision": 0, "text": ""},
+                "chapters": [dict(ONE, text=whole, credit=original_credit)], "editedChapter": ONE["id"], "projectSize": 4}
         prior = {"date": "2024-02-28", "projectId": BOOK_ID, "chapterId": TWO["id"], "title": "",
                  "projectTitle": "Title", "text": "Yesterday", "updatedAt": 2}
         other = dict(prior, date=DAY, projectId=ONE["id"], text="Another manuscript")
@@ -1078,10 +2432,11 @@ class JournalTest(StoreTestCase):
             with self.subTest(store=home.name):
                 request("POST", "/api/import", {"entries": [], "dayDrafts": [prior, other]})
                 original = request("PUT", BOOK, book)["body"]
-                halves = [dict(ONE, text="alpha "), dict(TWO, text="beta")]
-                payload = dict(original, chapters=halves, editedChapters=[ONE["id"], TWO["id"]])
+                halves = [dict(ONE, text="one two ", credit=original_credit),
+                          dict(TWO, text="three four", credit=original_credit)]
+                payload = dict(original, chapters=halves, editedChapters=[ONE["id"], TWO["id"]], projectSize=4)
                 split = request("PUT", BOOK, payload)["body"]
-                restore = dict(split, chapters=book["chapters"], editedChapters=[ONE["id"]])
+                restore = dict(split, chapters=book["chapters"], editedChapters=[ONE["id"]], projectSize=4)
                 journal = server.Journal(home)
                 before = journal.day_drafts()
                 with closing(journal.connect()) as db, db:
@@ -1098,11 +2453,23 @@ class JournalTest(StoreTestCase):
                 drafts = request("GET", "/api/day-drafts")["body"]["dayDrafts"]
                 self.assertIn(prior, drafts)
                 self.assertIn(other, drafts)
-                self.assertEqual([d["text"] for d in drafts if d not in [prior, other]], ["alpha beta"])
-                after = dict(restored, chapters=[dict(ONE, text="alpha beta!")], editedChapter=ONE["id"])
-                self.assertEqual(request("PUT", BOOK, after)["status"], 200)
+                self.assertEqual([d["text"] for d in drafts if d not in [prior, other]], [whole])
+
+                # Append one word to the restored whole, then restore the archived
+                # halves on another day. The old right half must not reappear today.
+                added = dict(ONE, text=whole + " five", credit=dict(original_credit, entered=1, growth=1, words=1))
+                after = dict(restored, chapters=[added], editedChapter=ONE["id"], projectSize=5)
+                latest = request("PUT", BOOK, after)["body"]
+                path = BOOK + "/revisions/" + str(split["revision"])
+                [archived] = request("GET", path)["body"]["projects"]
+                tomorrow = {"date": "2024-03-01", "revision": 0, "text": ""}
+                back = dict(latest, chapters=archived["chapters"], activity=tomorrow,
+                            editedChapters=[ONE["id"], TWO["id"]], projectSize=4)
+                self.assertEqual(request("PUT", BOOK, back)["status"], 200)
                 drafts = request("GET", ENTRY + "/chapters")["body"]["chapters"]
-                self.assertEqual([d["text"] for d in drafts if d["projectId"] == BOOK_ID], ["alpha beta!"])
+                [only] = [d for d in drafts if d["projectId"] == BOOK_ID]
+                self.assertEqual((only["text"], only["projectSize"], only["entered"], only["growth"]),
+                                 (whole + " five", 5, 1, 1))
 
     def test_import_fills_a_split_only_date_without_losing_drafts_or_reusing_a_revision(self):
         book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
@@ -1127,7 +2494,10 @@ class JournalTest(StoreTestCase):
     def test_import_rechecks_blank_dates_and_preserves_existing_activity(self):
         changes = [{"title": "Keep"}, {"startedAt": 0}, {"peakWords": 1}, {"projectWords": 1}, {"projectDeficit": 1},
                    {"journalBulk": 100}, {"timeline": [[1, 0]]}, {"text": "\0Keep"}, {"entered": 1},
-                   {"legacyCredit": 1}, {"projectEntered": 1}, {"projectGrowth": -1}, {"breaksAtGoal": 0}]
+                   {"legacyCredit": 1}, {"projectEntered": 1}, {"projectGrowth": -1}, {"breaksAtGoal": 0},
+                   {"projectEdits": -1}, {"journalEdits": 1},
+                   {"nonWriting": 1}, {"projectNonWriting": 1}, {"badgePeak": 1}, {"badgeTimeline": [[1, 0]]},
+                   {"badgeActiveMs": 1}, {"sessionTimeline": [[1, 0]]}]
         for home, request in self.stores():
             with self.subTest(store=home.name):
                 blank = request("PUT", ENTRY, {"revision": 0, "text": ""})["body"]
@@ -1192,7 +2562,7 @@ class JournalTest(StoreTestCase):
             with self.subTest(store=home.name):
                 for invalid in [None, [removed, removed], [dict(removed, id=ONE["id"])], [dict(removed, id="bad")],
                                 [dict(removed, written=-1)], [dict(removed, credit=None)], [TWO]]:
-                    self.assertEqual(request("PUT", BOOK, dict(book, removedChapters=invalid))["status"], 400)
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[dict(book, removedChapters=invalid)]))["status"], 400)
                 saved = request("PUT", BOOK, dict(book, removedChapters=[dict(removed, text="Old prose")]))["body"]
                 self.assertEqual(saved["removedChapters"], [removed])
                 backup = request("GET", "/api/backup")["body"]
@@ -1200,6 +2570,19 @@ class JournalTest(StoreTestCase):
                 restored = server.Journal(home / "restored")
                 restored.import_entries(backup)
                 self.assertEqual(restored.projects()["projects"], [saved])
+
+    def test_manuscript_import_baseline_is_validated_and_preserved(self):
+        credit = {"date": DAY, "words": 0, "entered": 0, "growth": 1, "imported": 1}
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "chapters": [ONE], "credit": credit}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for bad in [-1, True, 0.5, 10**7 + 1]:
+                    invalid = dict(book, credit=dict(credit, imported=bad))
+                    self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[invalid]))["status"], 400)
+                self.assertEqual(request("PUT", BOOK, book)["body"]["credit"], credit)
+                [saved] = request("GET", "/api/backup")["body"]["projects"]
+                self.assertEqual(saved["credit"], credit)
 
     def test_legacy_credit_survives_a_backup(self):
         credit = {"date": DAY, "words": 1}
@@ -1408,6 +2791,7 @@ class NativeStoreTest(StoreTestCase):
         check("PUT", ENTRY, {}, 400, headers={"Transfer-Encoding": "chunked"})
         check("PUT", ENTRY, {}, 400, headers={"Content-Length": "7"})
         for method, path, limit in [
+            ("PUT", "/api/badges", 32 * 1024),
             ("PUT", "/api/settings", 4096), ("PUT", ENTRY, 6 * server.TEXT_LIMIT + 256 * 1024),
             ("PUT", BOOK, server.IMPORT_LIMIT), ("POST", "/api/import", server.IMPORT_LIMIT),
         ]:
@@ -1420,17 +2804,25 @@ class NativeStoreTest(StoreTestCase):
         check("PUT", ENTRY, {"text": "no revision"}, 400)
         for changes in [
             {"date": "2024-02-28"}, {"revision": False}, {"revision": -1}, {"revision": server.MAX_REVISION + 1},
-            {"text": None}, {"updatedAt": server.MAX_TIMESTAMP + 1}, {"completedAt": -1}, {"title": "ů" * 2049},
-            {"projectWords": 10**7 + 1}, {"activeMs": server.MAX_DURATION + 1}, {"goal": 0}, {"breaks": None},
+            {"text": None}, {"updatedAt": server.MAX_TIMESTAMP + 1}, {"title": "ů" * 2049},
+            {"activeMs": server.MAX_DURATION + 1}, {"goal": 0}, {"breaks": None},
+        ]:
+            check("PUT", ENTRY, dict(note, **changes), 400)
+        for changes in [
+            {"timeline": [[1, True]]}, {"timeline": [[0, 0]] * 5001}, {"timeline": [[1]]}, {"timeline": None},
+            {"completedAt": -1}, {"projectWords": 10**7 + 1},
             {"journalBulk": 10**7 + 1}, {"journalBulk": -1}, {"journalBulk": None},
             {"projectDeficit": 10**7 + 1}, {"projectDeficit": -1}, {"projectDeficit": False},
             {"legacyCredit": -1}, {"legacyCredit": True}, {"legacyCredit": 10**7 + 1},
+            {"nonWriting": -1}, {"nonWriting": True}, {"badgePeak": 10**7 + 1}, {"badgePeak": None},
+            {"projectNonWriting": 10**7 + 1}, {"projectNonWriting": False},
+            {"badgeTimeline": None}, {"badgeTimeline": [[1, 2, 3]]}, {"badgeTimeline": [[0, 0]] * 5001},
+            {"badgeTimeline": [[-1, 0]]}, {"badgeTimeline": [[0, 10**7 + 1]]},
             {"entered": -1}, {"entered": True}, {"projectEntered": -1}, {"projectEntered": 10**7 + 1},
             {"projectGrowth": -10**7 - 1}, {"projectGrowth": 1.5}, {"projectGrowth": 10**7 + 1},
             {"breaksAtGoal": True}, {"breaksAtGoal": -1}, {"breaksAtGoal": 10**9 + 1},
-            {"timeline": [[1, True]]}, {"timeline": [[0, 0]] * 5001}, {"timeline": [[1]]}, {"timeline": None},
         ]:
-            check("PUT", ENTRY, dict(note, **changes), 400)
+            check("POST", "/api/import", dict(entries=[dict(note, **changes)]), 400)
 
         # A stale revision exercises the inclusive byte limits without storing huge histories.
         large = dict(note, revision=server.MAX_REVISION, text="ů" * (server.TEXT_LIMIT // 2),
@@ -1451,25 +2843,41 @@ class NativeStoreTest(StoreTestCase):
             {"id": BOOK_ID.upper()}, {"id": ONE["id"]}, {"archived": 1}, {"kind": "novel"}, {"title": None},
             {"chapters": [ONE, ONE]}, {"chapters": [dict(ONE, text=False)]}, {"chapters": [dict(ONE, id="x")]},
             {"activity": None}, {"activity": {"text": "", "date": DAY}}, {"editedChapter": ONE["id"]},
-            {"activity": note, "editedChapter": BOOK_ID}, {"credit": None}, {"credit": {"date": DAY, "words": True}},
+            {"activity": note, "editedChapter": BOOK_ID},
             {"editedChapters": [ONE["id"]]}, {"activity": note, "editedChapters": ONE["id"]},
             {"activity": note, "editedChapters": []}, {"activity": note, "editedChapters": [ONE["id"], BOOK_ID]},
             {"activity": note, "editedChapters": [ONE["id"], ONE["id"]]},
             {"activity": note, "editedChapter": ONE["id"], "editedChapters": [TWO["id"]]},
+        ]:
+            check("PUT", BOOK, dict(book, **changes), 400)
+        for changes in [
+            {"credit": None}, {"credit": {"date": DAY, "words": True}},
             {"credit": {"date": DAY, "words": 0, "marks": "013"}},
             {"credit": {"date": DAY, "words": 0, "marks": 1}},
             {"credit": {"date": DAY, "words": 0, "clipboard": "abcdef:012"}},
             {"credit": {"date": DAY, "words": 0, "clipboard": "0123456789abcdef:012z"}},
             {"credit": {"date": DAY, "words": 1, "removed": -1}},
             {"credit": {"date": DAY, "words": 1, "entered": -1}},
+            {"credit": {"date": DAY, "words": 1, "nonWriting": True}},
+            {"credit": {"date": DAY, "words": 1, "pastNonWriting": 10**7 + 1}},
             {"credit": {"date": DAY, "words": 1, "growth": -10**7 - 1}},
             {"credit": {"date": DAY, "words": 1, "cut": 10**7 + 1}},
             {"chapters": [dict(ONE, credit={"date": DAY, "words": False})]},
             {"chapters": [dict(ONE, credit={"date": DAY, "words": 0, "pasted": -1})]},
         ]:
-            check("PUT", BOOK, dict(book, **changes), 400)
+            check("POST", "/api/import", dict(entries=[], projects=[dict(book, **changes)]), 400)
 
-        first = check("PUT", BOOK, dict(book, activity=note, editedChapter=ONE["id"]))
+        target = {"words": 10**7, "mode": "atMost", "deadline": DAY}
+        for invalid in [
+            None, [], {}, {"words": 1}, {"mode": "atMost"}, dict(target, mode="exact"),
+            dict(target, deadline=None), dict(target, deadline="2025-02-29"), dict(target, deadline="0000-01-01"),
+            *(dict(target, words=n) for n in [0, -1, 10**7 + 1, 1.5, True, "20", None]),
+        ]:
+            check("PUT", BOOK, dict(book, target=invalid), 400)
+            check("POST", "/api/import", {"entries": [], "projects": [dict(book, target=invalid)]}, 400)
+
+        first = check("PUT", BOOK, dict(book, activity=note, editedChapter=ONE["id"], target=target))
+        self.assertEqual(first["target"], target)
         self.assertNotIn("written", check("GET", ENTRY + "/chapters")["chapters"][0])
         entry = first.pop("activity")
         self.assertEqual(first["chapters"][0]["written"], 1)
@@ -1481,7 +2889,7 @@ class NativeStoreTest(StoreTestCase):
         for folder in [journal.home / "backups", home / "backups"]:
             folder.mkdir(mode=0o700)
             for i in range(1, 17):
-                (folder / f"2001-01-{i:02d}.json").write_text("{}")
+                (folder / f"2001-01-{i:02d}.json").write_text('{"entries":[{"date":"2000-01-01","text":"First"}],"projects":[]}')
             (folder / "other.json").write_text("{}")
         check("PUT", BOOK, dict(first, activity=note), 409)
         check("PUT", BOOK, dict(book, activity=entry), 409)
@@ -1504,18 +2912,50 @@ class NativeStoreTest(StoreTestCase):
         for path in READS:
             check("GET", path)
 
+        # A split saves two dated copies with an empty daily activity record.
+        split = {"from": ONE["id"], "date": "2024-03-02", "at": 42, "before": 1, "words": 1, "midWord": True}
+        right = dict(TWO, id="3659a476-60ae-45c5-8ac1-da3a80c718e8", text="ew", split=split)
+        left = dict(ONE, text="N", startedHere=False, written=1, firstPaste={"date": DAY, "words": 0})
+        changed = dict(saved, chapters=[left, right, TWO], editedChapters=[left["id"], right["id"]],
+                       activity={"date": split["date"], "revision": 0, "text": ""})
+        for bad in [dict(left, startedHere=1), dict(left, firstPaste={"date": DAY, "words": -1})]:
+            check("POST", "/api/import", dict(entries=[], projects=[dict(changed, chapters=[bad, right, TWO])]), 400)
+        for bad in [None, dict(split, date="2024-02-30"), dict(split, at=False), dict(split, before=-1),
+                    dict(split, words=-1), dict(split, midWord=1)]:
+            check("PUT", BOOK, dict(changed, chapters=[left, dict(right, split=bad), TWO]), 400)
+        saved = check("PUT", BOOK, changed)
+        placeholder = saved.pop("activity")
+        self.assertEqual(saved["chapters"], changed["chapters"])
+        check("PUT", BOOK, changed, 409)
+        copies = check("GET", "/api/entries/2024-03-02/chapters")["chapters"]
+        self.assertTrue(all("split" not in c and "splitIds" not in c for c in copies))
+        self.assertCountEqual([(c["chapterId"], c["text"]) for c in copies],
+                              [(left["id"], left["text"]), (right["id"], right["text"])])
+        self.assertEqual(check("GET", "/api/entries")["entries"], [placeholder, entry])
+
+        # Legacy draft links still survive backup and import in both directions.
+        legacy = [dict(c, date=split["date"], projectId=ONE["id"], updatedAt=1) for c in copies]
+        legacy[0]["splitIds"] = [right["id"]]
+        legacy[1]["split"] = split
+        check("POST", "/api/import", {"entries": [], "dayDrafts": legacy})
+        self.assertEqual([d for d in check("GET", "/api/backup")["dayDrafts"] if d["projectId"] == ONE["id"]],
+                         legacy)
+
         incoming = {"date": "2024-03-01", "text": "Nový", "updatedAt": 0, "revision": 17}
-        story = dict(book, id=ONE["id"], kind="story", revision=77, updatedAt=123)
+        story = dict(book, id=ONE["id"], kind="story", revision=77, updatedAt=123, chapters=[right, left],
+                     target={"mode": "atLeast", "words": 1})
         draft = {"date": DAY, "projectId": TWO["id"], "chapterId": ONE["id"], "title": "Detached",
                  "projectTitle": "Old", "text": "稿", "updatedAt": server.MAX_TIMESTAMP}
         for data in [
             {}, {"entries": None}, {"entries": [incoming, dict(incoming, date="2024-02-30")]},
             {"entries": [incoming], "projects": False}, {"entries": [incoming], "dayDrafts": {}},
             {"entries": [incoming], "projects": [story, dict(story, chapters=None)]},
+            {"entries": [incoming], "projects": [dict(story, chapters=[right])]},
         ]:
             check("POST", "/api/import", data, 400)
         for change in [{"date": "bad"}, {"title": False}, {"projectTitle": "z" * 4097}, {"chapterId": "bad"},
-                       {"text": None}, {"updatedAt": True}]:
+                       {"text": None}, {"updatedAt": True}, {"chapterWords": -1}, {"projectWords": 10**7 + 1},
+                       {"chapterWords": True}, {"projectWords": None}]:
             check("POST", "/api/import", {"entries": [incoming], "projects": [story],
                                          "dayDrafts": [draft, dict(draft, **change)]}, 400)
         check("POST", "/api/import", {"entries": []})
@@ -1523,6 +2963,10 @@ class NativeStoreTest(StoreTestCase):
                  "projects": [story, book, story], "dayDrafts": [draft, dict(draft, text="duplicate")]}
         for _ in range(2):
             check("POST", "/api/import", batch)
+        self.assertEqual(check("GET", "/api/projects")["projects"][1]["target"], story["target"])
+        saved = check("PUT", BOOK, dict(book, revision=saved["revision"]))
+        self.assertNotIn("target", saved)
+        self.assertEqual(check("GET", BOOK + "/revisions")["projects"][0]["target"], target)
         oversized = dict(draft, text="x" * (server.PROJECT_LIMIT + 1))
         check("POST", "/api/import", {"entries": [], "dayDrafts": [oversized]}, 400)
         del oversized

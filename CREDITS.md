@@ -1,12 +1,10 @@
 # Credits
 
-Wordhoard bundles a few things made by other people. Thank you to all of them.
-
 ## License
 
-Wordhoard's source code is released under the [MIT License](LICENSE).
+Wordhoard’s source code uses the [MIT License](LICENSE).
 
-The artwork and audio are not covered by it. The badge illustrations (`public/collection*.png`), the dragon emblem, app icon and favicons (`public/emblem.png`, `public/favicon*`, `public/apple-touch-icon.png`, `desktop/icon-1024.png`) and the sounds in `public/sounds/` are © 2026 Simon Ilincev, all rights reserved. You're welcome to build and run Wordhoard from this repository with them, but not to reuse them elsewhere or ship them in another app, including a fork you distribute: swap in your own art and sounds first.
+The artwork and audio are not covered by it. The badge illustrations (`public/collection*.webp`), the dragon emblem, app icon and favicons (`public/emblem.png`, `public/favicon*`, `public/apple-touch-icon.png`, `desktop/icon-1024.png`) and the sounds in `public/sounds/` are © 2026 Simon Ilincev, all rights reserved. You can use these files to build and run Wordhoard from this repository. You may not reuse them elsewhere or ship them in another app. Replace them with your own art and sounds before distributing a fork.
 
 The fonts and libraries below keep their own licenses.
 
@@ -21,7 +19,7 @@ The fonts and libraries below keep their own licenses.
 
 ## Fonts
 
-All three are under the [SIL Open Font License 1.1](https://openfontlicense.org), with their license texts next to the font files in `public/fonts/`.
+All three fonts use the [SIL Open Font License 1.1](https://openfontlicense.org). Each license sits beside the font files in `public/fonts/`.
 
 - [Source Serif 4](https://github.com/adobe-fonts/source-serif), by Adobe
 - [Lora](https://github.com/cyrealtype/Lora-Cyrillic), by Cyreal (Reserved Font Name "Lora")
@@ -35,8 +33,10 @@ All three are under the [SIL Open Font License 1.1](https://openfontlicense.org)
 
 ## Art and sound
 
-- The badge illustrations, the app icon and the screenshots' sample writing were made for Wordhoard, the illustrations with OpenAI's image model.
-- The rain, fireplace, ocean, forest, night and café recordings and the piano, ambient and lo-fi music were generated for Wordhoard with [ElevenLabs](https://elevenlabs.io) under a paid plan that includes a commercial license.
+- The badge illustrations and app icon were made for Wordhoard with OpenAI’s image model.
+- The background sounds and music were generated for Wordhoard with [ElevenLabs](https://elevenlabs.io) under a paid plan that includes a commercial license.
+
+The journal entries and fiction in the screenshots are invented.
 
 ## Inspiration
 

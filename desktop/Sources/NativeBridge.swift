@@ -3,7 +3,8 @@ import WebKit
 
 // WKScriptMessage numbers are NSNumbers, including booleans and integral doubles.
 enum NativeRequest: Equatable {
-    case settings
+    case settings, print
+    case spotifyLink(URL)
     case reminders(Bool, Int, Bool)
     case lock(Bool, Int)
     case progress(String, Int, Int, Int, Bool, Bool)
@@ -22,6 +23,13 @@ enum NativeRequest: Equatable {
         }
         switch action {
         case "settings": self = .settings
+        case "print": self = .print
+        case "spotifyLink":
+            guard let address = data["url"] as? String,
+                  ["https://developer.spotify.com/dashboard",
+                   "https://developer.spotify.com/documentation/web-api/concepts/apps"].contains(address),
+                  let url = URL(string: address) else { return nil }
+            self = .spotifyLink(url)
         case "reminders":
             guard let on = flag("reminder"), let minutes = integer("minutes", 0...1439),
                   let nudge = flag("nudge") else { return nil }
@@ -52,7 +60,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     var leaving = false
     var editorReady = false
     private var pendingToday = false
-    lazy var reminders = Reminders { [weak self] in self?.openToday() }
+    lazy var reminders = Reminders(scheduleChanged: { [weak self] in
+        self?.send(["kind": "reminders"])
+    }) { [weak self] in self?.openToday() }
 
     func attach(to view: WKWebView, url: URL, privacy: PrivacyLock) {
         self.view = view
@@ -78,11 +88,33 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         if privacy?.isCovered == false { uncovered() }
     }
 
+    func openSettings() {
+        guard privacy?.isCovered == false, let window = view?.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        send(["kind": "settings"])
+    }
+
     func uncovered() {
         if pendingToday {
             pendingToday = false
             send(["kind": "today"])
         }
+    }
+
+    // WKWebView ignores window.print(), so the page asks the app instead.
+    private func printPage() {
+        guard let view, let window = view.window, window.attachedSheet == nil,
+              let info = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
+        info.topMargin = 72
+        info.bottomMargin = 72
+        info.leftMargin = 72
+        info.rightMargin = 72
+        info.isVerticallyCentered = false
+        let job = view.printOperation(with: info)
+        // WebKit lays out nothing until its print view has a size.
+        job.view?.frame = NSRect(origin: .zero, size: info.paperSize)
+        job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
     func cancelDictation() {
@@ -147,7 +179,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
 
         switch request {
-        case .lock, .reminders, .start:
+        case .lock, .reminders, .start, .spotifyLink, .print:
             guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
         default: break
         }
@@ -160,6 +192,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             // before the first document becomes editable.
             editorReady = true
             Task { settings(await reminders.settings()) }
+        case .print:
+            printPage()
+            replyHandler(true, nil)
+        case .spotifyLink(let url):
+            replyHandler(NSWorkspace.shared.open(url), nil)
         case .stop(let id):
             if id == dictation?.id { dictation?.stop() }
             replyHandler(true, nil)

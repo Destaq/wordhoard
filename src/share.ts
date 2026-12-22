@@ -1,5 +1,5 @@
-import {dateOf,daysInMonth,number,pad,plural} from './journal.ts';
-import {$,download,escape as esc,icon,modal,popup,read,remember} from './ui.ts';
+import {calendarLabel,dateOf,daysInMonth,number,pad,plural} from './journal.ts';
+import {$,download,escape as esc,icon,modal,popup,read,remember,startOfWeek,weekdays} from './ui.ts';
 import type {Badge, BadgeStats} from './types.ts';
 
 interface ProfileOptions {
@@ -16,18 +16,19 @@ type Palette=ReturnType<typeof palette>;
 type Illustrations=Map<number,HTMLCanvasElement>;
 
 const levels=[0,1,250,750,1500];
-const monthName=new Intl.DateTimeFormat('en-US',{month:'short'});
+const monthName=calendarLabel('en-US',{month:'short'});
 function calendar(daily:ReadonlyMap<string,number>,year:string|number){
+  const start=startOfWeek();
   const months=Array.from({length:12},(_,i)=>{
     const key=year+'-'+pad(i+1), first=dateOf(key+'-01');
-    const offset=(first.getDay()+6)%7;
+    const offset=(first.getDay()-start+7)%7;
     const days=Array.from({length:daysInMonth(key)},(_,j)=>{
       const date=key+'-'+pad(j+1), count=daily.get(date)||0;
       return {date,count,written:daily.has(date),level:levels.findLastIndex(n=>count>=n)};
     });
-    return {name:monthName.format(first),offset,days};
+    return {name:monthName(key),offset,days};
   });
-  return {year,months};
+  return {year,months,legend:weekdays[start]+' first'};
 }
 
 // All three formats use the same opt-ins. No entries, chapters, excerpts or
@@ -79,7 +80,7 @@ async function illustrations(badges:Pick<Badge,'id'>[]){
   const sheets=new Set(badges.map(b=>Math.floor(b.id/16)));
   await Promise.all(Array.from(sheets,async sheet=>{
     const image=new Image();
-    image.src='/collection'+(sheet?sheet+1:'')+'.png';
+    image.src='/collection'+(sheet?sheet+1:'')+'.webp';
     try{await image.decode();}catch{return;}
     const w=image.naturalWidth/4,h=image.naturalHeight/4;
     for(const {id} of badges){
@@ -96,7 +97,7 @@ async function illustrations(badges:Pick<Badge,'id'>[]){
   return crops;
 }
 
-function heatmapHTML({year,months}:ReturnType<typeof calendar>){
+function heatmapHTML({year,months,legend:first}:ReturnType<typeof calendar>){
   const legend=levels.map((n,i)=>`<span><i class="l${i}"></i>${number(n)}${n?'+':''}</span>`).join('');
   const monthHTML=months.map(m=>{
     const cells=m.days.map(({date,count,level},i)=>{
@@ -106,7 +107,7 @@ function heatmapHTML({year,months}:ReturnType<typeof calendar>){
     return `<div>${m.name}<div class="month">${cells}</div></div>`;
   }).join('');
   return `<section><h2>Daily words · ${year}</h2><div class="months">${monthHTML}</div>
-    <div class="legend">Monday first ${legend}</div></section>`;
+    <div class="legend">${first} ${legend}</div></section>`;
 }
 
 function page({name,date,totals,heatmap,badges,manuscripts}:Profile,art:Illustrations,c:Palette){
@@ -218,7 +219,7 @@ function card({name,date,totals,heatmap,badges,manuscripts}:Profile,art:Illustra
         tile(x+cell%7*22,top+14+Math.floor(cell/7)*22,level);
       });
     });
-    text('Monday first',left,y+450,'500 20px '+c.sans,c.muted);
+    text(heatmap.legend,left,y+450,'500 20px '+c.sans,c.muted);
     levels.forEach((n,i)=>{
       const x=right-510+i*102;
       tile(x,y+434,i);
@@ -273,7 +274,7 @@ export function shareProfile(data:BadgeStats){
       <label><input type="checkbox" name="badges" checked>Earned badges (${count})</label>
       <label><input type="checkbox" name="manuscripts"><span>Manuscript titles and word counts<small>Includes archived manuscripts</small></span></label>
     </fieldset>
-    <p class="hint">${icon('lock-keyhole')} Your writing stays private. Nothing is posted online.</p>
+    <p class="hint">${icon('lock-keyhole')} Your profile leaves out the text of your entries and manuscripts. Wordhoard won’t post it online.</p>
     <div class="profile-actions">
       <button type="button" class="btn primary" data-format="image">${icon('download')}Download image</button>
       <button type="button" class="btn" data-format="page">${icon('file-down')}Download page</button>

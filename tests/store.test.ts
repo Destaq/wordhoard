@@ -10,9 +10,13 @@ import { createInterface } from 'node:readline'
 import { test, type TestContext } from 'node:test'
 import { env } from 'node:process'
 import { fileURLToPath } from 'node:url'
-import type { Credit, Entry, Project } from '../src/types.ts'
-import { countWords, dailyCount, done, iso, recordEdit, recordManuscriptEdit, shift } from '../src/journal.ts'
+import type { Chapter, Credit, Entry, Project } from '../src/types.ts'
+import { badgeCount, blankEntry, chapterCredit, countWords, dailyCount, done, importProject, iso, joinChapters,
+  recordEdit, recordManuscriptEdit, replaceChapters, restoreChapters, shift, splitChapter } from '../src/journal.ts'
+import { splitScenes } from '../src/scenes.ts'
 import { exportBackup, exportText, parseFile, parseImport, parseProjects } from '../src/transfer.ts'
+import { badgeStats } from '../src/badges.ts'
+import { statsLoader } from '../src/stats-loader.ts'
 
 const serverFile = fileURLToPath(new URL('./stdio_server.py', import.meta.url))
 const realFetch = globalThis.fetch
@@ -127,21 +131,6 @@ async function fixture(t: TestContext, request?: typeof fetch) {
   return tab(t)
 }
 
-test('a successful load passes the move notice to the app only when confirmed', async t => {
-  let moved: unknown = true
-  const store = await fixture(t, async path => {
-    if (path === '/api/entries') return Response.json({entries: []})
-    if (path === '/api/projects') return Response.json({projects: []})
-    assert.equal(path, '/api/settings')
-    return Response.json({goal: 400, moved})
-  })
-  assert.deepEqual(await store.loadAll(), {goal: 400, moved: true})
-  for (const value of [false, 'true', undefined]) {
-    moved = value
-    assert.deepEqual(await store.loadAll(), {goal: 400})
-  }
-})
-
 test('the launch key leaves the address bar and survives reload only in session storage', async t => {
   const store = await fixture(t)
   assert.equal(location.hash, '')
@@ -149,6 +138,24 @@ test('the launch key leaves the address bar and survives reload only in session 
   assert.deepEqual(Object.keys(localStorage), [])
   await store.setGoal(300)
   assert.equal((await tab(t)).goal, 300)
+})
+
+test('a clean return from Spotify rechecks health with the saved key before reading status', async t => {
+  const store = await fixture(t)
+  sessionStorage.removeItem('ink:launch')
+  assert.ok(store.persistLaunchKey())
+  assert.equal(location.hash, '')
+  const send = fetch
+  const calls: string[] = []
+  globalThis.fetch = (path,init) => {
+    calls.push(String(path))
+    if (path==='/api/spotify/status') assert.ok(new Headers(init?.headers).has('X-Wordhoard-Journal'))
+    return send(path,init)
+  }
+  const returned = await tab(t)
+  const {data} = await returned.localRequest('spotify/status','GET')
+  assert.equal(calls[0],'/api/health')
+  assert.deepEqual(data,{connected:false,pending:false})
 })
 
 test('a new launch fragment reauthenticates a live tab without losing its pending edit', async t => {
@@ -194,7 +201,8 @@ test('a replacement fragment from a different journal cannot write or expose a d
   const other = await startServer(t)
   const fragment = other.location.hash
   other.location.hash = ''
-  const otherDay = {...day, text:'Second journal', revision:0}
+  const otherDay = blankEntry(day.date)
+  recordEdit(otherDay, 'Second journal', Date.now())
   const request = {headers:{'X-Wordhoard-Key':fragment.slice(5)}, credentials:'omit', redirect:'error'} as const
   assert.ok((await other.fetch('/api/entries/'+day.date, {...request, method:'PUT',
     headers:{...request.headers, 'Content-Type':'application/json'}, body:JSON.stringify(otherDay)})).ok)
@@ -293,23 +301,45 @@ function manuscript(store: Store, entry: Entry, text: string) {
   return book
 }
 
+test('duplicate manuscript IDs never reach the editor, unrelated documents still open', async t => {
+  const store = await fixture(t, async () => Response.json({entries: [], projects: []}))
+  const page = store.entryFor(), book = manuscript(store, page, 'One')
+  const other = manuscript(store, page, 'Unrelated')
+  globalThis.fetch = async () => Response.json({entries: [page], projects: [book, other, {...book, title:'Duplicate'}]})
+  await store.loadAll()
+  assert.deepEqual([...store.projects.keys()], [other.id])
+  assert.ok(store.entries.has(page.date))
+})
+
 test('invalid nested response data leaves the loaded journal intact', async t => {
-  const store = await fixture(t)
+  const empty = () => Response.json({entries: [], projects: []})
+  const store = await fixture(t, async () => empty())
   const entry = store.entryFor()
   const book = manuscript(store, entry, 'One chapter')
-  const send = fetch
   const invalid = [
     ['/api/entries', {entries: [{...entry, timeline: [[Date.now(), 'two']]}]}],
     ['/api/entries', {entries: [{...entry, entered: -1}]}],
+    ['/api/entries', {entries: [{...entry, importRanges: [0,1]}]}],
     ['/api/entries', {entries: [{...entry, projectGrowth: false}]}],
+    ['/api/entries', {entries: [{...entry, origins: [[0,1,'typed',entry.date]]}]}],
+    ['/api/entries', {entries: [{...entry, floor: -1}]}],
+    ['/api/entries', {entries: [{...entry, manuscripts: {[book.id]:0}}]}],
     ['/api/projects', {projects: [{...book, credit: {...book.credit, growth: '12'}}]}],
     ['/api/projects', {projects: [{...book, removedChapters:[{id:book.chapters[0]?.id, written:1, credit:book.credit}]}]}],
     ['/api/projects', {projects: [{...book, removedChapters:[{id:crypto.randomUUID(), written:-1, credit:book.credit}]}]}],
     ['/api/projects', {projects: [{...book, credit: {...book.credit, pasted: false}}]}],
+    ['/api/projects', {projects: [{...book, credit: {...book.credit, imported: -1}}]}],
+    ['/api/projects', {projects: [{...book, credit: {...book.credit, remainingImport: -1}}]}],
+    ['/api/projects', {projects: [{...book, chapters: book.chapters.map(c => ({...c, writing: [3]}))}]}],
+    ['/api/projects', {projects: [{...book, frozen:-1}]}],
+    ['/api/projects', {projects: [{...book, chapters: book.chapters.map(c => ({...c, origins:[[0,c.text.length,'typed']]}))}]}],
+    ['/api/projects', {projects: [{...book, chapters: book.chapters.map(c => ({...c, sources:{1:c.id}}))}]}],
+    ['/api/projects', {projects: [{...book, chapters: book.chapters.map(c => ({...c, importRanges: [2,1]}))}]}],
+    ['/api/projects', {projects: [{...book, target: {mode: 'atMost', words: '400'}}]}],
     ['/api/projects', {projects: [{...book, chapters: book.chapters.map(c => ({...c, text: null}))}]}],
   ] as const
   for (const [path, body] of invalid) {
-    globalThis.fetch = async (url, options) => url === path ? Response.json(body) : send(url, options)
+    globalThis.fetch = async url => url === path ? Response.json(body) : empty()
     await assert.rejects(store.loadAll(), /Invalid response/)
     assert.strictEqual(store.entries.get(entry.date), entry)
     assert.strictEqual(store.projects.get(book.id), book)
@@ -341,7 +371,8 @@ test('a stale tab gets all three backup sections from disk in a single request',
   assert.equal(snapshot.dayDrafts[0]?.text, chapter.text)
   assert.equal(stale.entries.size, 0)
   assert.equal(stale.projects.size, 0)
-  for (const bad of [{dayDrafts: undefined}, {projects: [null]}, {entries: [{...day, projectEntered: -1}]}]) {
+  for (const bad of [{dayDrafts: undefined}, {projects: [null]}, {entries: [{...day, projectEntered: -1}]},
+    {version:1}, {goal:0}, {projectRevisions:[null]}, {revisions:undefined}]) {
     globalThis.fetch = async () => Response.json({...snapshot, ...bad})
     await assert.rejects(stale.api('backup'), /Invalid response/)
   }
@@ -391,6 +422,28 @@ test('the final standalone number earns the goal and survives saving and reopeni
   assert.ok(reopened.entryFor(day.date).completedAt)
   assert.equal(dailyCount(reopened.entryFor(next.date)),5)
   assert.equal(reopened.projects.get(book.id)?.chapters[0]?.written,5)
+})
+
+test('unfinished link destinations keep the same credit after saving, reloading and backup', async t => {
+  const store=await fixture(t), day=store.entryFor()
+  recordEdit(day,'[Source](https://example.org/path',1)
+  const book=manuscript(store,day,'[Chapter](https://example.org/map')
+  const [chapter]=book.chapters
+  assert.ok(chapter)
+  assert.equal(dailyCount(day),10)
+  store.mark(book,day,chapter.id)
+  assert.ok(await store.flush())
+  const reopened=await tab(t)
+  assert.equal(dailyCount(reopened.entryFor(day.date)),10)
+  const snapshot=await reopened.api('backup')
+  const raw=exportBackup(snapshot.entries,snapshot.projects,snapshot.dayDrafts)
+  const {entries,projects,dayDrafts}=parseImport('links.json',raw,day.date)
+  assert.ok(entries[0] && !('fragment' in entries[0]))
+  assert.equal(projects[0]?.chapters[0]?.text,chapter.text)
+  assert.equal(dayDrafts[0]?.text,chapter.text)
+  assert.equal(dailyCount(entries[0]),10)
+  const birds=badgeStats(entries,projects,day.date,dayDrafts)
+  assert.equal(birds.badges.find(b=>b.key==='bowerbird')?.value,7)
 })
 
 test('debounce saves the latest edit without an explicit flush', async t => {
@@ -741,7 +794,7 @@ test('a new goal applies to the current and next writing days and leaves yesterd
   assert.equal(reopened.goal, 9)
   assert.equal(reopened.entryFor(today).goal, 9)
   assert.equal(reopened.entryFor(shift(today, 1)).goal, 9)
-  assert.deepEqual(reopened.entryFor(yesterday.date), yesterday)
+  assert.deepEqual(reopened.entryFor(yesterday.date), {...yesterday,survivors:yesterday.live})
   assert.equal(yesterday.goal, 750)
   await assert.rejects(reopened.setGoal(0))
   assert.equal((await store.api('settings')).goal, 9)
@@ -823,7 +876,7 @@ test('a first staged manuscript save corrects stale completion timing and surviv
     const response = await send(path, init)
     if (init?.method === 'PUT') {
       replies.push(response.status)
-      if (response.ok) {
+      if (response.ok && replies.length===2) {
         await response.arrayBuffer()
         throw Error('Lost reply')
       }
@@ -838,7 +891,7 @@ test('a first staged manuscript save corrects stale completion timing and surviv
   assert.equal(day.breaksAtGoal, undefined)
   assert.equal(done(day), false)
   assert.equal(await stale.flush(), true)
-  assert.deepEqual(replies, [412,200,409])
+  assert.deepEqual(replies, [412,200,200])
   const saved = await stale.api('backup')
   assert.deepEqual(saved.entries, [day])
   assert.deepEqual(saved.projects, [project])
@@ -925,6 +978,7 @@ test('backup transfer restores a custom heading and manuscript credit to an empt
   entry.title = 'A morning in Prague 📝'
   recordEdit(entry, 'Ráno.\n\nЗаедно.', Date.now())
   const book = manuscript(store, entry, 'A short chapter.')
+  book.target = {mode: 'atLeast', words: 120000, deadline: '2032-02-29'}
   const chapter = book.chapters[0]
   assert.ok(chapter)
   book.written = 302
@@ -964,7 +1018,8 @@ test('chapter IDs travel only with activity and preserve both chapters on the sa
   const book = manuscript(store, day, 'Chapter one.')
   const [first] = book.chapters
   assert.ok(first)
-  const second = {id: crypto.randomUUID(), title: 'After dark', text: 'Chapter two.'}
+  const second: Chapter = {id: crypto.randomUUID(), title: 'After dark', text: 'Chapter two.',
+    origins:[[0,12,'imported']], frozen:0}
   book.chapters.push(second)
   assert.throws(() => store.mark(book, null, first.id))
   assert.throws(() => store.mark(book, day, crypto.randomUUID()))
@@ -988,6 +1043,413 @@ test('chapter IDs travel only with activity and preserve both chapters on the sa
   assert.deepEqual(reopened.projects.get(book.id), book)
   assert.equal(reopened.entryFor(day.date).projectWords, 2)
   assert.equal('chapters' in reopened.entryFor(day.date), false)
+  const loader = statsLoader(reopened.entries, reopened.projects, day.date, reopened.journalHeaders)
+  const send = fetch
+  globalThis.fetch = (path, options) => {
+    assert.equal(path, '/api/day-drafts')
+    assert.ok(new Headers(options?.headers).get('X-Wordhoard-Journal'))
+    return send(path, options)
+  }
+  const report = await loader.book(book)
+  assert.equal(report.historyUnavailable, undefined)
+  assert.equal(report.days[0]?.total, 4)
+})
+
+test('Book reads frozen daily credit after a later restore and a full backup round trip', async t => {
+  const store = await fixture(t)
+  const first = store.entryFor('2026-01-01')
+  const book = manuscript(store, first, '')
+  const c = book.chapters[0]
+  assert.ok(c)
+  const empty = structuredClone(book.chapters)
+  store.mark(book, first, c.id)
+  assert.equal(await store.flush(), true)
+
+  const day = store.entryFor('2026-03-01')
+  const pasted = 'rain '.repeat(500)
+  recordManuscriptEdit(day, book, c, '\n', 1, 'insertParagraph')
+  recordManuscriptEdit(day, book, c, pasted, 2, 'insertFromPaste')
+  recordManuscriptEdit(day, book, c, pasted.slice(1000), 3, 'deleteByCut')
+  recordManuscriptEdit(day, book, c, pasted, 4, 'historyUndo')
+  store.mark(book, day, c.id)
+  assert.equal(await store.flush(), true)
+  const report = () => statsLoader(store.entries,store.projects,day.date,store.journalHeaders).book(book)
+  assert.equal((await report()).days.at(-1)?.added, 0)
+  recordManuscriptEdit(day, book, c, pasted + "**Simon**'s house[^1].\n\n[^1]: Excluded words", 5)
+  store.mark(book, day, c.id)
+  assert.equal(await store.flush(), true)
+  const before = await report()
+  assert.equal(before.change30, 2)
+  assert.equal(dailyCount(day), 2)
+
+  const later = store.entryFor(shift(day.date, 1))
+  restoreChapters(later, book, empty)
+  store.stage(book, later, [c.id])
+  assert.equal(await store.flush(), true)
+  const reopened = await tab(t)
+  const current = reopened.projects.get(book.id)
+  assert.ok(current)
+  const after = await statsLoader(reopened.entries,reopened.projects,later.date,reopened.journalHeaders).book(current)
+  assert.deepEqual(after.days.slice(0,2), before.days)
+  assert.deepEqual(after.days.at(-1), {date:later.date,total:0,added:0,removed:502,baseline:0})
+  assert.equal(after.change30, -500)
+  assert.equal(after.size, 0)
+  const {entries,projects,dayDrafts} = await store.api('backup')
+  assert.deepEqual(dayDrafts.map(d=>[d.chapterWords,d.projectWords,d.projectSize]), [[0,0,0],[2,2,502],[0,0,0]])
+  assert.deepEqual(dayDrafts[1]?.origins, c.origins)
+  const backup = parseImport('book.json',exportBackup(entries,projects,dayDrafts),later.date)
+  Object.assign(globalThis,await startServer(t))
+  const restored = await tab(t)
+  await restored.importWriting(backup,()=>{})
+  await restored.loadAll()
+  const copy = restored.projects.get(book.id)
+  assert.ok(copy)
+  const loader = statsLoader(restored.entries,restored.projects,later.date,restored.journalHeaders)
+  const data = await loader.book(copy)
+  assert.deepEqual(data.days,after.days)
+  assert.equal(data.change30,after.change30)
+  const draft = backup.dayDrafts[1]
+  assert.ok(draft)
+  draft.chapterWords = 3
+  assert.equal((await restored.checkImport(backup)).conflicts.length,1)
+})
+
+for (const typed of [false,true]) for (const half of [0,1]) {
+  test('a saved restore after editing half '+(half+1)+' of a '+(typed?'new':'prior')+' split restores the original credit', async t => {
+    const store = await fixture(t), first = store.entryFor('2026-01-01'), day = store.entryFor('2026-03-01')
+    const text = 'word '.repeat(typed?200:198)
+    const book = manuscript(store,first,typed?'':text)
+    const [left] = book.chapters
+    assert.ok(left)
+    store.mark(book,first,left.id)
+    assert.ok(await store.flush())
+    if (typed) {
+      recordManuscriptEdit(day,book,left,text,1)
+      store.mark(book,day,left.id)
+      assert.ok(await store.flush())
+    }
+    const revision = book.revision
+    const right = {id:crypto.randomUUID(),title:'',text:''}
+    splitChapter(left,right,text.length/2,book,day)
+    book.chapters.push(right)
+    store.stage(book,day,[left.id,right.id])
+    assert.ok(await store.flush())
+    const writer = await tab(t)
+    const split = writer.projects.get(book.id), part = split?.chapters[half], activity = writer.entryFor(day.date)
+    assert.ok(split && part)
+    recordManuscriptEdit(activity,split,part,part.text+'fresh',2)
+    writer.mark(split,activity,part.id)
+    assert.ok(await writer.flush())
+    const [version] = (await writer.api(`projects/${book.id}/revisions/${revision}`)).projects
+    assert.ok(version)
+    restoreChapters(activity,split,version.chapters,3)
+    writer.stage(split,activity,[left.id])
+    assert.ok(await writer.flush())
+    const reopened = await tab(t), restored = reopened.projects.get(book.id)
+    assert.ok(restored)
+    const {chapters} = await reopened.api(`entries/${day.date}/chapters`)
+    assert.deepEqual(chapters.map(c=>[c.chapterId,c.text,c.chapterWords]),[[left.id,text,typed?200:0]])
+    assert.deepEqual(chapters[0]?.origins,version.chapters[0]?.origins)
+    const stats = await statsLoader(reopened.entries,reopened.projects,day.date,reopened.journalHeaders).book(restored)
+    assert.deepEqual([dailyCount(reopened.entryFor(day.date)),stats.change30,stats.days.at(-1)?.added],
+      typed?[200,200,200]:[0,0,0])
+  })
+}
+
+for (const cut of [true,false]) test('a join preserves the origins of '+(cut?'cuts and new writing':'rewrites and pasted words'),async t=>{
+  const store = await fixture(t), first = store.entryFor('2026-01-01'), day = store.entryFor('2026-03-01')
+  const book = manuscript(store,first,'one two three'), left = book.chapters[0]
+  const right = {id:crypto.randomUUID(),title:'',text:''}
+  assert.ok(left)
+  book.chapters.push(right)
+  store.mark(book,first,left.id)
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day,book,left,'',1,'deleteByCut')
+  if (!cut) recordManuscriptEdit(day,book,left,'new words now',2)
+  store.mark(book,day,left.id)
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day,book,right,cut?'four five six seven eight':'paste '.repeat(100),3,cut?'insertText':'insertFromPaste')
+  store.mark(book,day,right.id)
+  assert.ok(await store.flush())
+  const report = async () => (await statsLoader(store.entries,store.projects,day.date,store.journalHeaders).book(book)).days.at(-1)
+  const before = await report()
+  assert.ok(before)
+  assert.equal(before.added,cut?5:3)
+  joinChapters(left,right,day.date)
+  book.chapters.pop()
+  store.stage(book,day,[left.id],{finish(){},deleting:false,joinedChapter:right.id})
+  assert.ok(await store.flush())
+  assert.deepEqual(await report(),before)
+  recordManuscriptEdit(day,book,left,left.text+' fresh',4)
+  store.mark(book,day,left.id)
+  assert.ok(await store.flush())
+  assert.deepEqual(await report(),{...before,added:before.added+1,total:before.total+1})
+  const {entries,projects,dayDrafts} = await store.api('backup')
+  const backup = parseImport('joined.json',exportBackup(entries,projects,dayDrafts),day.date)
+  assert.deepEqual(backup.dayDrafts,dayDrafts)
+  assert.deepEqual(backup.projects,projects)
+  const tail = {id:crypto.randomUUID(),title:'',text:''}
+  splitChapter(left,tail,left.text.indexOf(' ')+1,book,day)
+  book.chapters.push(tail)
+  store.stage(book,day,[left.id,tail.id])
+  assert.ok(await store.flush())
+  assert.deepEqual(await report(),{...before,added:before.added+1,total:before.total+1})
+})
+
+test('restoring the chapters of a saved join after revising the second half recovers both origins',async t=>{
+  const store = await fixture(t), day = store.entryFor('2026-03-01')
+  const book = manuscript(store,day,'north '.repeat(100)), left = book.chapters[0]
+  const right = {id:crypto.randomUUID(),title:'',text:''}
+  assert.ok(left)
+  book.chapters.push(right)
+  store.mark(book,day,left.id)
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day,book,right,'south '.repeat(100),2)
+  store.mark(book,day,right.id)
+  assert.ok(await store.flush())
+  const original = structuredClone(book.chapters)
+  joinChapters(left,right,day.date)
+  book.chapters.pop()
+  store.stage(book,day,[left.id],{finish(){},deleting:false,joinedChapter:right.id})
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day,book,left,left.text.replace('south','east'),3)
+  store.mark(book,day,left.id)
+  assert.ok(await store.flush())
+  const reopened = await tab(t), joined = reopened.projects.get(book.id), activity = reopened.entryFor(day.date)
+  assert.ok(joined)
+  restoreChapters(activity,joined,original,4)
+  reopened.stage(joined,activity,[left.id,right.id])
+  assert.ok(await reopened.flush())
+  const {chapters} = await reopened.api(`entries/${day.date}/chapters`)
+  assert.deepEqual(chapters.map(c=>[c.chapterWords,c.projectWords,c.projectSize]),[[100,200,200],[100,200,200]])
+  assert.deepEqual(chapters.map(c=>c.origins),original.map(c=>c.origins))
+  assert.equal(dailyCount(activity),200)
+})
+
+test('deleting an untouched chapter measures the final size and the entire cut after reloading a backup',async t=>{
+  const store = await fixture(t), first = store.entryFor('2026-01-01'), day = store.entryFor('2026-03-01')
+  const book = manuscript(store,first,'word '.repeat(1000)), old = book.chapters[0]
+  const newChapter = {id:crypto.randomUUID(),title:'',text:''}
+  assert.ok(old)
+  book.chapters.push(newChapter)
+  store.mark(book,first,old.id)
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day,book,newChapter,'one two three four five',1)
+  store.mark(book,day,newChapter.id)
+  assert.ok(await store.flush())
+  restoreChapters(day,book,[newChapter],2)
+  store.stage(book,day)
+  assert.ok(await store.flush())
+  const {entries,projects,dayDrafts} = await store.api('backup')
+  const backup = parseImport('deleted.json',exportBackup(entries,projects,dayDrafts),day.date)
+  Object.assign(globalThis,await startServer(t))
+  const restored = await tab(t)
+  await restored.importWriting(backup,()=>{})
+  await restored.loadAll()
+  const copy = restored.projects.get(book.id)
+  assert.ok(copy)
+  const data = await statsLoader(restored.entries,restored.projects,day.date,restored.journalHeaders).book(copy)
+  assert.deepEqual(data.days.at(-1),{date:day.date,total:5,added:5,removed:1000,baseline:0})
+  assert.equal(data.change30,-995)
+  const {chapters} = await restored.api(`entries/${day.date}/chapters`)
+  assert.deepEqual(chapters.map(c=>c.chapterId),[newChapter.id])
+})
+
+test('an older manuscript import cannot hide the first journal use of its words from Bowerbird', async t => {
+  const store = await fixture(t), date = '2026-01-01', today = '2026-01-02'
+  const text = Array.from({length:100}, (_,i)=>'word'+i).join(' ')
+  const credit = {date, words:0, entered:0, growth:100}
+  const chapter = {id:crypto.randomUUID(), title:'', text, written:0, credit}
+  const book: Project = {id:crypto.randomUUID(), title:'Old', kind:'book', archived:false, revision:1,
+    updatedAt:1, chapters:[chapter], written:0, credit:{...credit, imported:100}}
+  // The old dated copy has just a final balance, without the input counters.
+  const draft = {date, projectId:book.id, chapterId:chapter.id, projectTitle:book.title, title:'', text,
+    updatedAt:1, chapterWords:0, projectWords:0}
+  await store.importWriting({entries:[], projects:[book], dayDrafts:[draft]}, ()=>{})
+  const writer = await tab(t), day = writer.entryFor(today)
+  const saved = writer.projects.get(book.id), first = saved?.chapters[0]
+  assert.ok(saved && first)
+  assert.deepEqual(await writer.badgeDrafts(today), [draft])
+  recordManuscriptEdit(day, saved, first, text+'.', 2)
+  writer.mark(saved, day, first.id)
+  assert.ok(await writer.flush())
+  recordEdit(day, text, 3)
+  writer.mark(null, day)
+  assert.ok(await writer.flush())
+  const drafts = await writer.badgeDrafts(today)
+  const {badges} = badgeStats(writer.entries, writer.projects, today, drafts)
+  assert.equal(badges.find(b=>b.key==='bowerbird')?.value, 100)
+  assert.deepEqual(drafts[0], {...draft, typed:[]})
+})
+
+test('restoring just the manuscript title leaves a quiet chapter eligible for Salmon', async t => {
+  const store = await fixture(t), first = store.entryFor('2026-01-01')
+  const book = manuscript(store, first, 'Opening line.')
+  const opening = book.chapters[0]
+  assert.ok(opening)
+  store.mark(book, first, opening.id)
+  assert.ok(await store.flush())
+  book.title = 'Revised title'
+  store.mark(book)
+  assert.ok(await store.flush())
+
+  const [old] = (await store.api(`projects/${book.id}/revisions/1`)).projects
+  assert.ok(old)
+  const day = store.entryFor(shift(first.date, 60))
+  book.title = old.title
+  restoreChapters(day, book, old.chapters)
+  store.stage(book, day, [opening.id])
+  assert.ok(await store.flush())
+
+  const later = store.entryFor(shift(day.date, 1)), chapter = book.chapters[0]
+  assert.ok(chapter)
+  recordManuscriptEdit(later, book, chapter, chapter.text+' rain'.repeat(500), 1)
+  store.mark(book, later, chapter.id)
+  assert.ok(await store.flush())
+  const {entries, projects, dayDrafts} = await store.api('backup')
+  const salmon = badgeStats(entries, projects, later.date, dayDrafts).badges.find(b=>b.key==='salmon')
+  assert.equal(salmon?.earnedOn, later.date)
+})
+
+test('undoing a pure split leaves the inactivity period intact in Salmon and Book Stats', async t => {
+  const store = await fixture(t), first = store.entryFor('2026-01-01')
+  const book = manuscript(store,first,'First paragraph.\n\nSecond paragraph.')
+  const [opening] = book.chapters
+  assert.ok(opening)
+  store.mark(book,first,opening.id)
+  assert.ok(await store.flush())
+  const quiet = store.entryFor(shift(first.date,59))
+  const second = {id:crypto.randomUUID(),title:'',text:''}
+  splitChapter(opening,second,opening.text.indexOf('Second'),book,quiet)
+  book.chapters.push(second)
+  store.stage(book,quiet,[opening.id,second.id])
+  assert.ok(await store.flush())
+  const [version] = (await store.api(`projects/${book.id}/revisions/1`)).projects
+  assert.ok(version)
+  restoreChapters(quiet,book,version.chapters)
+  store.stage(book,quiet,[opening.id])
+  assert.ok(await store.flush())
+
+  const reopened = await tab(t), day = reopened.entryFor(shift(quiet.date,1))
+  const restored = reopened.projects.get(book.id), chapter = restored?.chapters[0]
+  assert.ok(restored && chapter)
+  recordManuscriptEdit(day,restored,chapter,chapter.text+' rain'.repeat(500),1)
+  reopened.mark(restored,day,chapter.id)
+  assert.ok(await reopened.flush())
+  const {entries,projects,dayDrafts} = await reopened.api('backup')
+  const salmon = badgeStats(entries,projects,day.date,dayDrafts).badges.find(b=>b.key==='salmon')
+  assert.equal(salmon?.earnedOn,day.date)
+  const report = await statsLoader(reopened.entries,reopened.projects,day.date,reopened.journalHeaders).book(restored)
+  assert.equal(report.chapters[0]?.days,2)
+})
+
+test('a legacy monthly import keeps its hour in Stats without earning Deep focus on reload', async t => {
+  const store = await fixture(t), date = '2026-01-01'
+  const legacy = {...blankEntry(date), revision:1, text:'import '.repeat(150), entered:0, activeMs:3600000}
+  await store.importWriting(parseImport('legacy.json', exportBackup([legacy]), date), ()=>{})
+  const writer = await tab(t), day = writer.entryFor(date)
+  const minutes = (entry: Entry) => badgeStats([entry], [], date).badges.find(b=>b.key==='deep-focus')?.value
+  assert.equal(minutes(day), 0)
+  recordEdit(day, day.text+'Rain', 1000)
+  recordEdit(day, day.text+' falls', 61000, 1000)
+  writer.mark(null, day)
+  assert.ok(await writer.flush())
+  const saved = (await tab(t)).entryFor(date)
+  assert.equal(saved.activeMs, 61*60000)
+  assert.equal(minutes(saved), 1)
+})
+
+test('deleting today’s writing keeps the dated prose but updates its credit and size', async t => {
+  const store = await fixture(t)
+  const first = store.entryFor('2026-01-01')
+  const book = manuscript(store, first, 'Opening line')
+  const opening = book.chapters[0]
+  assert.ok(opening)
+  store.mark(book, first, opening.id)
+  assert.equal(await store.flush(), true)
+  const day = store.entryFor('2026-03-01')
+  const c: Chapter = {id:crypto.randomUUID(), title:'Later', text:''}
+  book.chapters.push(c)
+  recordManuscriptEdit(day, book, c, 'written '.repeat(100), 1)
+  store.mark(book, day, c.id)
+  assert.equal(await store.flush(), true)
+  assert.equal(dailyCount(day), 100)
+  restoreChapters(day, book, [opening], 2)
+  store.stage(book, day)
+  assert.equal(await store.flush(), true)
+  assert.equal(dailyCount(day), 0)
+  const {chapters} = await store.api(`entries/${day.date}/chapters`)
+  assert.deepEqual(chapters.map(row=>[row.text,row.origins,row.chapterWords,row.projectSize]), [[c.text,c.origins,0,2]])
+
+  const later = store.entryFor(shift(day.date, 1))
+  restoreChapters(later, book, [{...opening, title:'New title'}], 3)
+  store.stage(book, later, [opening.id])
+  assert.equal(await store.flush(), true)
+  const report = await statsLoader(store.entries,store.projects,later.date,store.journalHeaders).book(book)
+  assert.deepEqual(report.days.map(d=>[d.total,d.added]), [[2,2],[2,0],[2,0]])
+  assert.equal(report.change30, 0)
+})
+
+test('a scene split and manuscript replacement preserve the saved writing history', async t => {
+  const store = await fixture(t), first = store.entryFor('2026-01-01'), day = store.entryFor('2026-03-01')
+  const book = manuscript(store, first, 'One day.\n***\nThe rain.\n## Night\nMore rain.')
+  const original = book.chapters[0]
+  assert.ok(original)
+  store.mark(book, first, original.id)
+  assert.ok(await store.flush())
+  const parts = splitScenes(book, original, day)
+  assert.equal(parts.length, 3)
+  store.stage(book, day, parts.map(c => c.id))
+  assert.ok(await store.flush())
+  const report = () => statsLoader(store.entries, store.projects, day.date, store.journalHeaders).book(book)
+  const split = await report()
+  assert.deepEqual(split.chapters.map(c => [c.size, c.days, c.last]), [[2,1,first.date], [2,0,undefined], [3,0,undefined]])
+  assert.deepEqual(split.days.at(-1), {date:day.date,total:7,added:0,removed:0,baseline:0})
+
+  const edited = replaceChapters(day, book, new Map(parts.map(c => [c.id, c.text.replace('rain','cold rain')])))
+  assert.equal(edited.length, 2)
+  store.stage(book, day, edited)
+  assert.ok(await store.flush())
+  const replaced = await report()
+  assert.deepEqual(replaced.days[0], split.days[0])
+  assert.deepEqual(replaced.days.at(-1), {date:day.date,total:9,added:0,removed:0,baseline:2})
+  const reopened = await tab(t)
+  assert.deepEqual(reopened.projects.get(book.id), book)
+  assert.deepEqual(reopened.entryFor(first.date), first)
+  assert.equal(dailyCount(reopened.entryFor(day.date)), 0)
+})
+
+for (const retry of [false,true]) test(retry ?
+  'a failed split records both chapters together on retry' :
+  'splitting records both chapters together without creating a day of writing', async t => {
+  const store = await fixture(t)
+  const day = store.entryFor('2026-01-01')
+  const book = manuscript(store, day, 'The walk ended.')
+  const [first] = book.chapters
+  assert.ok(first)
+  store.mark(book, day, first.id)
+  assert.equal(await store.flush(), true)
+  const activity = store.entryFor('2026-03-01')
+  const second = {id:crypto.randomUUID(), title:'', text:''}
+  splitChapter(first, second, 'The walk '.length, book, activity)
+  book.chapters.push(second)
+  store.stage(book, activity, [first.id, second.id])
+  if (retry) {
+    const send = fetch
+    globalThis.fetch = async () => Response.json({error:'Offline'}, {status:503})
+    assert.equal(await store.flush(), false)
+    globalThis.fetch = send
+  }
+  assert.equal(await store.flush(), true)
+  assert.equal('editedChapters' in book, false)
+  const reopened = await tab(t)
+  assert.deepEqual(reopened.projects.get(book.id), book)
+  assert.deepEqual(reopened.entryFor(day.date), day)
+  assert.deepEqual(reopened.entryFor(activity.date), activity)
+  assert.equal(dailyCount(activity), 0)
+  assert.equal(activity.startedAt, null)
+  const {chapters} = await reopened.api(`entries/${activity.date}/chapters`)
+  assert.deepEqual(chapters.map(c => c.text).sort(), [first.text, second.text].sort())
 })
 
 test('large manuscripts throttle writes but checkpoint immediately when leaving the page', async t => {
@@ -1005,7 +1467,7 @@ test('large manuscripts throttle writes but checkpoint immediately when leaving 
     MemoryStorage.prototype.setItem.call(this, key, value)
   }})
   const edit = (text: string) => {
-    chapter.text += text
+    recordManuscriptEdit(entry,book,chapter,chapter.text+text,Date.now())
     store.mark(book, entry, chapter.id)
   }
   for (const letter of 'many keyboard events') edit(letter)
@@ -1066,6 +1528,151 @@ test('a failed large save caches the latest change even under browser quota pres
   assert.deepEqual(reopened.drafts(), [])
 })
 
+for (const format of ['compact', 'prose-only']) test(format+' recovery keeps an undo across a committed save with a lost reply', async t => {
+  const store = await fixture(t), entry = store.entryFor()
+  const original = 'Original paragraph. This is the ending I want back.'
+  const book = manuscript(store, entry, '')
+  book.target = {mode:'atLeast', words:80000, deadline:'2030-05-01'}
+  const first = book.chapters[0]
+  assert.ok(first)
+  book.chapters.push({id:crypto.randomUUID(), title:'Two', text:'text '.repeat(20000)})
+  recordManuscriptEdit(entry, book, first, original, Date.now())
+  store.mark(book, entry, first.id)
+  assert.ok(await store.flush())
+  limitStorage(format==='compact' ? 10000 : 1000)
+  const before = structuredClone(first), shorter = 'Original paragraph.'
+  recordManuscriptEdit(entry, book, first, shorter, Date.now(), 'deleteContentBackward')
+  store.mark(book, entry, first.id)
+  const send = fetch, committed = Promise.withResolvers<Response>(), drop = Promise.withResolvers<void>()
+  globalThis.fetch = async (...args) => {
+    committed.resolve(send(...args))
+    await drop.promise
+    throw new Error('Lost reply')
+  }
+  const saving = store.flush()
+  assert.equal((await committed.promise).status, 200)
+  recordManuscriptEdit(entry, book, first, original, Date.now(), 'historyUndo', null, 0,
+    {start:shorter.length, end:shorter.length, restore:before})
+  assert.deepEqual(first, before)
+  store.mark(book, entry, first.id)
+  window.dispatchEvent(new Event('pagehide'))
+  const [key] = Object.keys(localStorage)
+  assert.ok(key)
+  const cached = JSON.parse(localStorage.getItem(key) ?? '{}')
+  assert.ok(cached.compact)
+  const expected = format==='compact' ? before : {id:first.id, title:first.title, text:original}
+  assert.deepEqual(cached.project.chapters[0], expected)
+  assert.equal(cached.project.chapters[1].text, undefined)
+  drop.resolve()
+  assert.equal(await saving, false)
+  globalThis.fetch = send
+  const reopened = await tab(t)
+  assert.equal(reopened.projects.get(book.id)?.chapters[0]?.text, shorter)
+  assert.deepEqual(reopened.drafts()[0]?.project?.chapters[0], expected)
+  assert.deepEqual(reopened.drafts()[0]?.project?.target, book.target)
+})
+
+test('prose takes priority when even the target would exceed recovery space', async t => {
+  const store = await fixture(t), entry = store.entryFor()
+  const book = manuscript(store, entry, 'A new chapter. '.repeat(100))
+  book.target = {mode:'atLeast', words:80000}
+  Object.defineProperty(localStorage, 'setItem', {value(key:string, value:string) {
+    if (value.includes('"target"')) throw new DOMException('Full', 'QuotaExceededError')
+    MemoryStorage.prototype.setItem.call(this, key, value)
+  }})
+  store.mark(book, entry)
+  const recovered = (await tab(t)).drafts()[0]?.project
+  assert.equal(recovered?.chapters[0]?.text, book.chapters[0]?.text)
+  assert.equal(recovered?.target, undefined)
+})
+
+test('compact recovery keeps unsaved prose when another window shortens a different chapter', async t => {
+  const store = await fixture(t), entry = store.entryFor()
+  const book = manuscript(store, entry, 'long ')
+  const first = book.chapters[0]
+  assert.ok(first)
+  recordManuscriptEdit(entry,book,first,'long '.repeat(20000),Date.now(),'insertFromPaste')
+  first.sources = {0:first.id}
+  const second: Chapter = {id:crypto.randomUUID(), title:'Two', text:'Start', origins:[[0,5,'legacy']], frozen:0}
+  book.chapters.push(second)
+  store.mark(book, entry, first.id)
+  assert.ok(await store.flush())
+  limitStorage(10000)
+  recordManuscriptEdit(entry, book, second, 'Start with unsaved prose', Date.now())
+  store.mark(book, entry, second.id)
+  await failSave(store)
+  const [key] = Object.keys(localStorage)
+  assert.ok(key)
+  const cached = JSON.parse(localStorage.getItem(key) ?? '{}')
+  assert.equal(cached.project.chapters[0].text, undefined)
+  assert.equal(cached.project.chapters[0].origins, undefined)
+  assert.equal(cached.project.chapters[0].sources, undefined)
+  const other = await tab(t), copy = other.projects.get(book.id)
+  assert.ok(copy?.chapters[0])
+  recordManuscriptEdit(other.entryFor(),copy,copy.chapters[0],'New',Date.now())
+  other.mark(copy)
+  assert.ok(await other.flush())
+  const reopened = await tab(t)
+  function check() {
+    const [draft] = reopened.drafts()
+    assert.deepEqual(draft?.project?.chapters[1], second)
+    assert.deepEqual(draft?.project?.chapters[0], copy?.chapters[0])
+  }
+  check()
+  assert.equal(cached.project.chapters[0].typed, undefined)
+  assert.equal(cached.project.chapters[0].writing, undefined)
+  assert.equal(cached.project.chapters[0].importRanges, undefined)
+  // A draft made before this fix may still contain the original ranges.
+  cached.project.chapters[0].typed = [5,first.text.length]
+  cached.project.chapters[0].writing = [4,first.text.length]
+  cached.project.chapters[0].importRanges = [0,4]
+  cached.project.chapters[0].origins = 'bb'
+  localStorage.setItem(key, JSON.stringify(cached))
+  check()
+})
+
+test('compact recovery retains changed ranges even when the prose is identical', async t => {
+  const store = await fixture(t), entry = store.entryFor()
+  const book = manuscript(store, entry, 'long '.repeat(20000))
+  const spoken: Chapter = {id:crypto.randomUUID(), title:'Two', text:'Rain', typed:[], writing:[]}
+  const imported: Chapter = {id:crypto.randomUUID(), title:'Three', text:'Snow', typed:[], importRanges:[0,4]}
+  const split: Chapter = {id:crypto.randomUUID(), title:'Four', text:'Red sun', origins:'bt'}
+  const moved: Chapter = {id:crypto.randomUUID(), title:'Five', text:'Road', origins:[[0,4,'typed',entry.date]]}
+  const replaced: Chapter = {id:crypto.randomUUID(), title:'Six', text:'Lantern', origins:[[0,7,'typed',entry.date]]}
+  const unfinished: Chapter = {id:crypto.randomUUID(), title:'Seven', text:'[A', origins:[[0,2,'typed',entry.date]]}
+  book.chapters.push(spoken, imported, split, moved, replaced, unfinished)
+  store.mark(book, entry)
+  assert.ok(await store.flush())
+  limitStorage(10000)
+  spoken.writing = [0,4]
+  imported.importRanges = []
+  split.origins = 'tb'
+  moved.sources = {0:spoken.id}
+  replaced.origins = [[0,7,'pasted']]
+  unfinished.tokens = '1,1'
+  store.mark(book, entry)
+  await failSave(store)
+  const [key] = Object.keys(localStorage)
+  assert.ok(key)
+  const cached = JSON.parse(localStorage.getItem(key) ?? '{}')
+  assert.deepEqual(cached.project.chapters.slice(1), [spoken, imported, split, moved, replaced, unfinished])
+  const [draft] = (await tab(t)).drafts()
+  assert.deepEqual(draft?.project?.chapters.slice(1), [spoken, imported, split, moved, replaced, unfinished])
+})
+
+for(const project of [false,true])test('recovery keeps prose when word offsets exceed quota in '+(project?'a new manuscript':'a journal page'),async t=>{
+  const store=await fixture(t),entry=store.entryFor()
+  limitStorage(3000)
+  recordEdit(entry,'I '.repeat(600),1)
+  const book=project?manuscript(store,entry,'A '.repeat(500)):null
+  store.mark(book,entry,book?.chapters[0]?.id)
+  await failSave(store)
+  const [draft]= (await tab(t)).drafts()
+  assert.equal(draft?.entry?.text,entry.text)
+  if(book)assert.equal(draft?.project?.chapters[0]?.text,book.chapters[0]?.text)
+  assert.ok(await store.flush())
+})
+
 test('storage denial leaves full writing available in memory and allows a server retry', async t => {
   const store = await fixture(t)
   const entry = store.entryFor()
@@ -1075,12 +1682,28 @@ test('storage denial leaves full writing available in memory and allows a server
   Object.defineProperty(localStorage, 'setItem', {value() {
     throw new DOMException('Blocked', 'SecurityError')
   }})
-  chapter.text = 'Several pages. '.repeat(10000)
+  recordManuscriptEdit(entry,book,chapter,'Several pages. '.repeat(10000),Date.now())
   store.mark(book, entry, chapter.id)
   await failSave(store)
   assert.equal(store.unsaved()?.project?.chapters[0]?.text, chapter.text)
   assert.equal(await store.flush(), true)
   assert.deepEqual((await tab(t)).projects.get(book.id), book)
+})
+
+test('retained recovery copies fit without the offsets and cannot turn old prose into credit', async t => {
+  const store=await fixture(t),entry=store.entryFor()
+  limitStorage(3000)
+  recordEdit(entry,'I '.repeat(600),1)
+  const book=manuscript(store,entry,'A '.repeat(500))
+  book.target={mode:'atLeast',words:80000}
+  store.mark(book,entry)
+  assert.ok(await store.reopenSaved())
+  const [draft]=store.drafts()
+  assert.ok(draft?.retained)
+  assert.equal(draft.entry?.text,entry.text)
+  assert.equal(dailyCount(draft.entry ?? undefined),0)
+  assert.equal(draft.project?.chapters[0]?.text,book.chapters[0]?.text)
+  assert.deepEqual(draft.project?.target,book.target)
 })
 
 test('changing a goal discards timing from the old target and waits for a new crossing', async t => {
@@ -1130,7 +1753,7 @@ for (const kind of ['journal', 'manuscript']) {
     store.mark(book, entry, chapter?.id)
     assert.equal(await store.flush(), false)
     recordEdit(entry, 'More writing', Date.now())
-    if (chapter) chapter.text += ' more'
+    if (chapter && book) recordManuscriptEdit(entry,book,chapter,chapter.text+' more',Date.now())
     store.mark(book, entry, chapter?.id)
     globalThis.fetch = send
     assert.equal(await store.flush(), true)
@@ -1197,7 +1820,7 @@ test('a slow goal change does not detach a manuscript edit made before the reply
     return send(path,options)
   }
   const change = store.setGoal(300)
-  chapter.text += '!'
+  recordManuscriptEdit(entry,book,chapter,chapter.text+'!',Date.now())
   store.mark(book,entry,chapter.id)
   release.resolve()
   await change
@@ -1266,7 +1889,7 @@ test('typing during the goal entry save queues the manuscript at the acknowledge
   }
   const change = store.setGoal(300)
   await saving.promise
-  chapter.text += ' more'
+  recordManuscriptEdit(day,book,chapter,chapter.text+' more',Date.now())
   store.mark(book, day, chapter.id)
   const savingEdit = store.flush()
   assert.deepEqual(revisions, [])
@@ -1305,7 +1928,7 @@ test('a truncated 409 keeps the original transaction retryable', async t => {
   }
   store.mark(book, day, chapter.id)
   assert.equal(await store.flush(), false)
-  chapter.text += ' line'
+  recordManuscriptEdit(day,book,chapter,chapter.text+' line',Date.now())
   store.mark(book, day, chapter.id)
   for (let i = 0; i < 4; i++) {
     assert.equal(await store.flush(), false)
@@ -1350,12 +1973,78 @@ test('import verification checks manuscript text, metadata and dated drafts even
   await store.importWriting(data,()=>{})
   const labels = [day.date,project.title,[day.date,project.title,chapter.title].join(' · ')]
   assert.deepEqual(await store.checkImport(data),{matching:labels,conflicts:[],missing:[]})
-  chapter.text = 'Different writing'
+  recordManuscriptEdit(day,project,chapter,'Different writing',Date.now())
   draft.text = 'Different draft'
   day.title = 'Different title'
   const receipt = await store.importWriting(data,()=>{})
   assert.deepEqual([receipt.skipped,receipt.projectsSkipped,receipt.dayDraftsSkipped],[1,1,1])
   assert.deepEqual(await store.checkImport(data),{matching:[],conflicts:labels,missing:[]})
+})
+
+test('an imported manuscript retains its origins on disk through cuts and new writing', async t => {
+  const store = await fixture(t)
+  const day = store.entryFor()
+  recordEdit(day, 'One two three', 1)
+  recordEdit(day, 'One two', 2, 1, 'deleteByCut')
+  const chapter = {id:crypto.randomUUID(),title:'',text:'From a file'}
+  const book: Project = {id:crypto.randomUUID(),title:'Copy',kind:'story',archived:false,
+    revision:0,updatedAt:0,chapters:[chapter]}
+  importProject(day, book)
+  store.stage(book, day, [chapter.id])
+  assert.ok(await store.flush())
+  const reopened = await tab(t)
+  const entry = reopened.entryFor(), saved = reopened.projects.get(book.id), first = saved?.chapters[0]
+  assert.ok(saved && first)
+  assert.deepEqual(first.origins, [[0,first.text.length,'imported']])
+  assert.equal(dailyCount(entry), 2)
+  recordManuscriptEdit(entry, saved, first, '', 3, 'deleteByCut')
+  assert.equal(dailyCount(entry), 2)
+  recordManuscriptEdit(entry, saved, first, 'New', 4)
+  reopened.mark(saved, entry, first.id)
+  assert.ok(await reopened.flush())
+  const backup = await reopened.api('backup')
+  assert.equal(dailyCount(backup.entries[0]), 3)
+  assert.deepEqual(backup.projects[0]?.chapters[0]?.origins, [[0,3,'typed',day.date]])
+  assert.deepEqual(backup.dayDrafts.map(d => [d.chapterWords,d.projectWords,d.projectSize]), [[1,1,1]])
+})
+
+test('backup and reload keep dictated writing separate from imported prose through a split and cut', async t => {
+  const store = await fixture(t), date = iso(), original = 'rain '.repeat(200)
+  await store.importWriting(parseImport('page.md', original, date), ()=>{})
+  await store.loadAll()
+  const day = store.entryFor(date)
+  const chapter = {id:crypto.randomUUID(), title:'', text:original}
+  const book: Project = {id:crypto.randomUUID(), title:'Weather', kind:'book', chapters:[chapter],
+    archived:false, revision:0, updatedAt:0}
+  importProject(day, book)
+  store.stage(book, day, [chapter.id])
+  assert.ok(await store.flush())
+  recordManuscriptEdit(day, book, chapter, original+'snow '.repeat(200), 1, 'insertFromDictation')
+  store.mark(book, day, chapter.id)
+  assert.ok(await store.flush())
+  const {entries, projects, dayDrafts} = await store.api('backup')
+  const backup = parseImport('weather.json', exportBackup(entries, projects, dayDrafts), date)
+
+  Object.assign(globalThis, await startServer(t))
+  const restored = await tab(t)
+  await restored.importWriting(backup, ()=>{})
+  assert.deepEqual((await restored.checkImport(backup)).conflicts, [])
+  const copy = restored.projects.get(book.id), left = copy?.chapters[0], activity = restored.entryFor(date)
+  assert.ok(copy && left)
+  const right: Chapter = {id:crypto.randomUUID(), title:'', text:''}
+  splitChapter(left, right, original.length, copy, activity)
+  copy.chapters.push(right)
+  restored.stage(copy, activity, [left.id, right.id])
+  assert.ok(await restored.flush())
+  assert.deepEqual([left.written, right.written, dailyCount(activity)], [0, 200, 200])
+  recordManuscriptEdit(activity, copy, right, '', 2, 'deleteByCut')
+  restored.mark(copy, activity, right.id)
+  assert.ok(await restored.flush())
+  const saved = await restored.api('backup')
+  assert.equal(dailyCount(saved.entries[0]), 0)
+  assert.equal(saved.projects[0]?.credit?.words, 0)
+  assert.deepEqual(saved.dayDrafts.map(d=>[d.chapterWords,d.projectWords,d.origins]),
+    [[0,0,[[0,original.length,'imported']]],[0,0,[]]])
 })
 
 test('a blank day keeps its custom goal when a plain journal import reaches it', async t => {
@@ -1371,8 +2060,9 @@ test('a blank day keeps its custom goal when a plain journal import reaches it',
   const saved = store.entryFor()
   assert.equal(saved.revision, 2)
   assert.equal(saved.goal, 50)
-  assert.equal(saved.breaksAtGoal, 0)
-  assert.equal(done(saved), true)
+  assert.equal(saved.breaksAtGoal, undefined)
+  assert.equal(done(saved), false)
+  assert.equal(dailyCount(saved), 0)
   assert.equal('plainText' in saved, false)
 })
 
@@ -1387,7 +2077,43 @@ test('a goal change between preview and import cannot store incorrect completion
   assert.equal(stale.entries.size, 0)
 })
 
-test('manuscript-only activity is missing until it replaces a blank placeholder', async t => {
+test('a full backup restores verifiable versions and leaves later edits, versions and goal intact', async t => {
+  const store = await fixture(t)
+  await store.setGoal(1234)
+  const entry = store.entryFor(), book = manuscript(store, entry, 'Arrival')
+  for (const text of ['Beginning','Middle','End']) {
+    recordEdit(entry,text,Date.now())
+    book.title = text
+    store.mark(book,entry)
+    assert.ok(await store.flush())
+  }
+  const snapshot = await store.api('backup')
+  assert.equal(snapshot.goal,1234)
+  assert.deepEqual(snapshot.revisions.map(e=>e.text),['Beginning','Middle'])
+  assert.deepEqual(snapshot.projectRevisions.map(p=>p.title),['Beginning','Middle'])
+  const upload = parseImport('full.json',exportBackup(snapshot),entry.date)
+  Object.assign(globalThis, await startServer(t))
+  const restored = await tab(t)
+  await restored.importWriting(upload,()=>{})
+  const verified = await restored.checkImport(upload)
+  assert.deepEqual(verified.missing,[])
+  assert.deepEqual(verified.conflicts,[])
+  assert.equal(verified.matching.length,7)
+  assert.deepEqual(await restored.api('backup'),snapshot)
+  await restored.setGoal(500)
+  const next = restored.entryFor()
+  recordEdit(next,'New ending',Date.now())
+  restored.mark(null,next)
+  assert.ok(await restored.flush())
+  const newer = await restored.api('backup')
+  await restored.importWriting(upload,()=>{})
+  assert.deepEqual(await restored.api('backup'),newer)
+  const check = await restored.checkImport(upload)
+  assert.equal(check.keptGoal,500)
+  assert.deepEqual(check.conflicts,[entry.date])
+})
+
+test('an older backup can fill a blank placeholder with manuscript activity', async t => {
   const store = await fixture(t)
   const day = store.entryFor()
   store.mark(null, day)
@@ -1396,7 +2122,7 @@ test('manuscript-only activity is missing until it replaces a blank placeholder'
   restored.goal = 500
   const book = manuscript(store, restored, 'word '.repeat(750))
   assert.ok(restored.completedAt)
-  const upload = parseImport('backup.json', exportBackup([restored], [book]), day.date)
+  const upload = parseImport('backup.json', JSON.stringify({version:1,entries:[restored],projects:[book]}), day.date)
   assert.deepEqual((await store.checkImport(upload)).missing, [day.date, book.title])
   assert.equal((await store.importWriting(upload, () => {})).imported, 1)
   assert.deepEqual(await store.checkImport(upload), {matching:[day.date,book.title], conflicts:[], missing:[]})
@@ -1405,6 +2131,20 @@ test('manuscript-only activity is missing until it replaces a blank placeholder'
   assert.equal(store.goal, 750)
   assert.equal(dailyCount(store.entryFor()), 750)
   assert.equal(done(store.entryFor()), true)
+})
+
+test('a full backup reports a saved blank page as a conflict instead of a missing write', async t => {
+  const store = await fixture(t)
+  const day = store.entryFor()
+  store.mark(null,day)
+  assert.ok(await store.flush())
+  const doc = {...blankEntry(day.date),text:'Older text',revision:2}
+  const upload = parseImport('full.json',exportBackup([doc]),day.date)
+  assert.equal((await store.importWriting(upload,()=>{})).skipped,1)
+  const verified = await store.checkImport(upload)
+  assert.equal(store.entryFor().text,'')
+  assert.deepEqual(verified.conflicts,[day.date])
+  assert.deepEqual(verified.missing,[])
 })
 
 test('legacy Mac draft counters do not mask genuine differences in dated text', async t => {
@@ -1423,9 +2163,78 @@ test('legacy Mac draft counters do not mask genuine differences in dated text', 
   assert.deepEqual(await store.checkImport(upload), {matching:[], conflicts:[label], missing:[]})
 })
 
+test('a journal saved by main reopens with its target, joined chapter ledger and daily credit', async t => {
+  const store = await fixture(t), date = '2026-03-01'
+  const entry = {...blankEntry(date), revision: 1, entered: 4, projectEntered: 4, projectGrowth: 3, projectWords: 3,
+    peakWords: 3, startedAt: 1, timeline: [[1,3]]}
+  const credit = {date, words: 3, entered: 4, growth: 3}
+  const chapter = {id: crypto.randomUUID(), title: 'One', text: 'That day the snow came at dawn',
+    written: 7, credit: {...credit, joinedCuts: 1}, joinedIds: [crypto.randomUUID()]}
+  const book = {id: crypto.randomUUID(), title: 'Winter', kind: 'book', archived: false, revision: 1, updatedAt: 2,
+    target: {words: 50000, mode: 'atLeast'}, chapters: [chapter], credit, written: 7}
+  const draft = {date, projectId: book.id, projectTitle: book.title, chapterId: chapter.id, title: chapter.title,
+    text: chapter.text, updatedAt: 2, entered: 4, growth: 3, joinedCuts: 1, projectSize: 7}
+  const snapshot = {entries: [entry], projects: [book], dayDrafts: [draft]}
+  await store.importWriting(parseImport('main.json', JSON.stringify(snapshot), date), () => {})
+  const reopened = await tab(t), saved = reopened.projects.get(book.id)
+  assert.deepEqual(await reopened.api('backup'), {...snapshot, version:2, revisions:[], projectRevisions:[]})
+  assert.ok(saved)
+  assert.equal(dailyCount(reopened.entryFor(date)), 3)
+  assert.equal(badgeCount(reopened.entryFor(date)), 3)
+  const report = await statsLoader(reopened.entries, reopened.projects, date, reopened.journalHeaders).book(saved)
+  assert.deepEqual(report.days.map(d => [d.total, d.added, d.removed]), [[7,4,1]])
+})
+
+test('a badges journal keeps frozen credit, original activity and permanent awards on migration', async t => {
+  const store = await fixture(t), date = '2026-03-01'
+  const entry = {...blankEntry(date), revision: 1, entered: 6, projectEntered: 6, projectGrowth: 6, projectWords: 6,
+    peakWords: 6, startedAt: 1, timeline: [[1,6]], nonWriting: 2, projectNonWriting: 2, badgePeak: 4,
+    badgeTimeline: [[1,4]], sessionTimeline: [[1,4]]}
+  const credit = {date, words: 6, entered: 6, growth: 6, nonWriting: 2}
+  // Two of the four typed words arrived from a second chapter at a join.
+  const chapter = {id: crypto.randomUUID(), title: 'One', text: 'Rain falls. Light fades. First day.', typed: [0,24],
+    written: 6, credit: {...credit, chapterEntered: 2, chapterGrowth: 4}}
+  const book = {id: crypto.randomUUID(), title: 'Winter', kind: 'book', archived: false, revision: 1, updatedAt: 2,
+    chapters: [chapter], credit, written: 6}
+  const draft = {date, projectId: book.id, projectTitle: book.title, chapterId: chapter.id, title: chapter.title,
+    text: chapter.text, typed: chapter.typed, updatedAt: 2, chapterWords: 2, projectWords: 4}
+  const earned = {rowan: '2025-01-01'}
+  const snapshot = {entries: [entry], projects: [book], dayDrafts: [draft], earned}
+  await store.importWriting(parseImport('badges.json', JSON.stringify(snapshot), date), () => {})
+  const reopened = await tab(t), saved = reopened.projects.get(book.id), first = saved?.chapters[0]
+  assert.deepEqual(await reopened.api('backup'), {...snapshot, version:2, revisions:[], projectRevisions:[]})
+  assert.deepEqual(reopened.earned, earned)
+  assert.ok(saved && first?.credit)
+  assert.equal(chapterCredit(first.credit), 2)
+  const day = reopened.entryFor(date)
+  assert.equal(dailyCount(day), 6)
+  assert.equal(badgeCount(day), 6)
+  assert.equal(day.floor, 6)
+  assert.ok(Array.isArray(first.origins) && first.origins.every(run=>run[2]==='legacy'))
+  recordManuscriptEdit(day, saved, first, first.text + ' Tomorrow.', 3)
+  reopened.mark(saved, day, first.id)
+  assert.ok(await reopened.flush())
+  const next = await tab(t)
+  assert.deepEqual(next.earned, earned)
+  assert.equal(dailyCount(next.entryFor(date)), 7)
+  assert.equal(badgeCount(next.entryFor(date)), 7)
+  const changed = next.projects.get(book.id)?.chapters[0]?.credit
+  assert.ok(changed)
+  assert.equal(chapterCredit(changed), 3)
+  assert.equal(next.projects.get(book.id)?.written, 7)
+  assert.deepEqual([changed.date,changed.words,changed.base],[date,7,6])
+  const [row] = await next.badgeDrafts(date)
+  assert.ok(row)
+  for(const key of ['entered','growth','nonWriting','movedEntered','movedGrowth'])assert.ok(!(key in row))
+  assert.equal(row.chapterWords, 7)
+  assert.equal(row.projectWords, 7)
+  assert.equal(row.activity, 3)
+  assert.deepEqual(row.origins, first.origins)
+})
+
 test('opening a legacy journal seeds all manuscripts before a journal-only edit and keeps the floor on reload', async t => {
   const store = await fixture(t)
-  const old = {...store.entryFor(), text:'Old notes', startedAt:1, projectWords:60}
+  const old = {...blankEntry(iso()), text:'Old notes', startedAt:1, projectWords:60}
   const book = (credit: Credit, text: string): Project => ({
     id:crypto.randomUUID(), title:'Book', kind:'book', archived:false, revision:0, updatedAt:1, credit,
     chapters:[{id:crypto.randomUUID(), title:'Chapter', text}],
@@ -1438,14 +2247,15 @@ test('opening a legacy journal seeds all manuscripts before a journal-only edit 
   await store.importWriting(upload, () => {})
   assert.deepEqual((await store.checkImport(upload)).conflicts, [])
   const day = store.entryFor()
-  assert.deepEqual([day.entered, day.projectGrowth, dailyCount(day)], [62, -140, 62])
+  assert.deepEqual([day.floor,day.manuscripts,dailyCount(day)], [62,{legacy:60},62])
+  assert.deepEqual(day.origins, [[0,old.text.length,'legacy']])
   recordEdit(day, '', 2, 1, 'deleteContentBackward')
   store.mark(null, day)
   assert.equal(await store.flush(), true)
   const saved = (await tab(t)).entryFor()
-  assert.deepEqual([saved.legacyCredit, saved.projectGrowth, dailyCount(saved)], [62, -140, 62])
+  assert.deepEqual([saved.floor,saved.origins,dailyCount(saved)], [62,[],62])
   recordEdit(saved, 'word '.repeat(300), 3)
-  assert.equal(dailyCount(saved), 160)
+  assert.equal(dailyCount(saved), 362)
 })
 
 test('a launcher in a second tab reauthenticates the unsaved tab over BroadcastChannel', async t => {
@@ -1478,4 +2288,180 @@ test('a launcher in a second tab reauthenticates the unsaved tab over BroadcastC
   assert.equal(await original.flush(), true)
   assert.deepEqual((await launcher.api('entries')).entries, [day])
   assert.deepEqual(Object.keys(localStorage), [])
+})
+
+test('a manuscript-only total is valid in history but never as a chapter',async t=>{
+  const total={date:iso(),projectId:crypto.randomUUID(),projectTitle:'Old',projectWords:100,
+    chapterId:'',title:'',text:'',updatedAt:1}
+  let text=''
+  const store=await fixture(t,async path=>{
+    if(path==='/api/settings')return Response.json({})
+    if(path==='/api/projects')return Response.json({projects:[]})
+    if(path==='/api/entries')return Response.json({entries:[]})
+    if(path==='/api/day-drafts')return Response.json({dayDrafts:[{...total,text}]})
+    return Response.json({chapters:[total]})
+  })
+  assert.deepEqual((await store.api('day-drafts')).dayDrafts,[total])
+  await assert.rejects(store.api(`entries/${total.date}/chapters`),/Invalid response/)
+  text='Prose must have a chapter ID'
+  await assert.rejects(store.api('day-drafts'),/Invalid response/)
+})
+
+test('a backfill during ordinary typing refreshes the cached draft history', async t=>{
+  const day=iso(),entry=blankEntry(day)
+  const chapter={id:'chapter',title:'',text:'first'}
+  const book:Project={id:crypto.randomUUID(),kind:'book',title:'',revision:1,updatedAt:1,archived:false,chapters:[chapter]}
+  let migrated=false
+  const store=await fixture(t,async path=>{
+    if(path==='/api/settings')return Response.json({})
+    if(path==='/api/projects')return Response.json({projects:[book]})
+    if(path==='/api/entries')return Response.json({entries:[]})
+    if(path==='/api/day-drafts')return Response.json({dayDrafts:[{
+      date:shift(day,-1),chapterId:chapter.id,projectId:book.id,projectTitle:'',title:'',text:'first',updatedAt:1,
+      projectWords:migrated?100:undefined
+    }]})
+    migrated=true
+    return Response.json({...book,revision:2,activity:{...entry,revision:1},backfilled:true})
+  })
+  assert.equal((await store.badgeDrafts(day))[0]?.projectWords,undefined)
+  recordManuscriptEdit(entry,book,chapter,'first second',2)
+  store.mark(book,entry,chapter.id)
+  assert.equal(await store.flush(),true)
+  assert.equal((await store.badgeDrafts(day))[0]?.projectWords,100)
+})
+
+test('earned dates persist through a new tab, a competing write and a full backup merge', async t=>{
+  const store=await fixture(t)
+  const date='2025-02-01'
+  await store.saveEarned({rowan:date})
+  const reopened=await tab(t)
+  assert.deepEqual(reopened.earned,{rowan:date})
+  await reopened.saveEarned({rowan:'2026-01-01',robin:date})
+  const snapshot=await store.api('backup')
+  assert.deepEqual(snapshot.earned,{rowan:date,robin:date})
+  const data=exportBackup(snapshot.entries,snapshot.projects,snapshot.dayDrafts,{
+    ...snapshot.earned,rowan:'2024-11-30',hummingbird:date
+  })
+  const request=parseImport('backup.json',data,iso())
+  const report=await store.importWriting(request,()=>{})
+  assert.equal(report.badgesImported,1)
+  const check=await store.checkImport(request,undefined,report.badgesImported)
+  assert.deepEqual(check.badges,{restored:1,retained:2})
+  assert.deepEqual(check.missing,[])
+  assert.equal(check.matching.length,3)
+  assert.deepEqual(store.earned,{rowan:date,robin:date,hummingbird:date})
+})
+
+test('an idle tab flushes another tab’s pending first badge date before backup and import', async t=>{
+  const writer=await fixture(t), idle=await tab(t)
+  // The two badge queues have separate in-memory state and share the
+  // journal transport. Open both before the failed award.
+  const transport=await import('../src/store.ts')
+  await transport.loadAll()
+  const first:typeof import('../src/badge-records.ts')=await import('../src/badge-records.ts?tab='+crypto.randomUUID())
+  const second:typeof import('../src/badge-records.ts')=await import('../src/badge-records.ts?tab='+crypto.randomUUID())
+  const yesterday='2026-12-19', today=shift(yesterday,1)
+  const flush=second.watchRevisions(()=>({entries:idle.entries,projects:idle.projects,today}),()=>{})
+  await flush()
+  const day=writer.entryFor(yesterday)
+  recordEdit(day,'rain '.repeat(1000),1)
+  const send=fetch
+  globalThis.fetch=(path,init)=>path==='/api/badges'?Promise.reject(Error('Offline')):send(path,init)
+  const stats=badgeStats(writer.entries,writer.projects,yesterday)
+  await assert.rejects(first.permanentBadges(stats),/Offline/)
+  const pending='ink:badge-pending:'+writer.journalId+':mushroom'
+  assert.equal(localStorage.getItem(pending),JSON.stringify(yesterday))
+  const other='ink:badge-pending:'+crypto.randomUUID()+':rowan'
+  localStorage.setItem(other,JSON.stringify(yesterday))
+  globalThis.fetch=send
+  // No edits or journal reload wake the idle tab before its export.
+  await flush()
+  const backup=await idle.api('backup')
+  assert.equal(backup.earned?.mushroom,yesterday)
+  assert.equal(backup.earned?.rowan,undefined)
+  assert.equal(localStorage.getItem(other),JSON.stringify(yesterday))
+  assert.equal(localStorage.getItem(pending),null)
+  const request=parseImport('badges.json',exportBackup([],[],[],{mushroom:today}),today)
+  await idle.importWriting(request,()=>{})
+  await first.permanentBadges(stats)
+  assert.equal((await writer.api('backup')).earned?.mushroom,yesterday)
+})
+
+test('a midnight retry freezes the size with the text and its cross-chapter definitions', async t => {
+  const store=await fixture(t)
+  const first=store.entryFor('2026-03-01'), second=store.entryFor('2026-03-02')
+  const book=manuscript(store,first,'**See** [the map][city map].')
+  const defs={id:crypto.randomUUID(),title:'Links',text:''}
+  book.chapters.push(defs)
+  recordManuscriptEdit(first,book,defs,'[city map]: https://example.org',Date.now())
+  store.mark(book,first,defs.id)
+  store.endWritingDay()
+  recordManuscriptEdit(second,book,defs,'<!-- New day -->',Date.now())
+  store.mark(book,second,defs.id)
+  await failSave(store)
+  assert.ok(await store.flush(),store.problem()?.message)
+  const saved=await tab(t)
+  const drafts=(await saved.api('day-drafts')).dayDrafts.filter(d=>d.chapterId===defs.id)
+  assert.deepEqual(drafts.map(d=>[d.date,d.text,d.projectSize]),[
+    [first.date,'[city map]: https://example.org',3],
+    [second.date,'<!-- New day -->',7],
+  ])
+})
+
+test('a stale tab adopts the settled manuscript and sends the confirmed credit to badges', async t => {
+  const author=await fixture(t), day=author.entryFor(shift(iso(),-2))
+  const book=manuscript(author,day,'rain '.repeat(100)), chapter=book.chapters[0]
+  assert.ok(chapter)
+  const original=structuredClone(book.chapters)
+  author.mark(book,day,chapter.id)
+  assert.ok(await author.flush())
+  const next=author.entryFor(shift(day.date,1))
+  recordManuscriptEdit(next,book,chapter,'',2,'deleteByCut')
+  author.mark(book,next,chapter.id)
+  assert.ok(await author.flush())
+  const stale=await tab(t), old=stale.projects.get(book.id)
+  assert.ok(old)
+  const target=manuscript(author,next,''), destination=target.chapters[0], source=original[0]
+  assert.ok(destination && source && Array.isArray(source.origins))
+  recordManuscriptEdit(next,target,destination,source.text,3,'insertFromPaste',source.text,0,
+    {start:0,end:0,internal:true,origins:source.origins,ids:source.ids})
+  author.mark(target,next,destination.id)
+  assert.ok(await author.flush())
+  const today=stale.entryFor(iso())
+  restoreChapters(today,old,original)
+  const seen:number[]=[]
+  window.addEventListener('savedrevision',event=>{
+    if(event instanceof stale.SavedRevision)seen.push(event.project?.written??-1)
+  })
+  stale.stage(old,today,[chapter.id])
+  assert.ok(await stale.flush(),stale.problem()?.message)
+  assert.deepEqual(seen,[0])
+  assert.deepEqual([old.written,old.chapters[0]?.text,old.chapters[0]?.origins],
+    [0,source.text,[[0,source.text.length,'pasted']]])
+  assert.equal((await tab(t)).projects.get(target.id)?.written,100)
+})
+
+test('restoring the last open day after midnight verifies its newly banked manuscript',async t=>{
+  const store=await fixture(t), day=store.entryFor(shift(iso(),-1))
+  const project=manuscript(store,day,'rain sky ')
+  const upload=parseImport('last.json',exportBackup([day],[project]),iso())
+  await store.importWriting(upload,()=>{})
+  assert.deepEqual((await store.checkImport(upload)).conflicts,[])
+  assert.deepEqual(store.entries.get(day.date)?.survivors,project.chapters[0]?.credit?.live)
+  assert.deepEqual(store.projects.get(project.id)?.bank,project.chapters[0]?.credit?.live)
+})
+
+test('closing an idle day persists its survivors and a later goal change leaves that date alone',async t=>{
+  const store=await fixture(t), day=store.entryFor()
+  recordEdit(day,'rain ',1)
+  store.mark(null,day)
+  assert.ok(await store.flush())
+  await store.finishDay(day)
+  const other=await tab(t), reopened=other.entryFor()
+  assert.deepEqual(reopened.survivors,day.live)
+  await other.setGoal(1)
+  assert.equal(other.goal,1)
+  assert.equal(reopened.goal,750)
+  assert.equal(done(reopened),false)
+  assert.deepEqual((await tab(t)).entryFor(),reopened)
 })

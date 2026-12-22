@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import './dom.mjs'
 import { createEditor, plainText, renderLine, splitMarkdown, type Editor } from '../src/editor.ts'
-import { combineChapters, markdown, htmlDocument, renderMarkdown } from '../src/markdown.ts'
-import { countWords } from '../src/journal.ts'
+import { combineChapters, lexMarkdown, markdown, htmlDocument, orderedMarker, renderMarkdown } from '../src/markdown.ts'
+import { blankEntry, countWords, dailyCount, recordEdit, recordImport, vocabularyWords } from '../src/journal.ts'
+import { wordContent } from '../src/docx-content.ts'
 import { isRecord } from '../src/types.ts'
+import { roundTrip } from './export.ts'
+
+Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})
 
 function editor(t: TestContext, source: string, ask?: Parameters<typeof createEditor>[0], chapters?: string[]) {
   const ed = createEditor(ask, chapters)
@@ -82,6 +86,30 @@ function clipboard(ed: Editor, action: 'cut' | 'paste' | 'copy', source?: string
   return clipboardData
 }
 
+test('a repeated composition start and trailing native input still commit once', async t => {
+  const ed = editor(t, 'Start '), words: (string | null)[] = []
+  ed.addEventListener('input', ev => words.push(ev.data))
+  ed.setSelectionRange(ed.value.length)
+  ed.dispatchEvent(new window.Event('compositionstart'))
+  const waiting = ed.composition
+  assert.ok(waiting)
+  ed.dispatchEvent(new window.Event('compositionstart'))
+  assert.equal(ed.composition, waiting)
+  const node = selection().focusNode
+  assert.ok(node instanceof Text)
+  node.appendData('夜')
+  selection().collapse(node, node.length)
+  ed.dispatchEvent(new InputEvent('input', {inputType:'insertCompositionText', data:'夜', isComposing:true}))
+  ed.dispatchEvent(Object.assign(new window.Event('compositionend'), {data:'夜'}))
+  ed.dispatchEvent(new InputEvent('input', {inputType:'insertFromComposition', data:'夜'}))
+  assert.equal(ed.composition, undefined)
+  await waiting
+  assert.deepEqual(words, ['夜'])
+  assert.equal(ed.value, 'Start 夜')
+  ed.undo()
+  assert.equal(ed.value, 'Start ')
+})
+
 test('replacement typing across formatting and link boundaries keeps the surviving style', t => {
   const ed = editor(t, '')
   for (const [span, leftover, tag] of [
@@ -107,6 +135,36 @@ test('replacement typing across formatting and link boundaries keeps the survivi
   type(ed, 'X')
   assert.equal(ed.value, '*one*X*more*')
   assert.equal(ed.textContent, 'oneXmore')
+})
+
+test('Mac Control shortcuts leave system caret navigation to the editor', t => {
+  const ed = editor(t, 'Start')
+  ed.setSelectionRange(0, ed.value.length)
+  for (const key of ['b', 'i', 'k', 'y', 'z']) {
+    const event = new KeyboardEvent('keydown', {key, ctrlKey:true, bubbles:true, cancelable:true})
+    ed.dispatchEvent(event)
+    assert.equal(event.defaultPrevented, false, key)
+  }
+  assert.equal(ed.value, 'Start')
+  shortcut(ed, 'b')
+  assert.equal(ed.value, '**Start**')
+})
+
+test('Return on an empty asterisk list item exits the list without adding a scene break', t => {
+  const ed = editor(t, '* apple')
+  const day = {...blankEntry('2026-12-21'), text:ed.value}
+  recordImport(day)
+  ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
+  ed.setSelectionRange(ed.value.length)
+  enter(ed)
+  assert.equal(ed.value, '* apple\n* ')
+  enter(ed)
+  ed.insertText('Next paragraph.')
+  assert.equal(ed.value, '* apple\n\nNext paragraph.')
+  assert.deepEqual(vocabularyWords(day), ['Next','paragraph'])
+  assert.equal(dailyCount(day), 2)
+  assert.match(markdown(ed.value), /<\/ul>\s*<p[^>]*>Next paragraph\.<\/p>/)
+  assert.equal(ed.querySelector('.break'), null)
 })
 
 test('a deleted link label keeps its destination through a chapter split or Enter', t => {
@@ -180,6 +238,133 @@ test('a multiline span stays together on split and balanced on deletion', t => {
   select(ed, 'bold')
   type(ed, null)
   assert.equal(ed.value, 'A \n**word** here')
+})
+
+function enter(ed: Editor) {
+  ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'insertParagraph', cancelable:true}))
+}
+
+test('double Enter ends every list marker, including quoted and indented asterisks', t => {
+  const ed = editor(t, '')
+  for (const prefix of ['', '  ', '> ', '> > ', '>   ']) {
+    for (const marker of ['*', '-', '+', '3.', '3)', '- [x]']) {
+      const line = prefix + marker + ' First'
+      ed.value = line
+      ed.setSelectionRange(line.length)
+      enter(ed)
+      assert.equal(ed.value, line + '\n' + prefix + marker.replace('3', '4').replace('[x]', '[ ]') + ' ')
+      enter(ed)
+      ed.insertText('Next.')
+      assert.equal(ed.value, line + '\n\nNext.', line)
+      ed.value = roundTrip(ed.value)
+      assert.equal(countWords(ed.value), 2)
+      for (const html of [markdown(ed.value), htmlDocument('Title', ed.value)]) {
+        const body = new DOMParser().parseFromString(html, 'text/html').body
+        assert.equal(body.querySelector('hr'), null)
+        assert.equal(body.lastElementChild?.localName, 'p')
+        assert.equal(body.lastElementChild?.textContent, 'Next.')
+      }
+      assert.deepEqual(wordContent(ed.value).chapters[0]?.blocks.map(b => b.kind), ['list','body'])
+    }
+  }
+  for (const source of ['Before\n* ', '* First\n*', '```\n* First\n* ']) {
+    ed.value = source
+    ed.setSelectionRange(source.length)
+    enter(ed)
+    assert.equal(ed.value, source + '\n')
+  }
+})
+
+test('Enter after item 999 adds no prose number or daily credit', t => {
+  for (const line of ['999. Ready', '999) Ready']) {
+    const ed = editor(t, ''), day = blankEntry('2026-12-21')
+    ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
+    ed.insertText(line)
+    assert.equal(dailyCount(day), 1)
+    enter(ed)
+    assert.equal(dailyCount(day), 1)
+    assert.equal(ed.value, line + '\n')
+    assert.equal(countWords(roundTrip(ed.value)), 1)
+  }
+})
+
+test('rich paste numbers each ordered list from its own start and explicit values', t => {
+  const ed = editor(t, '')
+  const clip = new DataTransfer()
+  clip.setData('text/plain', 'First\nSecond\nThird\nFourth\nFifth\nSixth\nSeventh')
+  clip.setData('text/html', '<ol><li><i>First</i></li><li>Second</li><li>Third' +
+    '<ol start="7"><li>Fourth</li><li value="12">Fifth</li><li>Sixth</li></ol></li><li>Seventh</li></ol>')
+  ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData:clip, cancelable:true}))
+  assert.equal(ed.value, '1. *First*\n\n2. Second\n\n3. Third\n\n   7. Fourth\n\n   12. Fifth\n\n   13. Sixth\n\n4. Seventh')
+  ed.value = roundTrip(ed.value)
+  assert.equal(countWords(ed.value), 7)
+  const body = new DOMParser().parseFromString(markdown(ed.value), 'text/html').body
+  assert.deepEqual(Array.from(body.querySelectorAll('li'), li => li.value), [1, 2, 3, 7, 12, 13, 4])
+  assert.equal(body.querySelectorAll('ol ol li').length, 3)
+  assert.deepEqual(wordContent(ed.value).chapters[0]?.blocks.map(b => b.kind === 'list' && b.runs[0]?.text),
+    ['1. ', '2. ', '3. ', '7. ', '12. ', '13. ', '4. '])
+})
+
+test('pasting a rendered list preserves the explicit marker exactly once', t => {
+  const ed = editor(t, '')
+  const source = '003) *First*\n\n7) Last'
+  for (const text of ['003) First\n7) Last', 'First\nLast']) {
+    ed.value = ''
+    const clip = new DataTransfer()
+    clip.setData('text/plain', text)
+    clip.setData('text/html', markdown(source))
+    ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData:clip, cancelable:true}))
+    assert.equal(roundTrip(ed.value), source)
+  }
+})
+
+test('pasted ordered lists keep zero, empty markers and paragraph wrappers', t => {
+  const ed = editor(t, '')
+  const clip = new DataTransfer()
+  clip.setData('text/plain', 'Zero\n\nTwo')
+  clip.setData('text/html', '<ol start="0"><li><p>Zero</p></li><li></li><li>Two</li></ol>')
+  ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData:clip, cancelable:true}))
+  assert.equal(roundTrip(ed.value), '0. Zero\n\n1.\n\n2. Two')
+  assert.equal(countWords(ed.value), 2)
+})
+
+test('the parser, editor, Enter, paste, counts and exports agree on one to three digit markers', t => {
+  for (const [source, markers, next, words] of [
+    ['1. Rain\n2. Snow', ['1.', '2.'], '3. ', 2],
+    ['03) Rain\n17) Snow', ['03)', '17)'], '18) ', 2],
+    ['998. Rain\n999. Snow', ['998.', '999.'], '', 2],
+    ['999. Rain\n1000. Snow', ['999.'], '', 3],
+    ['1999. Rain\n2000. Snow', [], '', 4],
+    ['1968. We returned.', [], '', 3],
+    ['123456) We counted.', [], '', 3],
+    ['1989.', [], '', 1],
+    ['0001) Rain\n0002) Snow', [], '', 4],
+    ['1999. [x] Leave', [], '', 3],
+    ['123456789. Rain\n123456790. Snow', [], '', 4],
+    ['2.5 hours', [], '', 3],
+  ] as const) {
+    const ed = editor(t, source), lines = source.split('\n')
+    assert.deepEqual(lines.map(orderedMarker).filter(Boolean), markers, source)
+    const items = lexMarkdown(source).flatMap(token => token.type === 'list' ? token.items : [])
+    assert.deepEqual(items.map(item => orderedMarker(item.raw)), markers, source)
+    assert.deepEqual(Array.from(ed.querySelectorAll('.bullet'), el => el.textContent.trim()), markers, source)
+    assert.equal(countWords(source), words, source)
+    const file = roundTrip(source)
+    assert.equal(countWords(file), words, file)
+    assert.equal(markdown(file), markdown(source), source)
+    const doc = wordContent(file).chapters[0]?.blocks
+    assert.deepEqual(doc?.flatMap(b => b.kind === 'list' ? [b.runs[0]?.text.trim()] : []), markers, file)
+    ed.setSelectionRange(0, source.length)
+    const clip = clipboard(ed, 'copy')
+    ed.value = ''
+    ed.setSelectionRange(0)
+    ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData:clip, cancelable:true}))
+    assert.equal(ed.value, source)
+    assert.equal(countWords(ed.value), words)
+    enter(ed)
+    assert.equal(ed.value, source + '\n' + next)
+    assert.equal(countWords(ed.value), words)
+  }
 })
 
 test('Enter and deletion keep emphasis balanced on either side of a line break', t => {
@@ -704,6 +889,29 @@ test('shortcut and collapsed references keep their destination after a label cha
   }
 })
 
+for (const label of ['[red sky]', '[red sky][]']) test('deleting red keeps sky’s original credit in ' + label, t => {
+  const ed = editor(t, ''), day = blankEntry('2026-12-21')
+  ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
+  ed.insertText('I saw ' + label + ' today.\n\n[red sky]: https://example.org')
+  assert.equal(dailyCount(day), 5)
+  const original = day.ids?.[0]?.[0], sky = day.text.indexOf('sky')
+  select(ed, 'red')
+  type(ed, null)
+  function check() {
+    assert.match(day.text, /\[sky\]\[red sky\]/)
+    assert.equal(dailyCount(day), 4)
+    assert.deepEqual(vocabularyWords(day), ['I', 'saw', 'sky', 'today'])
+    assert.ok(original && day.live?.[original]?.includes(sky))
+    const id = day.text.indexOf('[red sky]')
+    assert.ok(day.origins?.some(([a, b, kind]) => a <= id && b >= id + '[red sky]'.length && kind === 'pasted'))
+  }
+  check()
+  ed.undo()
+  assert.equal(dailyCount(day), 5)
+  ed.redo()
+  check()
+})
+
 test('starting bold at the caret inside a shortcut preserves the style and reference ID', t => {
   const ed = editor(t, '')
   const tail = '.\n\n[map]: https://example.org'
@@ -794,5 +1002,85 @@ test('cutting from quoted code into prose keeps the fence balanced on internal p
     other.dispatchEvent(new ClipboardEvent('paste', {clipboardData:cut, cancelable:true}))
     assert.equal(other.querySelector('.code')?.textContent, prefix + 'world')
     assert.match(markdown(other.value), /After words\./)
+  }
+})
+
+test('Select All includes hidden heading and quote prefixes for copy, replacement and undo', t => {
+  for (const prefix of ['## Heading', '> Quote', '## **Title**']) {
+    const text = prefix + '\n\nA **word**.'
+    const ed = editor(t, text)
+    const day = {...blankEntry('2026-12-21'), text}
+    ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
+    ed.setSelectionRange(text.length)
+    shortcut(ed, 'a')
+    assert.equal(copiedMarkdown(clipboard(ed, 'copy')), text)
+    type(ed, 'New')
+    assert.equal(day.text, 'New')
+    assert.deepEqual(day.origins, [[0,3,'typed',day.date]])
+    ed.undo()
+    assert.equal(day.text, text)
+    assert.deepEqual(day.origins, [[0,text.length,'legacy']])
+  }
+})
+
+test('refocusing after a tool restores the saved selection even if the browser created a new caret', t => {
+  const ed = editor(t, 'One two three')
+  ed.setSelectionRange(4, 7)
+  ed.blur()
+  const first = ed.firstChild
+  assert.ok(first)
+  selection().collapse(first, 0)
+  document.dispatchEvent(new window.Event('selectionchange'))
+  ed.focus()
+  ed.insertText('four')
+  assert.equal(ed.value, 'One four three')
+})
+
+test('pending IME styles use the committed range, preserving undo, redo and word origins', t => {
+  const text = 'Hello again', day = {...blankEntry('2026-12-21'), text}
+  const ed = editor(t, text)
+  ed.addEventListener('input', ev => recordEdit(day, ed.value, 1, 0, ev.inputType, ev.data, ed.selectionBeforeInput))
+  ed.setSelectionRange(6)
+  shortcut(ed, 'b')
+  shortcut(ed, 'i')
+  const node = selection().focusNode
+  assert.ok(node instanceof Text)
+  const compose = (data: string) => {
+    ed.dispatchEvent(new window.Event('compositionstart'))
+    for (const part of ['東', data]) {
+      node.data = 'Hello ' + part + 'again'
+      selection().collapse(node, 6 + part.length)
+      ed.dispatchEvent(new InputEvent('input', {inputType:'insertCompositionText', data:part, isComposing:true}))
+    }
+    ed.dispatchEvent(Object.assign(new window.Event('compositionend'), {data}))
+  }
+  compose('')
+  assert.equal(ed.value, text)
+  compose('東京 ')
+  ed.dispatchEvent(new InputEvent('input', {inputType:'insertFromComposition', data:'東京 '}))
+  const styled = 'Hello ***東京*** again'
+  assert.equal(day.text, styled)
+  assert.equal(ed.querySelector('strong em')?.textContent, '東京')
+  assert.equal(ed.selectionStart, styled.indexOf('again'))
+  assert.equal(dailyCount(day), 3)
+  const origins = day.origins
+  assert.deepEqual(origins?.filter(run => run[2] === 'legacy').map(([a,b]) => styled.slice(a,b)), ['Hello ', 'again'])
+  const ids = day.ids
+  ed.undo()
+  assert.equal(day.text, text)
+  ed.redo()
+  assert.equal(day.text, styled)
+  assert.deepEqual(day.origins, origins)
+  assert.deepEqual(day.ids, ids)
+})
+
+test('paragraphs, headings, lists and table cells choose their own direction', t => {
+  const text = 'English.\n\nשלום.\n\n## שלום!\n\n- שלום?\n\n| Hello | שלום |\n| --- | --- |\n| שלום | Hello |'
+  const ed = editor(t, text)
+  assert.ok(Array.from(ed.children).every(line => line.getAttribute('dir') === 'auto'))
+  for (const html of [markdown(text), htmlDocument('שלום', text)]) {
+    const blocks = new DOMParser().parseFromString(html, 'text/html').querySelectorAll('p,h1,h2,li,td,th')
+    assert.ok(blocks.length >= 8)
+    for (const block of blocks) assert.equal(block.getAttribute('dir'), 'auto', block.outerHTML)
   }
 })

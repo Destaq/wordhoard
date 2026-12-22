@@ -2,12 +2,13 @@ import Foundation
 import os
 
 enum JournalError: LocalizedError {
-    case invalid, database, privateHome, publicHome, goalChanged, differentJournal
+    case invalid, database, readOnly, privateHome, publicHome, goalChanged, differentJournal
 
     var errorDescription: String? {
         switch self {
         case .invalid: "Invalid JSON, date or field values."
-        case .database: "Could not read or write the local files."
+        case .database: "Wordhoard couldn’t read or write the local files."
+        case .readOnly: "journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard."
         case .privateHome: "The journal directory must be private (mode 700)."
         case .publicHome: "Choose a private WORDS_HOME outside public/."
         case .goalChanged: "The daily goal changed. Try again to use the new goal."
@@ -19,14 +20,15 @@ enum JournalError: LocalizedError {
 struct Journal: Sendable {
     let home: URL
     let journalID: String
-    private let moved: OSAllocatedUnfairLock<Bool>
     private let path: String
     private let protectedBackups: Set<String>
+    private let backups = Backups()
 
     private struct Import {
         let db: SQLite
         let next: Int
         let total: Int
+        let version: Int
         let expiry: UUID
     }
     private let imports = OSAllocatedUnfairLock(uncheckedState: [String: Import]())
@@ -59,8 +61,7 @@ struct Journal: Sendable {
         return path
     }
 
-    init(home: URL, publicRoot: URL, moved: Bool = false) throws {
-        self.moved = OSAllocatedUnfairLock(initialState: moved)
+    init(home: URL, publicRoot: URL) throws {
         let home = try Self.checkedHome(home, publicRoot: publicRoot)
         let files = FileManager.default
         try files.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -106,6 +107,13 @@ struct Journal: Sendable {
 
     private static let identityQuery = "SELECT value FROM settings WHERE name='journalId'"
 
+    // Legacy pages can receive writing from a merged book before their first edit.
+    private static let openDay = """
+        (json_type(body,'$.tokens')='text' OR CASE WHEN json_type(body,'$.manuscripts')='object'
+         THEN json_remove(json_extract(body,'$.manuscripts'),'$.legacy')<>'{}' END)
+        AND json_type(body,'$.survivors') IS NULL
+        """
+
     private static func createSchema(_ db: SQLite) throws -> String {
         try db.createSchema("""
             CREATE TABLE IF NOT EXISTS entries (
@@ -129,6 +137,10 @@ struct Journal: Sendable {
                 id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
                 PRIMARY KEY (id,revision)
             );
+            CREATE INDEX IF NOT EXISTS open_credit_days ON entries(day) WHERE \(openDay);
+            CREATE INDEX IF NOT EXISTS page_origins ON entries(day,
+                json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins')))
+                WHERE json_type(body,'$.ids')='object';
             CREATE INDEX IF NOT EXISTS revisions_time
                 ON revisions(day,revision,json_extract(body,'$.updatedAt'));
             CREATE INDEX IF NOT EXISTS project_revisions_time
@@ -171,17 +183,34 @@ struct Journal: Sendable {
         return goal
     }
 
-    func settings(includeNotice: Bool = false) throws -> Record {
-        var result = Record()
-        result["goal"] = try readSnapshot(configuredGoal)
-        if includeNotice {
-            let show = moved.withLock { pending in
-                defer { pending = false }
-                return pending
-            }
-            if show { result["moved"] = true }
+    func settings() throws -> Record {
+        try readSnapshot { db in
+            var settings = Record()
+            settings["goal"] = try configuredGoal(db)
+            let badges = try earned(db)
+            if !badges.isEmpty { settings["earned"] = badges }
+            return settings
         }
-        return result
+    }
+
+    private func earned(_ db: SQLite) throws -> Record {
+        let sql = "SELECT json_group_object(substr(name,7),value) FROM settings WHERE name GLOB 'badge:*'"
+        return try Self.earnedData(decode(db.scalar(sql) ?? "{}"))
+    }
+
+    private func addBadges(_ db: SQLite, _ records: Any?, table: String = "settings") throws {
+        // The first date survives a concurrent writer, a recount or a restore.
+        let badges = try Self.earnedData(records)
+        try db.run("INSERT OR IGNORE INTO \(table)(name,value) SELECT 'badge:' || key,value FROM json_each(?)",
+                   [encode(badges)])
+    }
+
+    func saveBadges(_ raw: Any) throws -> Record {
+        guard let raw = raw as? Record else { throw JournalError.invalid }
+        return try write { db, _ in
+            try addBadges(db, raw["earned"])
+            return (200, ["earned": try earned(db)])
+        }.1
     }
 
     // Read the identity and the requested data from the same SQLite snapshot.
@@ -193,12 +222,24 @@ struct Journal: Sendable {
         }
     }
 
-    private func write<T>(_ connection: SQLite? = nil, _ action: (SQLite) throws -> T) throws -> T {
+    private func write(_ connection: SQLite? = nil,
+                       _ action: (SQLite, () throws -> Void) throws -> (Int, Record)) throws -> (Int, Record) {
+        if let file = try DataFolder.info(URL(filePath: path)), file.st_mode & S_IWUSR == 0 { throw JournalError.readOnly }
         let db = try connection ?? SQLite(path)
         return try db.transaction {
             try DataFolder.checkJournalSchema(db, at: path, opening: false)
             try checkIdentity(db)
-            return try action(db)
+            // An import can change several tables. Attempt one snapshot before
+            // the first change, even if damaged data prevents its publication.
+            var attempted = false, warning: String?
+            var (status, response) = try action(db) {
+                guard !attempted else { return }
+                attempted = true
+                do { warning = try snapshot(db) }
+                catch let damage as Backups.Damage { warning = damage.warning }
+            }
+            response["backupWarning"] = warning
+            return (status, response)
         }
     }
 
@@ -216,12 +257,12 @@ struct Journal: Sendable {
         let goal = try Self.integer(raw["goal"], 100_000, minimum: 1)
         let dated = raw["date"] != nil || raw["revision"] != nil
         let day = try dated ? Self.day(raw["date"]) : Self.today
-        let revision = try dated ? Self.integer(raw["revision"], (1 << 53) - 2) : 0
-        return try write { db in
+        let revision = try dated ? Self.integer(raw["revision"], Self.maxRevision) : 0
+        return try write { db, snapshot in
             var entry = try currentEntry(db, day)
             guard revision == (entry?["revision"] as? Int ?? 0) else { return (409, ["entry": entry ?? NSNull()]) }
-            if var updated = entry, updated["goal"] as? Int != goal {
-                try snapshot(db)
+            if var updated = entry, updated["survivors"] == nil, updated["goal"] as? Int != goal {
+                try snapshot()
                 // A peak may still earn the new goal, but its timing is unknown.
                 updated["goal"] = goal
                 updated["completedAt"] = NSNull()
@@ -241,7 +282,7 @@ struct Journal: Sendable {
         var rows = [Record]()
         try db.run(sql, values) { json in
             let record = try self.decode(json)
-            rows.append(try entries ? Self.entry(record) : record)
+            rows.append(try entries ? Self.storedEntry(record) : record)
         }
         return rows
     }
@@ -257,7 +298,7 @@ struct Journal: Sendable {
         let sql = "SELECT body FROM \(table) WHERE \(column)=?"
         let rows = try selection.map { try records(db, sql + " AND revision=?", [key, $0], entries: !project) }
             ?? records(db, sql + " ORDER BY revision DESC", [key], entries: !project)
-        return [project ? "projects" : "entries": rows]
+        return [project ? "projects" : "entries": try project ? rows.map { try Self.project($0, id: key, stored: true) } : rows]
     }
 
     func read(_ day: String? = nil, selection: String? = nil) throws -> Record {
@@ -275,24 +316,51 @@ struct Journal: Sendable {
         if let id {
             return try readSnapshot { try history($0, Self.identifier(id), selection: selection, project: true) }
         }
-        return ["projects": try readSnapshot(allProjects)]
-    }
-
-    private func allProjects(_ db: SQLite) throws -> [Record] {
-        let projects = try records(db, "SELECT body FROM projects")
-        return projects.sorted { ($0["updatedAt"] as? Int ?? 0) > ($1["updatedAt"] as? Int ?? 0) }
+        return try readSnapshot { db in
+            var result = Record(), projects = [Record]()
+            try db.run("SELECT json_object('key',id,'book',json(body)) FROM projects") { body in
+                let row = try self.decode(body)
+                guard let book = row["book"] as? Record, let key = row["key"] as? String, book["id"] as? String == key else {
+                    result["backupWarning"] = "A manuscript has a damaged ID. Wordhoard left it unopened."
+                    return
+                }
+                projects.append(try Self.storedProject(book))
+            }
+            result["projects"] = projects.sorted { ($0["updatedAt"] as? Int ?? 0) > ($1["updatedAt"] as? Int ?? 0) }
+            return result
+        }
     }
 
     private func allDrafts(_ db: SQLite) throws -> [Record] {
         // A save inserts drafts in manuscript order. Keep that order for ties
         // in history and in backups, which import replays in array order.
-        try records(db, "SELECT body FROM day_drafts ORDER BY day,projectId,rowid")
+        var drafts = [Record]()
+        try Backups.Section.dayDrafts.read(db) { drafts.append($0) }
+        return drafts
+    }
+
+    private func backupSettings(_ db: SQLite) throws -> Record {
+        var result: Record = ["version": 2]
+        result["goal"] = try Backups.checked("daily goal") {
+            try configuredGoal(db).map { try Self.integer($0, 100_000, minimum: 1) }
+        }
+        let badges = try Backups.checked("badge record") { try earned(db) }
+        if !badges.isEmpty { result["earned"] = badges }
+        return result
     }
 
     func backup() throws -> Record {
         // A concurrent save must appear in every section or in none of them.
         try readSnapshot { db in
-            try ["entries": allEntries(db), "projects": allProjects(db), "dayDrafts": allDrafts(db)]
+            var result = try backupSettings(db)
+            for section in [Backups.Section.entries, .projects, .dayDrafts, .revisions, .projectRevisions] {
+                var rows = [Record]()
+                try section.read(db) { rows.append($0) }
+                if section == .entries { rows.reverse() }
+                if section == .projects { rows.sort { ($0["updatedAt"] as? Int ?? 0) > ($1["updatedAt"] as? Int ?? 0) } }
+                result[section.rawValue] = rows
+            }
+            return result
         }
     }
 
@@ -301,69 +369,53 @@ struct Journal: Sendable {
             return ["dayDrafts": try readSnapshot(allDrafts)]
         }
         var chapters = try readSnapshot { db in
-            try records(db, "SELECT body FROM day_drafts WHERE day=? ORDER BY projectId,rowid", [Self.day(day)])
+            try records(db, """
+                SELECT body FROM day_drafts WHERE day=? AND chapterId<>'' AND json_extract(body,'$.kind') IS NOT 'removal'
+                ORDER BY projectId,rowid
+                """, [Self.day(day)]).compactMap(Self.storedDraft)
         }
         for i in chapters.indices { chapters[i]["date"] = nil }
         chapters.sort { ($0["updatedAt"] as? Int ?? 0) < ($1["updatedAt"] as? Int ?? 0) }
         return ["chapters": chapters]
     }
 
-    // Stream the pre-change rows under the writer lock. Only publish the
-    // complete, synced file. A failed backup must abort the pending change.
-    private func snapshot(_ db: SQLite) throws {
-        let files = FileManager.default
-        let folder = home.appending(component: "backups")
-        let target = folder.appending(component: Self.today + ".json")
-        guard (try? files.destinationOfSymbolicLink(atPath: folder.path)) == nil,
-              (try? files.destinationOfSymbolicLink(atPath: target.path)) == nil
-        else { throw JournalError.database }
-        guard !files.fileExists(atPath: target.path),
-              try db.scalar("SELECT 1 FROM entries UNION ALL SELECT 1 FROM projects UNION ALL SELECT 1 FROM day_drafts LIMIT 1") != nil
-        else { return }
-
-        guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { throw JournalError.database }
-        let temporary = folder.appending(component: UUID().uuidString)
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { throw JournalError.database }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? files.removeItem(at: temporary) }
-        func write(_ string: String) throws { try file.write(contentsOf: Data(string.utf8)) }
-        func section(_ prefix: String, _ query: String) throws {
-            try write(prefix)
-            var first = true
-            try db.run(query) { body in
-                if !first { try write(",") }
-                try write(body)
-                first = false
-            }
-        }
-        try section(#"{"entries":["#, "SELECT body FROM entries ORDER BY day")
-        try section(#"],"projects":["#, "SELECT body FROM projects ORDER BY id")
-        if try db.scalar("SELECT 1 FROM day_drafts LIMIT 1") != nil {
-            try section(#"],"dayDrafts":["#, "SELECT body FROM day_drafts ORDER BY day,projectId,rowid")
-        }
-        try write("]}\n")
-        try file.synchronize()
-        try file.close()
-        guard rename(temporary.path, target.path) == 0 else { throw JournalError.database }
-
-        let copies = try DataFolder.backupFiles(folder).filter { !protectedBackups.contains($0) }
-        for old in copies.dropLast(14) {
-            guard unlink(folder.appending(component: old).path) == 0 else { throw JournalError.database }
+    // Keep the daily pre-change snapshot small. Full exports also include
+    // revision history. Both use the same checks on stored rows and settings.
+    private func snapshot(_ db: SQLite) throws -> String? {
+        try backups.publish(db, in: home.appending(component: "backups"), day: Self.today, protected: protectedBackups) {
+            try encode(backupSettings(db))
         }
     }
 
     private func currentEntry(_ db: SQLite, _ day: String) throws -> Record? {
-        try db.scalar("SELECT body FROM entries WHERE day=?", [day]).map { try Self.entry(decode($0)) }
+        guard let body = try db.scalar("SELECT body FROM entries WHERE day=?", [day]) else { return nil }
+        let entry = try Self.storedEntry(decode(body))
+        // Closing a day and changing its goal write by the stored date.
+        guard entry["date"] as? String == day else { throw JournalError.invalid }
+        return entry
     }
 
     private func stale(_ record: Record, _ current: Record?) -> Bool {
         (record["revision"] as? Int) != (current?["revision"] as? Int ?? 0)
     }
 
+    private func replay(_ db: SQLite, _ key: String, _ raw: Record, _ current: Record?, _ activity: Record? = nil) throws -> Bool {
+        guard let token = try? Self.identifier(raw["saveId"]), let revision = raw["revision"] as? Int,
+              current?["revision"] as? Int == revision + 1 else { return false }
+        if let page = raw["activity"] as? Record, let before = page["revision"] as? Int,
+           activity?["revision"] as? Int != before + 1 { return false }
+        return try db.scalar("SELECT value FROM settings WHERE name=?", ["save:" + key]) == token
+    }
+
+    private func rememberSave(_ db: SQLite, _ key: String, _ raw: Record) throws {
+        if let token = try? Self.identifier(raw["saveId"]) {
+            try db.run("INSERT OR REPLACE INTO settings VALUES (?,?)", ["save:" + key, token])
+        }
+    }
+
     private func savedVersion(_ record: inout Record) throws -> String {
         guard let revision = record["revision"] as? Int else { throw JournalError.invalid }
-        record["revision"] = revision + 1
+        record["revision"] = try Self.integer(revision + 1, Self.maxRevision)
         record["updatedAt"] = Self.now
         return try encode(record)
     }
@@ -404,22 +456,65 @@ struct Journal: Sendable {
                 else { return (current[key] == nil) != (entry[key] == nil) }
                 return !old.utf8.elementsEqual(new.utf8)
             }
-            if changed("text") || changed("title") { try archive(db, current, key: day) }
+            if changed("text") || changed("title") || current["origins"] as? NSArray != entry["origins"] as? NSArray ||
+               current["ids"] as? NSDictionary != entry["ids"] as? NSDictionary {
+                try archive(db, current, key: day)
+            }
         }
         try db.run("INSERT OR REPLACE INTO entries (day,body) VALUES (?,?)", [day, savedVersion(&entry)])
     }
 
     func save(_ day: String, _ raw: Any) throws -> (Int, Record) {
         guard let raw = raw as? Record else { throw JournalError.invalid }
-        var entry = try Self.entry(raw, on: day, requireRevision: true)
-        return try write { db in
+        let (entry, repaired) = try Self.saveEntry(raw, on: day)
+        return try write { db, snapshot in
             let current = try currentEntry(db, day)
-            if stale(entry, current) { return (409, ["entry": current ?? NSNull()]) }
+            if stale(entry, current) {
+                if var current, try replay(db, day, raw, current) {
+                    current["settled"] = true
+                    return (200, current)
+                }
+                return (409, ["entry": current ?? NSNull()])
+            }
             if let goal = try changedGoal(db, raw, entry, current) { return (412, ["goal": goal]) }
-            try snapshot(db)
-            try writeEntry(db, &entry, current)
-            return (200, entry)
+            try snapshot()
+            let result = try settleSave(db, entry, current, repaired: repaired)
+            var page = result.page ?? entry
+            try writeEntry(db, &page, current)
+            try rememberSave(db, day, raw)
+            if result.changed { page["settled"] = true }
+            return (200, page)
         }
+    }
+
+    private static let draftAdjustments = ["editGrowth", "joinedCuts", "joinedRewrites", "nonWriting", "remainingImport",
+                                           "movedEntered", "movedGrowth"]
+
+    private func draftLedger(_ chapter: Record, _ day: String) -> [String: Int] {
+        guard let credit = chapter["credit"] as? Record, credit["date"] as? String == day else { return [:] }
+        guard !(chapter["origins"] is [Any]), let entered = credit["entered"] as? Int, let growth = credit["growth"] as? Int else {
+            guard let words = draftWords(chapter, day) else { return [:] }
+            var ledger = ["chapterWords": words]
+            ledger["activity"] = credit["activity"] as? Int
+            return ledger
+        }
+        var ledger = ["entered": entered, "growth": growth]
+        for key in Self.draftAdjustments {
+            ledger[key] = credit[key] as? Int
+        }
+        // Translate old split and join snapshots to offsets from the one ledger.
+        if let originalEntered = credit["chapterEntered"] as? Int, let originalGrowth = credit["chapterGrowth"] as? Int,
+           credit["movedEntered"] == nil, credit["movedGrowth"] == nil {
+            let movedEntered = entered - (ledger["nonWriting"] ?? 0) - originalEntered
+            let movedGrowth = growth - originalGrowth
+            if max(abs(movedEntered), abs(movedGrowth)) > Self.maxWords {
+                ledger["chapterWords"] = draftWords(chapter, day)
+            } else {
+                if movedEntered != 0 { ledger["movedEntered"] = movedEntered }
+                if movedGrowth != 0 { ledger["movedGrowth"] = movedGrowth }
+            }
+        }
+        return ledger
     }
 
     private func writeDraft(_ db: SQLite, _ draft: Record) throws {
@@ -427,87 +522,388 @@ struct Journal: Sendable {
                    [draft.field("date"), draft.field("projectId"), draft.field("chapterId"), encode(draft)])
     }
 
+    // A restored version can undo a split or join without carrying the
+    // forward operation's metadata. Compare each surviving chapter and
+    // its adjacent fragments independently of unrelated edits.
+    private func movedBoundaries(_ before: [Record], _ after: [Record], _ edited: Set<String>) throws -> Set<String> {
+        let shared = try Set(before.map { try $0.field("id") }).intersection(after.map { try $0.field("id") })
+        func groups(_ chapters: [Record]) throws -> [String: [Record]] {
+            var result = [String: [Record]](), head: String?
+            for chapter in chapters {
+                let key = try chapter.field("id")
+                if shared.contains(key) { head = key }
+                if let head { result[head, default: []].append(chapter) }
+            }
+            return result
+        }
+        func prose(_ group: [Record]) throws -> String {
+            // Splitting consumes the ornament line. Match isSceneBreak in src/markdown.ts.
+            let scene = #"(?m)^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|#(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+)[ \t]*\r?$"#
+            let text = try group.map { try $0.field("text") }.joined(separator: "\n")
+            return text.replacingOccurrences(of: scene, with: "", options: .regularExpression)
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let previous = try groups(before)
+        var structural = Set<String>()
+        for (key, group) in try groups(after) {
+            guard let old = previous[key], old.count != group.count, try prose(old).utf8.elementsEqual(prose(group).utf8) else { continue }
+            structural.formUnion(try group.map { try $0.field("id") })
+            if try old.contains(where: { try edited.contains($0.field("id")) }) { structural.remove(key) }
+        }
+        return structural
+    }
+
+    private func writeDrafts(_ db: SQLite, _ day: String, _ project: Record, _ current: Record?,
+                             _ selected: Set<String>, _ size: Int?, replace: Bool, joined: String?) throws {
+        let id = try project.field("id")
+        let chapters = project["chapters"] as? [Record] ?? []
+        var prior = [String: Record](), structural = Set<String>()
+        let before = current?["chapters"] as? [Record] ?? []
+        for chapter in before {
+            prior[try chapter.field("id")] = chapter
+        }
+
+        if replace, current != nil {
+            let removed = Set(prior.keys).subtracting(try chapters.map { try $0.field("id") })
+            // Keep a real edit's date even if a later title change replaces the copy.
+            let rows = try records(db, """
+                SELECT json_object('id',chapterId,'kind',json_extract(body,'$.kind')) FROM day_drafts
+                WHERE day=? AND projectId=? AND json_valid(body)
+                """, [day, id])
+            let dated = Set(try rows.map { try $0.field("id") })
+            let edited = Set(try rows.filter { $0["kind"] is NSNull }.map { try $0.field("id") })
+            if let joined {
+                guard removed == [joined], selected.isSubset(of: prior.keys) else { throw JournalError.invalid }
+                let pair = selected.union(removed)
+                // Even an untouched chapter can bring a shared definition
+                // into the survivor. Keep its new text for later references.
+                if pair.isDisjoint(with: dated),
+                   !pair.contains(where: { (prior[$0]?["text"] as? String)?.contains("]:") == true }) { return }
+                if pair.isDisjoint(with: edited) { structural = selected }
+            } else {
+                for chapter in chapters {
+                    let key = try chapter.field("id")
+                    if let before = prior[key], try before.field("text").utf8.elementsEqual(chapter.field("text").utf8) {
+                        structural.insert(key)
+                    }
+                    if prior[key] == nil, let split = chapter["split"] as? Record, split["date"] as? String == day {
+                        structural.insert(key)
+                        structural.insert(try split.field("from"))
+                    }
+                }
+                structural.formUnion(try movedBoundaries(before, chapters, edited))
+                structural.subtract(edited)
+            }
+            for key in removed {
+                try db.run("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId=? AND json_valid(body)", [day, id, key])
+            }
+        }
+
+        let words = draftWords(project, day)
+        let modern = project["frozen"] != nil
+        var removals = size == nil || modern ? [] : project["removedChapters"] as? [Record] ?? []
+        if modern, size != nil, selected.isEmpty {
+            // Modern books have no running deletion balances. A standalone
+            // deletion retires the live credit but keeps any readable draft.
+            let remaining = Set(try chapters.map { try $0.field("id") })
+            removals = try before.filter { try !remaining.contains($0.field("id")) }
+        }
+        // Today's real draft or a zero balance supersedes a restored total.
+        if let words, !selected.isEmpty || !removals.isEmpty || words == 0 {
+            try db.run("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId='' AND json_valid(body)", [day, id])
+        }
+        if selected.isEmpty, size == nil {
+            // Older clients sent no removal ledger. Preserve the dated prose
+            // and correct only the balances they actually saved.
+            let removed = Set(prior.keys).subtracting(try chapters.map { try $0.field("id") })
+            if !removed.isEmpty, let words {
+                for key in removed {
+                    try db.run("""
+                        UPDATE day_drafts SET body=json_set(body,'$.chapterWords',0)
+                        WHERE day=? AND projectId=? AND chapterId=? AND json_valid(body)
+                        """, [day, id, key])
+                }
+                try db.run("""
+                    UPDATE day_drafts SET body=json_set(body,'$.projectWords',CAST(? AS INTEGER))
+                    WHERE rowid=(SELECT rowid FROM day_drafts WHERE day=? AND projectId=? AND json_valid(body)
+                                 ORDER BY json_extract(body,'$.updatedAt') DESC,rowid DESC LIMIT 1)
+                    """, [String(words), day, id])
+            }
+            return
+        }
+
+        // A deletion keeps the last readable copy, if one exists. Otherwise
+        // record the balance alone. A restored split transfers both balances.
+        for removed in removals {
+            let key = try removed.field("id")
+            let ledger = modern ? ["chapterWords": 0] : draftLedger(removed, day)
+            guard let old = prior[key], modern || ledger["entered"] != nil else { continue }
+            let row = try db.scalar("""
+                SELECT CASE WHEN json_valid(body) THEN body ELSE '' END FROM day_drafts
+                WHERE day=? AND projectId=? AND chapterId=?
+                """, [day, id, key])
+            if row == "" { continue }
+            var draft: Record = try row.map(decode) ?? [
+                "date": day, "projectId": id, "chapterId": key, "kind": "removal",
+                "projectTitle": project.field("title"), "title": old.field("title"), "text": "",
+            ]
+            if row == nil, modern { draft["origins"] = [] }
+            for name in ["chapterOrder", "chapterWords", "activity", "entered", "growth"] + Self.draftAdjustments {
+                draft[name] = nil
+            }
+            for (name, value) in ledger { draft[name] = value }
+            draft["updatedAt"] = project["updatedAt"]
+            draft["projectSize"] = size
+            if let words { draft["projectWords"] = words }
+            try writeDraft(db, draft)
+        }
+        for chapter in chapters {
+            let key = try chapter.field("id")
+            let ledger = draftLedger(chapter, day)
+            // A reference definition can change another chapter's visible word count.
+            if !selected.contains(key) {
+                guard !ledger.isEmpty, let old = prior[key] else { continue }
+                let previous = draftLedger(old, day)
+                if previous == ledger || previous.isEmpty && ledger == ["chapterWords": 0] { continue }
+            }
+            var draft = try datedChapter(project, chapter, day, ledger: ledger)
+            draft["projectSize"] = size
+            if structural.contains(key) { draft["kind"] = "structure" }
+            if size != nil, ledger.isEmpty, draft["origins"] == nil {
+                draft["entered"] = 0
+                draft["growth"] = 0
+            }
+            try writeDraft(db, draft)
+        }
+    }
+
+    private func draftWords(_ source: Record, _ day: String) -> Int? {
+        guard let credit = source["credit"] as? Record, credit["date"] as? String == day,
+              let words = credit["words"] as? Int else { return nil }
+        if source["frozen"] != nil || source["origins"] is [Any] { return words }
+        if source["chapters"] == nil, let entered = credit["chapterEntered"] as? Int,
+           let growth = credit["chapterGrowth"] as? Int { return max(0, min(entered, growth)) }
+        let entered = (credit["entered"] as? Int ?? words) - (credit["nonWriting"] as? Int ?? 0)
+        return max(0, min(words, entered))
+    }
+
+    private func datedChapter(_ project: Record, _ chapter: Record, _ day: String, ledger: [String: Int]? = nil) throws -> Record {
+        var draft: Record = ledger ?? draftLedger(chapter, day)
+        draft["date"] = day
+        draft["projectId"] = try project.field("id")
+        draft["chapterId"] = try chapter.field("id")
+        draft["projectTitle"] = try project.field("title")
+        draft["title"] = try chapter.field("title")
+        draft["text"] = try chapter.field("text")
+        draft["typed"] = chapter["typed"]
+        draft["ids"] = chapter["ids"]
+        draft["joinedIds"] = chapter["joinedIds"]
+        if chapter["origins"] is [Any] {
+            draft["origins"] = chapter["origins"]
+            if draft["chapterWords"] == nil { draft["chapterWords"] = 0 }
+        }
+        draft["updatedAt"] = project["updatedAt"]
+        draft["projectWords"] = draftWords(project, day)
+        return draft
+    }
+
+    private func backfill(_ db: SQLite, _ current: Record, _ project: Record, _ today: String?) throws -> Bool {
+        // Old drafts saved only the prose. Capture the last available
+        // counters when their dates roll over, without replacing dated text.
+        func day(_ item: Record) -> String? { (item["credit"] as? Record)?["date"] as? String }
+        guard let before = current["chapters"] as? [Record], let after = project["chapters"] as? [Record]
+        else { throw JournalError.invalid }
+        let id = try current.field("id")
+        let bookDay = day(current)
+        let rolling = bookDay != nil && bookDay != today && bookDay != day(project)
+        var dates = [String: String]()
+        for chapter in after { dates[try chapter.field("id")] = day(chapter) }
+        var changed = false
+        for chapter in before {
+            guard let date = day(chapter), date != today else { continue }
+            let key = try chapter.field("id")
+            if date == dates[key] && !(rolling && date == bookDay) { continue }
+            let keys = [date, id, key]
+            let kind = try db.scalar("""
+                SELECT CASE WHEN json_valid(body) THEN coalesce(json_type(body,'$.entered'),json_type(body,'$.chapterWords'),'missing')
+                       ELSE 'damaged' END FROM day_drafts
+                WHERE day=? AND projectId=? AND chapterId=?
+                """, keys)
+            if kind == "damaged" { continue }
+            if kind == nil {
+                // Updating the manuscript total can stamp untouched chapters
+                // too. Don't invent an edit or supersede a deletion's size.
+                if chapter["origins"] is [Any], let credit = chapter["credit"] as? Record,
+                   credit["words"] as? Int == 0, (credit["activity"] as? Int ?? 0) == 0 { continue }
+                try writeDraft(db, datedChapter(current, chapter, date))
+                changed = true
+            } else if kind == "missing" {
+                try db.run("""
+                    UPDATE day_drafts SET body=json_patch(body,?)
+                    WHERE day=? AND projectId=? AND chapterId=?
+                    """, [encode(draftLedger(chapter, date))] + keys)
+                changed = true
+            }
+            // A legacy import may already have a final chapterWords count
+            // without the zero input that distinguishes it from typed prose.
+            if (chapter["written"] as? Int ?? 0) == 0, (chapter["typed"] as? [Any] ?? []).isEmpty,
+               let credit = chapter["credit"] as? Record, credit["entered"] as? Int == 0,
+               (credit["growth"] as? Int ?? 0) > 0 {
+                try db.run("""
+                    UPDATE day_drafts SET body=json_set(body,'$.typed',json_array())
+                    WHERE day=? AND projectId=? AND chapterId=? AND json_type(body,'$.typed') IS NULL
+                    """, keys)
+                if try db.scalar("SELECT changes()") != "0" { changed = true }
+            }
+        }
+        if rolling, let bookDay, let words = draftWords(current, bookDay) {
+            try db.run("""
+                UPDATE day_drafts SET body=json_set(body,'$.projectWords',CAST(? AS INTEGER))
+                WHERE day=? AND projectId=? AND json_valid(body) AND json_type(body,'$.projectWords') IS NULL
+                """, [String(words), bookDay, id])
+            if try db.scalar("SELECT changes()") != "0" { changed = true }
+            // Early books may have only a total. An empty chapter key keeps
+            // that credit without dating a chapter the writer never touched.
+            if words > 0,
+               try db.scalar("SELECT 1 FROM day_drafts WHERE day=? AND projectId=? LIMIT 1", [bookDay, id]) == nil {
+                try writeDraft(db, datedChapter(current, ["id": "", "title": "", "text": ""], bookDay))
+                changed = true
+            }
+        }
+        return changed
+    }
+
     func saveProject(_ id: String, _ raw: Any) throws -> (Int, Record) {
         guard let raw = raw as? Record else { throw JournalError.invalid }
         var project = try Self.project(raw, id: id)
-        let activity = try raw["activity"].map { try Self.entry($0, requireRevision: true) }
-        var edited = [Record]()
+        let (activity, repaired) = try raw["activity"].map { try Self.saveEntry($0) } ?? (nil, false)
+        let size = try? Self.integer(raw["projectSize"], Self.maxWords)
+        if raw["projectSize"] != nil && size == nil { project["settled"] = true }
+        var selected = Set<String>()
         if let values = raw["editedChapters"] ?? raw["editedChapter"].map({ [$0] }) {
             guard raw["editedChapter"] == nil || raw["editedChapters"] == nil, activity != nil,
                   let chapters = project["chapters"] as? [Record],
                   let ids = values as? [String], !ids.isEmpty, ids.count <= chapters.count
             else { throw JournalError.invalid }
-            let selected = Set(try ids.map(Self.identifier))
-            edited = try chapters.filter { selected.contains(try $0.field("id")) }
-            guard edited.count == ids.count else { throw JournalError.invalid }
+            selected = Set(try ids.map(Self.identifier))
+            guard selected.count == ids.count, try selected.isSubset(of: chapters.map { try $0.field("id") })
+            else { throw JournalError.invalid }
         }
-        return try write { db in
+        let replace = raw["editedChapters"] != nil
+        let joined = try raw["joinedChapter"].map(Self.identifier)
+        if let joined {
+            guard replace, selected.count == 1, !selected.contains(joined) else { throw JournalError.invalid }
+        }
+        return try write { db, snapshot in
             let row = try db.scalar("SELECT body FROM projects WHERE id=?", [id])
-            let current = try row.map(decode)
+            let current = try row.map { try Self.project(decode($0), id: id, stored: true) }
+            if joined != nil, current == nil { throw JournalError.invalid }
             let previous = try activity.flatMap { try currentEntry(db, $0.field("date")) }
             if stale(project, current) || activity.map({ stale($0, previous) }) == true {
+                if var current, try replay(db, id, raw, current, previous) {
+                    current["activity"] = previous
+                    current["settled"] = true
+                    return (200, current)
+                }
                 var conflict: Record = ["project": current ?? NSNull()]
                 if activity != nil { conflict["entry"] = previous ?? NSNull() }
                 return (409, conflict)
             }
             if let goal = try changedGoal(db, raw, activity, previous) { return (412, ["goal": goal]) }
-            try snapshot(db)
+            try snapshot()
+            let result = try settleSave(db, activity, previous, project, current, repaired: repaired)
+            if let book = result.project { project = book }
+            let backfilled = try current.map { try backfill(db, $0, project, activity?["date"] as? String) } ?? false
             if let current { try archive(db, current, key: id, projectBody: row) }
             try db.run("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", [id, savedVersion(&project)])
-            if var activity {
+            if var activity = result.page {
                 try writeEntry(db, &activity, previous)
-                // A restore can undo a split. Retire superseded IDs on that
-                // day, but keep the last dated copy on ordinary deletion.
-                if raw["editedChapters"] != nil, let before = current?["chapters"] as? [Record],
-                   let after = project["chapters"] as? [Record] {
-                    let removed = Set(before.compactMap { $0["id"] as? String })
-                        .subtracting(after.compactMap { $0["id"] as? String })
-                    for key in removed {
-                        try db.run("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId=?",
-                                   [activity.field("date"), id, key])
-                    }
-                }
-                for chapter in edited {
-                    var draft: Record = [
-                        "date": try activity.field("date"), "projectId": id, "chapterId": try chapter.field("id"),
-                        "projectTitle": try project.field("title"), "title": try chapter.field("title"),
-                        "text": try chapter.field("text"),
-                    ]
-                    draft["updatedAt"] = project["updatedAt"]
-                    try writeDraft(db, draft)
+                if previous?["survivors"] == nil {
+                    try writeDrafts(db, activity.field("date"), project, current, selected, size, replace: replace, joined: joined)
                 }
                 project["activity"] = activity // Response only. Keep journal text out of manuscripts.
             }
+            // Store one order per book and day, even when only the order changed.
+            let order = try (project["chapters"] as? [Record] ?? []).map { try $0.field("id") }
+            let prior = try (current?["chapters"] as? [Record])?.map { try $0.field("id") }
+            if previous?["survivors"] == nil, activity != nil || prior != nil && order != prior {
+                let day = activity?["date"] as? String ?? Self.today
+                try db.run("""
+                    UPDATE day_drafts SET body=json_patch(body,?)
+                    WHERE rowid=(SELECT rowid FROM day_drafts WHERE day=? AND projectId=? AND chapterId<>''
+                                 ORDER BY rowid LIMIT 1) AND json_valid(body)
+                    """, [encode(["chapterOrder": order]), day, id])
+            }
+            try rememberSave(db, id, raw)
+            if result.changed { project["settled"] = true }
+            if backfilled { project["backfilled"] = true }
             return (200, project)
         }
     }
 
     // Remove the connection from the shared map before using it. Only one
     // request owns it at a time. Its TEMP tables are private to this import.
-    private func importConnection(_ id: String?, _ index: Int, _ total: Int) throws -> SQLite {
+    private func importConnection(_ id: String?, _ index: Int, _ total: Int, _ version: Int) throws -> SQLite {
         if let id, let prior = imports.withLockUnchecked({ $0.removeValue(forKey: id) }),
-           index == prior.next, total == prior.total {
+           index == prior.next, total == prior.total, version == prior.version {
             return prior.db
         }
         guard index == 0 else { throw JournalError.invalid }
         let db = try SQLite(path)
-        for table in ["entries", "projects", "day_drafts"] {
+        var tables = ["entries", "projects", "day_drafts"]
+        if version == 2 {
+            tables += ["revisions", "project_revisions"]
+            try db.run("CREATE TEMP TABLE incoming_goal (value INTEGER)")
+        }
+        for table in tables {
             try db.run("CREATE TEMP TABLE incoming_\(table) AS SELECT * FROM \(table) LIMIT 0")
         }
+        try db.run("CREATE TEMP TABLE incoming_badges (name TEXT PRIMARY KEY, value TEXT)")
         try db.run("CREATE INDEX temp.incoming_days ON incoming_entries(day)")
         return db
     }
 
-    private func keepImport(_ db: SQLite, _ id: String, _ index: Int, _ total: Int) throws {
+    private func keepImport(_ db: SQLite, _ id: String, _ index: Int, _ total: Int, _ version: Int) throws {
         let expiry = UUID()
         try imports.withLockUnchecked {
             guard $0[id] == nil else { throw JournalError.invalid }
-            $0[id] = Import(db: db, next: index + 1, total: total, expiry: expiry)
+            $0[id] = Import(db: db, next: index + 1, total: total, version: version, expiry: expiry)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 60) { [imports] in
             imports.withLockUnchecked {
                 if $0[id]?.expiry == expiry { $0[id] = nil }
             }
+        }
+    }
+
+    private func stageHistory(_ db: SQLite, _ data: Record) throws {
+        if let raw = data["goal"] {
+            let goal = try Self.integer(raw, 100_000, minimum: 1)
+            guard try db.scalar("SELECT value FROM incoming_goal") == nil else { throw JournalError.invalid }
+            try db.run("INSERT INTO incoming_goal VALUES (?)", [String(goal)])
+        }
+        for (name, table, key) in [("revisions", "revisions", "date"),
+                                   ("projectRevisions", "project_revisions", "id")] {
+            guard let items = (data[name] ?? []) as? [Any] else { throw JournalError.invalid }
+            for item in items {
+                let version = try Backups.revision(item, project: key == "id")
+                guard let number = version["revision"] as? Int else { throw JournalError.invalid }
+                try db.run("INSERT INTO incoming_\(table) VALUES (?,?,?)",
+                           [version.field(key), String(number), encode(version)])
+            }
+        }
+    }
+
+    // Parents and their versions can arrive in different batches. Reject
+    // ambiguous or unowned history before publishing any part of the restore.
+    private func checkHistory(_ db: SQLite) throws {
+        for (table, parent, key) in [("revisions", "entries", "day"), ("project_revisions", "projects", "id")] {
+            guard try db.scalar("SELECT 1 FROM incoming_\(parent) GROUP BY \(key) HAVING count(*)>1 LIMIT 1") == nil,
+                  try db.scalar("SELECT 1 FROM incoming_\(table) GROUP BY \(key),revision HAVING count(*)>1 LIMIT 1") == nil,
+                  try db.scalar("""
+                    SELECT 1 FROM incoming_\(table) h LEFT JOIN incoming_\(parent) p USING(\(key))
+                    WHERE p.rowid IS NULL OR h.revision>=json_extract(p.body,'$.revision') LIMIT 1
+                    """) == nil else { throw JournalError.invalid }
         }
     }
 
@@ -517,6 +913,13 @@ struct Journal: Sendable {
               let drafts = (data["dayDrafts"] ?? []) as? [Any]
         else { throw JournalError.invalid }
 
+        let version = try Self.integer(data["version"] ?? 1, 2, minimum: 1)
+        guard version == 2 || (data["goal"] == nil && data["revisions"] == nil && data["projectRevisions"] == nil)
+        else { throw JournalError.invalid }
+        func restoredRevision(_ document: Record) throws -> Int {
+            // Reserve the upper half of the revision range for future saves.
+            try version == 2 ? max(1, Self.integer(document["revision"], Self.maxRevision / 2)) : 1
+        }
         var id: String?, index = 0, total = 1
         if let value = data["batch"] {
             guard let batch = value as? Record else { throw JournalError.invalid }
@@ -524,24 +927,27 @@ struct Journal: Sendable {
             total = try Self.integer(batch["total"], (1 << 53) - 2, minimum: 1)
             index = try Self.integer(batch["index"], total - 1)
         }
-        let db = try importConnection(id, index, total)
+        let db = try importConnection(id, index, total, version)
         try db.transaction(immediate: false) {
+            if let earned = data["earned"] { try addBadges(db, earned, table: "incoming_badges") }
+            if version == 2 { try stageHistory(db, data) }
             for item in entries {
                 guard let raw = item as? Record else { throw JournalError.invalid }
                 var entry = try Self.entry(raw)
-                entry["revision"] = 1
                 // An inferred goal must still match at publication. An
                 // explicit goal from a backup always belongs to that day.
-                if raw["goal"] == nil {
+                entry["revision"] = try restoredRevision(entry)
+                if version == 1 && raw["goal"] == nil {
                     entry["goal"] = nil
-                } else if let flag = raw["plainText"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue {
+                } else if version == 1, let flag = raw["plainText"] as? NSNumber,
+                          CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue {
                     entry["expectedGoal"] = entry.removeValue(forKey: "goal")
                 }
                 try db.run("INSERT INTO incoming_entries (day,body) VALUES (?,?)", [entry.field("date"), encode(entry)])
             }
             for item in projects {
                 var project = try Self.project(item)
-                project["revision"] = 1
+                project["revision"] = try restoredRevision(project)
                 try db.run("INSERT INTO incoming_projects (id,body) VALUES (?,?)", [project.field("id"), encode(project)])
             }
             for item in drafts {
@@ -551,33 +957,30 @@ struct Journal: Sendable {
             }
         }
         if let id, index + 1 < total {
-            try keepImport(db, id, index, total)
+            try keepImport(db, id, index, total, version)
             return ["imported": 0, "skipped": 0, "projectsImported": 0, "projectsSkipped": 0,
                     "dayDraftsImported": 0, "dayDraftsSkipped": 0]
         }
 
-        return try publishImport(db, projects: data["projects"] != nil || id != nil,
+        if version == 2 { try checkHistory(db) }
+        return try publishImport(db, version: version, projects: data["projects"] != nil || id != nil,
                                  drafts: data["dayDrafts"] != nil || id != nil)
     }
 
-    private func publishImport(_ db: SQLite, projects: Bool, drafts: Bool) throws -> Record {
+    private func publishImport(_ db: SQLite, version: Int, projects: Bool, drafts: Bool) throws -> Record {
         // Recheck duplicates under the writer lock, including any changes
         // made while uploading. Snapshot once, before the first new row.
-        return try write(db) { db in
-            var changed = false
+        return try write(db) { db, snapshot in
             func publish(_ table: String, _ keys: String) throws -> (Int, Int) {
                 guard let count = try db.scalar("SELECT count(*) FROM incoming_\(table)").flatMap(Int.init)
                 else { throw JournalError.database }
                 guard count > 0 else { return (0, 0) }
-                if !changed {
-                    let unseen = """
-                        SELECT 1 FROM incoming_\(table) LEFT JOIN \(table) USING (\(keys))
-                        WHERE \(table).rowid IS NULL LIMIT 1
-                        """
-                    guard try db.scalar(unseen) != nil else { return (0, count) }
-                    try snapshot(db)
-                    changed = true
-                }
+                let unseen = """
+                    SELECT 1 FROM incoming_\(table) LEFT JOIN \(table) USING (\(keys))
+                    WHERE \(table).rowid IS NULL LIMIT 1
+                    """
+                guard try db.scalar(unseen) != nil else { return (0, count) }
+                try snapshot()
                 try db.run("""
                     INSERT INTO \(table) (\(keys),body) SELECT \(keys),body FROM incoming_\(table) ORDER BY rowid
                     ON CONFLICT (\(keys)) DO NOTHING
@@ -586,37 +989,577 @@ struct Journal: Sendable {
                 else { throw JournalError.database }
                 return (added, count - added)
             }
-            let replacements = try importDays(db)
+            let today = Self.today
+            try closeDays(db, today, beforeChange: snapshot)
+            if version == 2 {
+                // Keep local history intact, including gaps where versions
+                // have aged out. Recheck under the same lock as the insert.
+                try db.run("DELETE FROM incoming_revisions WHERE day IN (SELECT day FROM entries)")
+                try db.run("DELETE FROM incoming_project_revisions WHERE id IN (SELECT id FROM projects)")
+                if let goal = try db.scalar("SELECT value FROM incoming_goal"), try configuredGoal(db) == nil {
+                    try snapshot()
+                    try db.run("INSERT INTO settings (name,value) VALUES ('goal',?)", [goal])
+                }
+            }
+            let replacements = try version == 1 ? importDays(db) : []
             if !replacements.isEmpty {
-                try snapshot(db)
-                changed = true
+                try snapshot()
                 for (day, revision, goal) in replacements {
                     try db.run("""
                         UPDATE incoming_entries
                         SET body=json_remove(json_set(body,'$.revision',CAST(? AS INTEGER),'$.goal',CAST(? AS INTEGER)),'$.expectedGoal')
                         WHERE day=?
-                        """, [String(revision + 1), String(goal), day])
+                        """, [String(Self.integer(revision + 1, Self.maxRevision)), String(goal), day])
                     try db.run("DELETE FROM entries WHERE day=?", [day])
                 }
             }
+            var accepted = [String](), days = Set<String>()
+            try db.run("SELECT id FROM incoming_projects EXCEPT SELECT id FROM projects") { accepted.append($0) }
+            try db.run("SELECT day FROM incoming_entries EXCEPT SELECT day FROM entries") { days.insert($0) }
             var report = Record()
             (report["imported"], report["skipped"]) = try publish("entries", "day")
             if projects {
                 (report["projectsImported"], report["projectsSkipped"]) = try publish("projects", "id")
             }
-            if drafts {
-                (report["dayDraftsImported"], report["dayDraftsSkipped"]) = try publish("day_drafts", "day,projectId,chapterId")
+            if version == 2 {
+                _ = try publish("revisions", "day,revision")
+                _ = try publish("project_revisions", "id,revision")
             }
-            return report
+            var ignored = 0
+            if !accepted.isEmpty || !days.isEmpty || drafts {
+                ignored = try reconcileImport(db, today, accepted, days)
+            }
+            if drafts {
+                // An incoming branch cannot set the order of a retained day.
+                try db.run("""
+                    UPDATE incoming_day_drafts AS d SET body=json_remove(body,'$.chapterOrder')
+                    WHERE json_type(body,'$.chapterOrder') IS NOT NULL AND EXISTS
+                        (SELECT 1 FROM day_drafts WHERE day=d.day AND projectId=d.projectId)
+                    """)
+                let (inserted, skipped) = try publish("day_drafts", "day,projectId,chapterId")
+                report["dayDraftsImported"] = inserted
+                report["dayDraftsSkipped"] = skipped + ignored
+            }
+            if try db.scalar("SELECT 1 FROM incoming_badges LIMIT 1") != nil {
+                try db.run("INSERT OR IGNORE INTO settings SELECT name,value FROM incoming_badges")
+                guard let added = try db.scalar("SELECT changes()").flatMap(Int.init)
+                else { throw JournalError.database }
+                report["badgesImported"] = added
+                if added > 0 { _ = try earned(db) } // The merged record must fit in a backup.
+            }
+            return (200, report)
+        }.1
+    }
+
+    private typealias WordOffsets = [String: [Int]]
+    private typealias Claims = [String: [Range<Int>]]
+
+    private struct HistoricalRun: Equatable {
+        let date: String
+        let key: String
+        let range: Range<Int>
+    }
+
+    private struct Ownership {
+        var claimed = Claims()
+        var books = [String: Record]()
+        var history = [String: WordOffsets]()
+        let active: String?
+    }
+
+    private func claimRanges(_ doc: Record, _ claimed: inout Claims) throws {
+        let runs = doc["origins"] as? [[Any]] ?? []
+        for (index, pair) in doc["ids"] as? [String: [Any]] ?? [:] {
+            guard let i = Int(index), runs.indices.contains(i), let key = pair[0] as? String,
+                  let offset = pair[1] as? Int, let a = runs[i][0] as? Int, let b = runs[i][1] as? Int
+            else { throw JournalError.invalid }
+            claimed[key, default: []].append(offset..<(offset + b - a))
         }
     }
 
+    // Both PUT and import resolve overlaps in UTF-16 source coordinates.
+    private func claimDocument(_ doc: inout Record, _ claimed: inout Claims) throws -> Bool {
+        var own = Claims()
+        try claimRanges(doc, &own)
+        let overlap = own.contains { key, spans in
+            if claimed[key] != nil { return true }
+            let sorted = spans.sorted { $0.lowerBound < $1.lowerBound }
+            return zip(sorted, sorted.dropFirst()).contains { $0.upperBound > $1.lowerBound }
+        }
+        if !overlap {
+            claimed.merge(own) { _, right in right }
+            return false
+        }
+        let prior = doc["ids"] as? [String: [Any]] ?? [:]
+        var runs = [[Any]](), ids = Record(), sources = Record(), changed = false
+        for (i, run) in (doc["origins"] as? [[Any]] ?? []).enumerated() {
+            guard let a = run[0] as? Int, let b = run[1] as? Int else { throw JournalError.invalid }
+            let pair = prior[String(i)], key = pair?[0] as? String ?? "", start = pair?[1] as? Int ?? 0
+            var cuts = [a]
+            for range in (claimed[key] ?? []).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                let left = max(cuts.last ?? a, a + range.lowerBound - start)
+                let right = min(b, a + range.upperBound - start)
+                if left < right { cuts.append(contentsOf: [left, right]) }
+            }
+            cuts.append(b)
+            for (j, (from, to)) in zip(cuts, cuts.dropFirst()).enumerated() where from < to {
+                if !j.isMultiple(of: 2) || start + from - a > 1_000_000_000 {
+                    changed = true
+                    runs.append([from, to, "pasted"])
+                    continue
+                }
+                let index = String(runs.count)
+                if pair != nil {
+                    let offset = start + from - a
+                    ids[index] = [key, offset] as [Any]
+                    claimed[key, default: []].append(offset..<(offset + to - from))
+                }
+                sources[index] = (doc["sources"] as? Record)?[String(i)]
+                runs.append([from, to] + Array(run.dropFirst(2)))
+            }
+        }
+        if changed {
+            doc["origins"] = runs
+            doc["ids"] = ids
+            if doc["sources"] != nil { doc["sources"] = sources }
+        }
+        return changed
+    }
+
+    // A negative end continues the same word around Markdown delimiters.
+    // Check every visible span against the surviving claims before counting.
+    private func projection(_ doc: inout Record, _ day: String?, _ bank: [String: Set<Int>],
+                            _ historical: String? = nil, _ allowance: Int = 0)
+        throws -> (written: Int, live: WordOffsets, activity: [String: Int]) {
+        let tokens = try Self.tokenSpans(doc["tokens"] ?? "", limit: (doc["text"] as? String)?.utf16.count ?? 0)
+        let runs = doc["origins"] as? [[Any]] ?? []
+        let ids = doc["ids"] as? [String: [Any]] ?? [:]
+        let sources = doc["sources"] as? [String: String] ?? [:]
+        var keep = [Int](), live = WordOffsets(), activity = [String: Int]()
+        var written = 0, i = 0, begin = 0, first = 0, remaining = allowance
+        var valid = true, birth: String?
+        for j in stride(from: 0, to: tokens.count, by: 2) {
+            let at = tokens[j], end = tokens[j + 1]
+            while runs.indices.contains(i), let right = runs[i][1] as? Int, right <= at { i += 1 }
+            guard runs.indices.contains(i) else { throw JournalError.invalid }
+            if begin == j {
+                first = i
+                birth = runs[i].count == 4 ? runs[i][3] as? String : nil
+                valid = birth != nil
+            }
+            while valid {
+                guard runs.indices.contains(i), let right = runs[i][1] as? Int else { throw JournalError.invalid }
+                let run = runs[i]
+                valid = run.count == 4 && run[3] as? String == birth && run[2] as? String != "legacy" && ids[String(i)] != nil
+                if right >= abs(end) { break }
+                i += 1
+            }
+            if end < 0 { continue }
+            if valid {
+                guard let pair = ids[String(first)], let key = pair[0] as? String,
+                      let start = pair[1] as? Int, let left = runs[first][0] as? Int else { throw JournalError.invalid }
+                keep.append(contentsOf: tokens[begin...j + 1])
+                let offset = start + tokens[begin] - left
+                if offset <= 1_000_000_000 && (birth == day || bank[key]?.contains(offset) == true) {
+                    written += 1
+                    if birth == day || birth == historical && remaining > 0 {
+                        remaining -= 1
+                        live[key, default: []].append(offset)
+                        if let source = sources[String(first)] ?? doc["id"] as? String { activity[source, default: 0] += 1 }
+                    }
+                }
+            }
+            begin = j + 2
+        }
+        if keep.count != tokens.count { doc["tokens"] = Self.encodeTokens(keep) }
+        return (written, live.mapValues { $0.sorted() }, activity)
+    }
+
+    private func closingWords(_ entry: Record, _ projects: some Sequence<Record>) -> WordOffsets {
+        var words = entry["live"] as? WordOffsets ?? [:]
+        let day = entry["date"] as? String
+        for project in projects where (project["credit"] as? Record)?["date"] as? String == day {
+            for chapter in project["chapters"] as? [Record] ?? [] {
+                guard let credit = chapter["credit"] as? Record, credit["date"] as? String == day else { continue }
+                for (key, offsets) in credit["live"] as? WordOffsets ?? [:] {
+                    words[key] = Set(words[key] ?? []).union(offsets).sorted()
+                }
+            }
+        }
+        return words
+    }
+
+    // The snapshot reports damaged rows. A damaged manuscript cannot
+    // supply ownership information or prevent a save in another document.
+    private func retainedProjects(_ db: SQLite, excluding keys: Set<String> = []) throws -> [Record] {
+        let excluded = keys.count == 1 ? keys.first ?? "" : ""
+        var books = [Record]()
+        try db.run("""
+            SELECT CASE WHEN json_valid(body) AND id=json_extract(body,'$.id') THEN body ELSE '' END
+            FROM projects WHERE id<>? AND typeof(body)='text'
+            """, [excluded], skipInvalidUTF8: true) { body in
+            guard let book = try? Backups.Section.projects.stored(decode(body)),
+                  let id = book["id"] as? String, !keys.contains(id) else { return }
+            books.append(book)
+        }
+        return books
+    }
+
+    // A delayed save for an earlier date must leave today's page open.
+    private func closeDays(_ db: SQLite, _ active: String, beforeChange: () throws -> Void = {}) throws {
+        var rows = [Record]()
+        try db.run("""
+            SELECT body FROM entries INDEXED BY open_credit_days WHERE day NOT IN (?,?) AND \(Self.openDay)
+            AND typeof(body)='text' AND day=json_extract(body,'$.date')
+            """, [active, max(active, Self.today)], skipInvalidUTF8: true) { body in
+            if let page = try? Backups.Section.entries.stored(decode(body)) { rows.append(page) }
+        }
+        if rows.isEmpty { return }
+        try beforeChange()
+        let projects = try retainedProjects(db)
+        for var entry in rows { try freezeEntry(db, &entry, projects) }
+    }
+
+    private func freezeEntry(_ db: SQLite, _ entry: inout Record, _ projects: [Record]) throws {
+        entry["survivors"] = closingWords(entry, projects)
+        try db.run("UPDATE entries SET body=? WHERE day=?", [encode(entry), entry.field("date")])
+    }
+
+    func closeDay(_ day: String, _ raw: Any) throws -> Record {
+        guard (raw as? Record)?.isEmpty == true else { throw JournalError.invalid }
+        return try write { db, snapshot in
+            guard var entry = try currentEntry(db, Self.day(day)) else { return (200, ["survivors": NSNull()]) }
+            let books = entry["manuscripts"] as? Record ?? [:]
+            if entry["survivors"] == nil, entry["tokens"] != nil || books.keys.contains(where: { $0 != "legacy" }) {
+                try snapshot()
+                try freezeEntry(db, &entry, retainedProjects(db))
+            }
+            return (200, ["survivors": entry["survivors"] ?? NSNull()])
+        }.1
+    }
+
+    private func ownership(_ db: SQLite, _ days: Set<String>, _ keys: Set<String>, _ active: String?) throws -> Ownership {
+        var owner = Ownership(active: active)
+        // Covering index, no prose, timelines or survivor sets in this scan.
+        try db.run("""
+            SELECT day||json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins'))
+            FROM entries INDEXED BY page_origins WHERE json_type(body,'$.ids')='object'
+            """, skipInvalidUTF8: true) { row in
+            if !days.contains(String(row.prefix(10))) {
+                var page = Record()
+                guard (try? Self.textOrigins(decode(String(row.dropFirst(10))), &page, indexed: true)) != nil else { return }
+                try claimRanges(page, &owner.claimed)
+            }
+        }
+        for book in try retainedProjects(db, excluding: keys) {
+            owner.books[try book.field("id")] = book
+            for chapter in book["chapters"] as? [Record] ?? [] { try claimRanges(chapter, &owner.claimed) }
+        }
+        return owner
+    }
+
+    private func shares(_ db: SQLite, _ day: String) throws -> [String: Int] {
+        let json = try db.scalar("""
+            SELECT json_extract(body,'$.manuscripts') FROM entries WHERE day=? AND json_type(body,'$.manuscripts')='object'
+            """, [day], skipInvalidUTF8: true)
+        return json.flatMap { try? Self.manuscriptTotals(decode($0)) as? [String: Int] } ?? [:]
+    }
+
+    private func settlePage(_ entry: inout Record, _ owner: inout Ownership) throws -> Bool {
+        // Paired writes replace both documents. Prefer the page on a
+        // conflicting new claim, just as for a merge.
+        guard try claimDocument(&entry, &owner.claimed) else { return false }
+        let live = try projection(&entry, owner.active, [:]).live
+        if entry["survivors"] == nil {
+            entry["live"] = live
+            entry["pageWords"] = live.values.reduce(0) { $0 + $1.count }
+        }
+        return true
+    }
+
+    // Only the days of claimed identities can establish eligibility.
+    private func historicalRuns(_ project: Record, _ active: String?) throws -> [HistoricalRun] {
+        var result = [HistoricalRun]()
+        for chapter in project["chapters"] as? [Record] ?? [] {
+            let ids = chapter["ids"] as? [String: [Any]] ?? [:]
+            if ids.isEmpty { continue }
+            for (i, run) in (chapter["origins"] as? [[Any]] ?? []).enumerated() where run.count == 4 {
+                guard let date = run[3] as? String, date != active, let pair = ids[String(i)] else { continue }
+                guard let key = pair[0] as? String, let start = pair[1] as? Int,
+                      let a = run[0] as? Int, let b = run[1] as? Int else { throw JournalError.invalid }
+                result.append(HistoricalRun(date: date, key: key, range: start..<(start + b - a)))
+            }
+        }
+        return result
+    }
+
+    private func banked(_ db: SQLite, _ owner: inout Ownership, _ runs: [HistoricalRun]) throws -> WordOffsets {
+        var bank = WordOffsets()
+        for run in runs {
+            if owner.history[run.date] == nil {
+                let raw = try db.scalar("""
+                    SELECT json_extract(body,'$.survivors') FROM entries WHERE day=? AND json_type(body,'$.survivors')='object'
+                    """, [run.date], skipInvalidUTF8: true)
+                owner.history[run.date] = raw.flatMap { try? Self.wordOffsets(decode($0)) as? WordOffsets } ?? [:]
+            }
+            guard let offsets = owner.history[run.date]?[run.key] else { continue }
+            func bound(_ n: Int) -> Int {
+                var low = 0, high = offsets.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if offsets[mid] < n { low = mid + 1 } else { high = mid }
+                }
+                return low
+            }
+            let left = bound(run.range.lowerBound), right = bound(run.range.upperBound)
+            if right > left { bank[run.key, default: []].append(contentsOf: offsets[left..<right]) }
+        }
+        return bank.mapValues { $0.sorted() }
+    }
+
+    private func settleBook(_ db: SQLite, _ owner: inout Ownership, _ project: inout Record, _ prior: Record? = nil) throws -> Bool {
+        let id = try project.field("id")
+        defer { owner.books[id] = project }
+        var chapters = project["chapters"] as? [Record] ?? [], changed = project.removeValue(forKey: "settled") != nil
+        for i in chapters.indices {
+            if try claimDocument(&chapters[i], &owner.claimed) { changed = true }
+        }
+        project["chapters"] = chapters
+        guard project["frozen"] != nil, chapters.contains(where: { $0["tokens"] != nil }) else { return changed }
+        // Compare Foundation arrays directly on the common path. Bridging
+        // every banked NSNumber to Int twice scales with the whole novel.
+        let runs = try historicalRuns(project, owner.active)
+        if !changed, let prior, owner.active != nil, project["bank"] as? NSDictionary == prior["bank"] as? NSDictionary,
+           (prior["credit"] as? Record)?["date"] as? String == owner.active,
+           runs == (try historicalRuns(prior, owner.active)) { return false }
+        let bank = try banked(db, &owner, runs)
+        if bank != project["bank"] as? WordOffsets ?? [:] {
+            changed = true
+            project["bank"] = bank
+        }
+        let eligible = bank.mapValues(Set.init)
+        let day = (project["credit"] as? Record)?["date"] as? String
+        // The bank follows a move. Only the accepted closing day can
+        // attribute historical activity to a particular manuscript.
+        var share = 0
+        if let day, day != owner.active { share = try shares(db, day)[id] ?? 0 }
+        var activity = [String: Int](), total = 0
+        for i in chapters.indices where chapters[i]["tokens"] != nil {
+            let saved = (chapters[i]["credit"] as? Record)?["live"] as? Record
+            let historical = owner.active != day && saved?.isEmpty == false ? day : nil
+            let result = try projection(&chapters[i], owner.active, eligible, historical, share - total)
+            let amount = min((chapters[i]["frozen"] as? Int ?? 0) + result.written, Self.maxWords)
+            if amount != chapters[i]["written"] as? Int ?? 0 {
+                changed = true
+                chapters[i]["written"] = amount
+            }
+            guard var credit = chapters[i]["credit"] as? Record, credit["date"] as? String == day else { continue }
+            for (key, n) in result.activity { activity[key, default: 0] += n }
+            let n = result.live.values.reduce(0) { $0 + $1.count }
+            total += n
+            let words = min((credit["base"] as? Int ?? 0) + n, Self.maxWords)
+            if result.live != credit["live"] as? WordOffsets ?? [:] || credit["words"] as? Int != words {
+                changed = true
+                credit["live"] = result.live
+                credit["words"] = words
+                chapters[i]["credit"] = credit
+            }
+        }
+        if changed {
+            for i in chapters.indices {
+                guard var credit = chapters[i]["credit"] as? Record, credit["date"] as? String == day else { continue }
+                let base = credit["baseActivity"] as? Int ?? credit["base"] as? Int ?? 0
+                let n = base + (activity[try chapters[i].field("id")] ?? 0)
+                if credit["activity"] != nil || n != credit["words"] as? Int {
+                    credit["activity"] = min(n, Self.maxWords)
+                    chapters[i]["credit"] = credit
+                }
+            }
+            let written = chapters.reduce(project["frozen"] as? Int ?? 0) {
+                $0 + max(0, ($1["written"] as? Int ?? 0) - ($1["frozen"] as? Int ?? 0))
+            }
+            project["written"] = min(written, Self.maxWords)
+            if var credit = project["credit"] as? Record {
+                credit["words"] = min((credit["base"] as? Int ?? 0) + total, Self.maxWords)
+                project["credit"] = credit
+            }
+            project["chapters"] = chapters
+        }
+        return changed
+    }
+
+    private func settleDaily(_ entry: inout Record, _ previous: Record?, _ owner: Ownership, _ adjusted: Bool, importing: Bool = false) throws -> Bool {
+        if var sealed = previous, sealed["survivors"] != nil {
+            for key in ["text", "title", "origins", "ids", "tokens"] { sealed[key] = entry[key] }
+            let changed = adjusted || (sealed as NSDictionary) != (entry as NSDictionary)
+            entry = sealed
+            return changed
+        }
+        var books = [String: Int](), changed = adjusted
+        let date = try entry.field("date")
+        for (id, project) in owner.books {
+            guard project["frozen"] != nil, let credit = project["credit"] as? Record, credit["date"] as? String == date
+            else { continue }
+            let words = (credit["words"] as? Int ?? 0) - (credit["base"] as? Int ?? 0)
+            if words > 0 { books[id] = words }
+        }
+        let prior = entry["manuscripts"] as? [String: Int] ?? [:]
+        let legacy = entry["origins"] == nil ? (entry["projectWords"] as? Int ?? 0) : (prior["legacy"] ?? 0)
+        if legacy > 0 { books["legacy"] = legacy }
+        if books != prior && (entry["origins"] != nil || books.keys.contains { $0 != "legacy" }) {
+            changed = true
+            entry["manuscripts"] = books
+        }
+        if !books.isEmpty, legacy == 0, entry["text"] as? String == "" {
+            entry["origins"] = []
+            entry["tokens"] = ""
+        }
+        if changed && entry["origins"] != nil {
+            let total = min(books.values.reduce(0, +), Self.maxWords)
+            entry["projectWords"] = total
+            let page = (entry["pageWords"] as? Int ?? 0) + (entry["floor"] as? Int ?? 0)
+            var count = page + total - legacy
+            if !importing { count = min(count, entry["peakWords"] as? Int ?? 0) }
+            let peak = previous?["peakWords"] as? Int ?? 0, goal = entry["goal"] as? Int ?? 750
+            entry["peakWords"] = try Self.integer(max(peak, count), Self.maxWords)
+            if count < goal {
+                entry["completedAt"] = previous?["completedAt"] ?? NSNull()
+                entry["timeTo750Ms"] = previous?["timeTo750Ms"] ?? NSNull()
+                entry["breaksAtGoal"] = previous?["breaksAtGoal"]
+            } else if entry["completedAt"] is NSNull && peak < goal {
+                entry["completedAt"] = Self.now
+                entry["timeTo750Ms"] = entry["activeMs"]
+                entry["breaksAtGoal"] = entry["breaks"]
+            }
+        }
+        if let saved = entry["survivors"] as? WordOffsets {
+            let frozen = closingWords(entry, owner.books.values)
+            changed = changed || saved != frozen
+            entry["survivors"] = frozen
+        }
+        return changed
+    }
+
+    private func settleSave(_ db: SQLite, _ incoming: Record?, _ previous: Record?, _ manuscript: Record? = nil,
+                            _ current: Record? = nil, repaired: Bool = false) throws -> (page: Record?, project: Record?, changed: Bool) {
+        var entry = incoming, project = manuscript
+        let chapters = project?["chapters"] as? [Record] ?? []
+        guard entry?["tokens"] != nil || previous?["survivors"] != nil || project?["settled"] != nil || chapters.contains(where: { $0["tokens"] != nil })
+        else { return (entry, project, false) }
+        let day = entry?["date"] as? String ?? Self.today
+        let closed = try entry == nil ?
+            db.scalar("SELECT 1 FROM entries WHERE day=? AND json_type(body,'$.survivors')='object'", [day]) != nil :
+            previous?["survivors"] != nil
+        try closeDays(db, closed ? Self.today : day)
+        let keys = try project.map { [try $0.field("id")] } ?? []
+        var owner = try ownership(db, entry == nil ? [] : [day], Set(keys), closed ? nil : day)
+        var changed = false
+        if var page = entry {
+            changed = try settlePage(&page, &owner)
+            entry = page
+        }
+        var adjusted = false
+        if var book = project {
+            adjusted = try settleBook(db, &owner, &book, current)
+            project = book
+        }
+        if var page = entry {
+            changed = try settleDaily(&page, previous, owner, changed || repaired)
+            entry = page
+        }
+        return (entry, project, changed || adjusted)
+    }
+
+    private func reconcileImport(_ db: SQLite, _ today: String, _ accepted: [String], _ days: Set<String>) throws -> Int {
+        try closeDays(db, today)
+        let current = try currentEntry(db, today)
+        var incoming = current
+        let active = current?["survivors"] != nil ? nil : today
+        var owner = try ownership(db, days, Set(accepted), active), changed = false
+        for day in days.sorted() {
+            guard var entry = try currentEntry(db, day) else { throw JournalError.database }
+            if try settlePage(&entry, &owner) {
+                if day == today {
+                    changed = true
+                    incoming = entry
+                }
+                if day != today || active == nil {
+                    try db.run("UPDATE entries SET body=? WHERE day=?", [encode(entry), day])
+                }
+            }
+        }
+        var intact = Set(accepted)
+        for key in accepted {
+            guard let body = try db.scalar("SELECT body FROM projects WHERE id=?", [key]) else { throw JournalError.database }
+            var project = try decode(body)
+            if try settleBook(db, &owner, &project) {
+                intact.remove(key)
+                try db.run("UPDATE projects SET body=? WHERE id=?", [encode(project), key])
+            }
+        }
+        if active != nil && (!accepted.isEmpty || days.contains(today) && current?["origins"] != nil) {
+            var entry = try incoming ?? Self.entry(["date": today, "text": "", "origins": [], "tokens": "",
+                                                                  "goal": configuredGoal(db) ?? 750])
+            // A newly published page cannot establish a previous peak
+            // reached only through the manuscript this merge rejected.
+            if try settleDaily(&entry, days.contains(today) ? nil : current, owner, changed, importing: true) {
+                try writeEntry(db, &entry, current)
+            }
+        }
+        // Preserve readable prose, limiting imported activity and vocabulary
+        // to the chapter identities accepted by this same writer transaction.
+        var ignored = 0
+        let drafts = try records(db, """
+            SELECT d.body FROM incoming_day_drafts d LEFT JOIN entries e USING(day)
+            WHERE json_type(d.body,'$.origins')='array' OR json_type(e.body,'$.tokens')='text'
+            """)
+        for var draft in drafts {
+            let day = try draft.field("date"), key = try draft.field("projectId"), chapter = try draft.field("chapterId")
+            if days.contains(day) && (intact.contains(key) || accepted.contains(key) && (day != active || draft["origins"] == nil)) {
+                continue
+            }
+            if chapter.isEmpty {
+                // A rejected total-only row has no readable prose.
+                try db.run("DELETE FROM incoming_day_drafts WHERE day=? AND projectId=? AND chapterId=''", [day, key])
+                ignored += try db.scalar("SELECT changes()").flatMap(Int.init) ?? 0
+                continue
+            }
+            let book = owner.books[key], credit = book?["credit"] as? Record
+            let match = (book?["chapters"] as? [Record])?.first { $0["id"] as? String == chapter }
+            if draft["origins"] != nil, let match, credit?["date"] as? String == day,
+               try match.field("text").utf8.elementsEqual(draft.field("text").utf8),
+               accepted.contains(key) || match["ids"] as? NSDictionary == draft["ids"] as? NSDictionary {
+                let ledger = draftLedger(match, day)
+                draft["chapterWords"] = ledger["chapterWords"] ?? 0
+                draft["activity"] = ledger["activity"]
+                draft["projectWords"] = credit?["words"]
+                for field in ["ids", "origins"] { draft[field] = match[field] }
+            } else {
+                // A newer rejected draft cannot reset the accepted book's
+                // running total to zero in history.
+                let saved = try shares(db, day)
+                draft["projectWords"] = saved[key] != nil || saved["legacy"] != nil ? nil : 0
+                draft["chapterWords"] = 0
+                draft["activity"] = 0
+                draft["kind"] = "structure"
+            }
+            try db.run("""
+                UPDATE incoming_day_drafts SET body=? WHERE day=? AND projectId=? AND chapterId=?
+                """, [encode(draft), day, key, chapter])
+        }
+        return ignored
+    }
+
     private func placeholder(_ entry: Record) -> Bool {
-        let counts = ["projectWords", "journalBulk", "projectDeficit", "activeMs", "breaks", "peakWords",
-                      "legacyCredit", "entered", "projectEntered", "projectGrowth"]
+        let counts = ["floor", "projectWords", "journalBulk", "projectDeficit", "activeMs", "breaks", "peakWords",
+                      "legacyCredit", "entered", "projectEntered", "projectGrowth", "projectEdits", "journalEdits",
+                      "nonWriting", "projectNonWriting", "badgePeak", "badgeActiveMs"]
         let optional = ["startedAt", "completedAt", "timeTo750Ms", "breaksAtGoal"]
         return (entry["text"] as? String) == "" && (entry["title"] as? String ?? "") == "" &&
+            (entry["manuscripts"] as? Record)?.isEmpty != false &&
             (entry["timeline"] as? [[Any]])?.isEmpty == true &&
+            (entry["badgeTimeline"] as? [[Any]])?.isEmpty != false &&
+            (entry["sessionTimeline"] as? [[Any]])?.isEmpty != false &&
             counts.allSatisfy({ (entry[$0] as? Int ?? 0) == 0 }) &&
             optional.allSatisfy({ entry[$0] == nil || entry[$0] is NSNull })
     }
@@ -634,7 +1577,7 @@ struct Journal: Sendable {
             let incoming = try decode(body)
             let day = try incoming.field("date")
             let current = try currentEntry(db, day)
-            if let current, !placeholder(current) || placeholder(incoming) { return }
+            if let current, current["survivors"] != nil || !placeholder(current) || placeholder(incoming) { return }
             var goal = incoming["goal"] as? Int
             if goal == nil {
                 goal = current?["goal"] as? Int

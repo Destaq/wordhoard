@@ -18,6 +18,8 @@ test('counts and prose analysis include code and exclude definitions', () => {
     ['Word[^1].\n\n[^1]: A ==small== note.', 'Word'],
     ['> [^x]: An unreferenced note.\n\nNext.', 'Next'],
     ['1. *Řeka*\n2. don’t re-read', 'Řeka don’t re-read'],
+    ['1945. We fled.\n\n1968. We returned.\n\n1989.', '1945 We fled 1968 We returned 1989'],
+    ['003) First\n7) Last\n1968) Return\n\n> 123456. Later', 'First Last 1968 Return 123456 Later'],
   ] as const) {
     const tokens = expected.split(' ')
     assert.deepEqual(words(source), tokens, source)
@@ -55,6 +57,17 @@ test('chapter counts, Craft and profile totals follow definitions in other chapt
   assert.equal(projectSize(project), 5)
 })
 
+test('cached counts track links in prose after a table and scene divider', () => {
+  const first = {id:'1', title:'', text:'A | B\n--- | ---\n⁂\nOne | Two | [Three][city map]'}
+  const last = {id:'2', title:'', text:''}
+  const project: Project = {id:'p', title:'Book', kind:'book', archived:false, revision:1, updatedAt:1, chapters:[first,last]}
+  assert.equal(projectSize(project), 7)
+  last.text = '[city map]: /map'
+  assert.equal(projectSize(project), 5)
+  last.text = ''
+  assert.equal(projectSize(project), 7)
+})
+
 test('manuscript credit follows links defined in another chapter as definitions change', () => {
   const entry = blankEntry('2026-12-21')
   const first = {id:'1', title:'', text:''}
@@ -62,11 +75,11 @@ test('manuscript credit follows links defined in another chapter as definitions 
   const project: Project = {id:'p', title:'Book', kind:'book', archived:false, revision:1, updatedAt:1, chapters:[first,last]}
   const definition = last.text
   recordManuscriptEdit(entry, project, first, 'See [the map][city map].', 1, 'insertFromPaste')
-  assert.deepEqual([entry.entered, dailyCount(entry), project.written, project.chapters[0]?.written], [3, 3, 3, 3])
+  assert.deepEqual([entry.projectWords, dailyCount(entry), project.written, project.chapters[0]?.written], [3, 3, 3, 3])
   recordManuscriptEdit(entry, project, last, '', 2, 'deleteByCut')
-  assert.deepEqual([entry.projectGrowth, dailyCount(entry), project.chapters[0]?.credit?.growth], [5, 3, 5])
+  assert.deepEqual([projectSize(project), dailyCount(entry), project.chapters[0]?.credit?.words], [5, 5, 5])
   recordManuscriptEdit(entry, project, last, definition, 3, 'historyUndo')
-  assert.deepEqual([entry.projectGrowth, dailyCount(entry), project.chapters[0]?.credit?.growth], [3, 3, 3])
+  assert.deepEqual([projectSize(project), dailyCount(entry), project.chapters[0]?.credit?.words], [3, 3, 3])
 })
 
 test('quoted tasks and reference links contribute only their visible words to counts and Craft', () => {
@@ -87,4 +100,37 @@ test('daily and exported counts agree while the journal export retains Markdown'
   const exported = exportText([entry])
   assert.match(exported, /=== WORDS: 2 ===/)
   assert.ok(exported.endsWith(entry.text))
+})
+
+test('autosave reuses formatted chapters and invalidates only readers of changed labels', async t => {
+  const {Lexer}=await import('../src/vendor/marked.esm.ts')
+  const reader={id:'reader',title:'',text:'> **[Here][City  Map]**'}
+  const other={id:'other',title:'',text:'A [letter][ink].[^1]\n\n[^1]: Footnote.\n\n[ink]: /'}
+  const defs={id:'defs',title:'',text:'[^1]: Local note'}
+  const project: Project={id:'p',kind:'book',title:'Book',archived:false,revision:1,updatedAt:1,chapters:[reader,other,defs]}
+  const day=blankEntry('2026-12-21')
+  assert.equal(projectSize(project),5)
+  await Promise.resolve()
+  const parsed=new Set<string>(), lex=Lexer.prototype.lex
+  Lexer.prototype.lex=function(text) { parsed.add(text); return lex.call(this,text) }
+  t.after(()=>{Lexer.prototype.lex=lex})
+  recordManuscriptEdit(day,project,defs,'[city map]: /one',1)
+  assert.equal(dailyCount(day),0)
+  assert.equal(projectSize(project),3)
+  assert.ok(parsed.has(reader.text))
+  assert.ok(!parsed.has(other.text))
+  parsed.clear()
+  recordManuscriptEdit(day,project,defs,'[city map]: /two\n[unrelated]: /',2)
+  await Promise.resolve()
+  assert.equal(projectSize(project),3)
+  assert.ok(!parsed.has(reader.text))
+  assert.ok(!parsed.has(other.text))
+  recordManuscriptEdit(day,project,defs,'',3)
+  assert.equal(dailyCount(day),0)
+  assert.equal(projectSize(project),5)
+  assert.ok(parsed.has(reader.text))
+  parsed.clear()
+  await Promise.resolve()
+  assert.equal(projectSize(project),5)
+  assert.deepEqual([...parsed],[])
 })

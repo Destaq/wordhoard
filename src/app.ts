@@ -1,20 +1,35 @@
 import { isRecord } from './types.ts';
-import type { Chapter, DatedChapter, EditSelection, EntriesResponse, Entry, ImportRequest, ImportResponse, Project, ProjectsResponse } from './types.ts';
+import type { Chapter, DatedChapter, EditSelection, EntriesResponse, Entry, ImportRequest, ImportResponse, Project, ProjectsResponse, Version } from './types.ts';
 import type { Pending } from './store.ts';
-import type { Editor } from './editor.ts';
-import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,recovery as recoveryScreen,showRecovery,tell,download,remember,read } from './ui.ts';
-import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,plainWords,chapterSize,projectSize,plural,number,recordEdit,recordManuscriptEdit,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,done,hasEntry,placeholder } from './journal.ts';
-import { api,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,goal,entryFor,setGoal,endWritingDay,canMark,mark,stage,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,drafts,unsaved } from './store.ts';
-import { chapterError,exportBackup,exportText,previewImport } from './transfer.ts';
-import { renderInsights } from './insights.ts';
-import { searchFor,highlight,chapterHits } from './search.ts';
-import { renderBadges } from './badges.ts';
+import type { Editor, EchoSelection } from './editor.ts';
+import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,dismiss,recovery as recoveryScreen,showRecovery,tell,download,remember,read,weekdays,startOfWeek } from './ui.ts';
+import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,chapterSize,projectSize,prepareManuscript,plural,number,recordEdit,recordManuscriptEdit,replaceChapters,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,done,hasEntry,placeholder,closeDay,beginEdit,holdingProgress,settleProgress } from './journal.ts';
+import { api,journalHeaders,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,earned,goal,entryFor,setGoal,finishDay,endWritingDay,canMark,mark,stage,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,drafts,unsaved,badgeDrafts } from './store.ts';
+import { datedTexts } from './drafts.ts';
+import { chapterError,exportBackup,exportRecovery,exportText,previewImport,readWritingFile,recoveryError } from './transfer.ts';
+import { bookSource,chapterName,chapterTexts } from './manuscript.ts';
+import { exportMenu,submissionDetails } from './submission.ts';
+import { renderInsights,scoringHelp,scoringRules } from './insights.ts';
+import { mountSearch,type SearchState } from './library-search.ts';
+import { searchText } from './search-text.ts';
+import { readerRange,paintMatch } from './highlight.ts';
+import { setupOutline } from './outline.ts';
+import { firstHeading,markedChapters,splitScenes } from './scenes.ts';
+import { quickSwitch,rememberDocument } from './switcher.ts';
+import { appleKeyboard,shortcutModifier } from './shortcuts.ts';
+import { browseJournal,cacheHistory,entryRows,onThisDay,progress } from './browse.ts';
+import { openFind,openPastFind,refreshPastFind,closeFind,type ReaderDraft } from './find.ts';
+import { collectionStats,renderBadges } from './badges.ts';
 import { watchBadges } from './celebrate.ts';
-import { setupTools } from './tools.ts';
-import { nativeProgress,setupNative,showNativeSettings,stopDictation } from './native.ts';
-import { createEditor,installClipboard,plainText,speechEdit,splitMarkdown,formattingHelp } from './editor.ts';
-import { markdown,htmlDocument,safeLink,combineChapters,exportMarkdown } from './markdown.ts';
+import { earlierBadges,claimBadges } from './badge-records.ts';
+import { promptsPending,setupTools } from './tools.ts';
+import { setupSpotify } from './spotify-ui.ts';
+import { nativeProgress,printPage,setupNative,showNativeSettings,stopDictation } from './native.ts';
+import { createEditor,installClipboard,selectEcho,speechEdit,splitMarkdown,formattingHelp,type History } from './editor.ts';
+import { markdown,readingPage,safeLink,exportMarkdown,headingTitle } from './markdown.ts';
+import {normalizeTyping,setOrigins} from './origins.ts';
 import { blocks,splitPoint } from './blocks.ts';
+import { bookPage } from './book-page.ts';
 import { bookDefinitions,chapterMarkdown } from './references.ts';
 
 type Page = 'write' | 'library' | 'stats' | 'badges' | 'settings';
@@ -25,13 +40,17 @@ interface Options {
   id?: string
   chapter?: string
   pos?: number
+  end?: number
+  y?: number
+  near?: boolean
+  echo?: EchoSelection
   shelf?: string
-  query?: string
+  search?: SearchState
   journalMonth?: string
   rowLimit?: number
   scroll?: number
 }
-interface Route { where: Destination, options: Options }
+interface Route { where: Destination, options: Options, replacement?: boolean }
 interface Manuscript { readonly project: Project, readonly chapter: Chapter }
 interface Writer { editor: Editor, manuscript: Manuscript | null, entry: Entry }
 
@@ -53,15 +72,19 @@ const input=(selector: string)=>$<HTMLInputElement>(selector);
 let today=iso(), date=today, month=today.slice(0,7), page: Page='write', previousInput=0, pinned='', focusMode=false;
 let active: Manuscript | null=null, managed: Project | undefined;
 let writer: Writer | undefined, finishing: Promise<boolean> | undefined;
+let flushBadges: ReturnType<typeof watchBadges> | undefined;
 let tool: ReturnType<typeof setupTools>;
+let spotify: ReturnType<typeof setupSpotify>;
 let unplaced='';
-let shelf='projects', query='', journalMonth='', rowLimit=60;
-let upload: ReturnType<typeof previewImport> | null=null, preview: Project | Entry | undefined;
-let pendingCursor: number | undefined, disposeInsights: (()=>void) | undefined;
+let shelf='projects', journalMonth='', rowLimit=60;
+let search: SearchState | undefined;
+let upload: ReturnType<typeof prepareImport> | null=null, preview: Project | Entry | undefined;
+let insights: ReturnType<typeof renderInsights> | undefined, disposeSearch: (()=>void) | undefined;
+let outline: ReturnType<typeof setupOutline> | undefined;
+let clearFlash: (()=>void) | undefined, clearReader: (()=>void) | undefined;
 
 const sortedDays=()=>[...entries.values()].filter(hasEntry).sort((a,b)=>b.date.localeCompare(a.date));
 const sortedBooks=()=>[...projects.values()].sort((a,b)=>b.updatedAt-a.updatedAt);
-const chapterName=(p: Project,c: Chapter)=>c.title||(p.kind==='book'?'Chapter ':'Scene ')+(p.chapters.indexOf(c)+1);
 const monthKeys=()=>Array.from({length:daysInMonth(month)},(_,i)=>month+'-'+pad(i+1));
 const target=()=>active?.chapter??entryFor(date);
 const otherChapters=({project,chapter}: Manuscript)=>project.chapters.filter(c=>c!==chapter).map(c=>c.text);
@@ -81,13 +104,21 @@ function rememberPlace(){
   remember('cursor-'+chapter.id,ed.selectionStart);
 }
 window.addEventListener('pagehide',rememberPlace);
+window.addEventListener('beforeunload',event=>{
+  // The browser cannot await the native flush bridge. The store only
+  // sees committed writing, so guard the in-progress candidate here.
+  if(writer?.editor.composition)event.preventDefault();
+});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)rememberPlace();});
 // Keep navigation in memory so search phrases and private titles stay out of URLs.
 const routes=new Map<string,Route>();
+// The manuscript on screen, and the undo history of the chapters visited in it.
+let book: ReturnType<typeof bookPage> | undefined;
+const histories=new Map<string,History>();
 let route: string | undefined, pendingPop: string | undefined;
 let navigation=0;
 function currentRoute(): Route | undefined {
-  if(page==='library')return {where:page,options:{shelf,query,journalMonth,rowLimit,scroll:scrollY}};
+  if(page==='library')return {where:page,options:{shelf,search,journalMonth,rowLimit,scroll:scrollY}};
   if(page==='write')return active?{where:'project',options:{id:active.project.id,chapter:active.chapter.id}}:{where:'day',options:{date}};
   return route?routes.get(route):undefined;
 }
@@ -139,8 +170,21 @@ function updateCount(){
   status();
 }
 window.addEventListener('savestate',status);
-window.addEventListener('goalupdated',()=>{
-  if(writing()){calendar();updateCount();}
+window.addEventListener('backupwarning',event=>{
+  if(!(event instanceof CustomEvent) || typeof event.detail!=='string')return;
+  // Let the save finish its normal confirmation before showing the warning.
+  const message=event.detail, warn=()=>tell(message,10000);
+  setTimeout(()=>{
+    if(modal.open)modal.addEventListener('close',warn,{once:true});
+    else warn();
+  },0);
+});
+window.addEventListener('creditsettled',()=>{
+  if(writing()){calendar();updateDays();updateCount();}
+});
+window.addEventListener('goalupdated',event=>{
+  if(event instanceof CustomEvent && event.detail===today)spotify.goalReached();
+  if(writing()){calendar();updateDays();updateCount();}
 });
 const changeStatus=()=>$('#change-status');
 const freshLink='Double-click Open Wordhoard.command for a fresh link.';
@@ -162,8 +206,18 @@ function speechIssue(){
 }
 // Block new recordings while navigation, rollover or Quit waits for the
 // current recognition result and its save. Concurrent requests share the wait.
+async function settleWriting(){
+  // A composition may start while an earlier autosave is still in flight.
+  do{
+    while(writer?.editor.composition)await writer.editor.composition;
+    finishBlock();
+    const ready=await (stopDictation()??flush());
+    if(!ready)return false;
+  }while(writer?.editor.composition);
+  return true;
+}
 function finishWriting(){
-  finishing??=(stopDictation()??flush()).finally(()=>{finishing=undefined;});
+  finishing??=settleWriting().finally(()=>{finishing=undefined;});
   return finishing;
 }
 function saveIssue(){
@@ -172,14 +226,15 @@ function saveIssue(){
     popup('Couldn’t save your writing','');
     reviewId=dialogId;
   }
-  const reason=conflict?otherVersion:!issue?'Your latest edits are still waiting to be saved.':
+  const reason=conflict?otherVersion:!issue?'Your latest edits are still unsaved.':
     desktop?'Wordhoard couldn’t write your latest changes to this Mac.':'This tab couldn’t send your latest edits to Wordhoard.';
   const detail=canReopen()?'If you open the saved version, your draft will stay in Settings until you discard it.':
-    !issue?'Once your writing is saved, submit this change again.':
+    !issue?'After saving, try this change again.':
     !desktop && issue instanceof SaveError && issue.status===403?freshLink:
-    rejected()?issue.message:'Keep this '+(desktop?'window':'tab')+' open until your writing is saved.';
-  showRecovery(recovery(issue?'Couldn’t save your writing':'Save your writing first',reason,'retry',detail,
-    btn('draft','Download my draft','download','text-btn')+(canReopen()?btn('reload-version','Open saved version','','text-btn'):'')));
+    rejected() || issue instanceof SaveError && issue.readOnly?issue.message:'Keep this '+(desktop?'window':'tab')+' open until your writing is saved.';
+  const {hint,buttons}=draftDownloads();
+  showRecovery(recovery(issue?'Couldn’t save your writing':'Save your writing first',reason,'retry',detail+hint,
+    buttons+(canReopen()?btn('reload-version','Open saved version','','text-btn'):'')));
 }
 async function go(where: Destination,options: Options={},pop?: string){
   if(!initialized)return;
@@ -201,9 +256,45 @@ async function go(where: Destination,options: Options={},pop?: string){
   if(!ready || dirty())return saveIssue();
   showPage(where,options,pop);
 }
+// A switch waits for the save in progress. Keep what is typed meanwhile
+// for the chapter the writer chose.
+let moving=0, typed='';
+function holdKey(ev: KeyboardEvent){
+  if(modal.open || ev.metaKey || ev.ctrlKey || ev.isComposing)return;
+  ev.preventDefault();ev.stopImmediatePropagation();
+  if(ev.key==='Enter')typed+='\n';
+  else if(ev.key==='Backspace')typed=typed.slice(0,-1);
+  else if([...ev.key].length===1)typed+=ev.key;
+}
+async function moveTo(place: Options){
+  if(!moving++)window.addEventListener('keydown',holdKey,true);
+  const from=writer;
+  try{
+    const move=go('project',place);
+    if(document.activeElement===from?.editor)from?.editor.blur();
+    await move;
+  }finally{
+    if(!--moving){
+      window.removeEventListener('keydown',holdKey,true);
+      const text=typed, ed=writer?.editor;typed='';
+      if(ed && writer===from && !modal.open)ed.focus({preventScroll:true});
+      else if(ed && writer!==from)for(const part of text.split(/(\n)/)){
+        if(part==='\n')ed.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
+        else if(part)ed.insertText(part);
+      }
+    }
+  }
+}
+function updateDay(day=iso()){
+  if(day===today)return;
+  const previous=entries.get(today);
+  if(previous)void finishDay(previous).catch(report);
+  for(const project of projects.values())closeDay(project,day);
+  today=day;
+}
 function showPage(where: Destination,options: Options={},pop?: string){
   const current=currentRoute();
-  today=iso();
+  updateDay();
   if(route && current)routes.set(route,current);
   if(where==='write') {
     where=active?'project':'today';
@@ -214,20 +305,30 @@ function showPage(where: Destination,options: Options={},pop?: string){
   if(where==='project'){
     const project=options.id?projects.get(options.id):undefined;
     const first=project?.chapters[0];
-    if(!project || !first)return tell('This project has no chapters.');
+    if(!project || !first)return tell('This manuscript has no chapters.');
     const place=read('place-'+project.id);
     const last=isRecord(place)?place.id:undefined;
     const chapter=project.chapters.find(c=>c.id===(options.chapter||last))||first;
+    if(options.echo && (chapter.id!==options.chapter || chapter.text!==options.echo.source))
+      return tell('The manuscript changed. Reopen Craft to refresh this echo.');
     next={project,chapter};
     const position=isRecord(place) && last===chapter.id && typeof place.pos==='number'?place.pos:0;
     cursor??=read('cursor-'+chapter.id,position);
   }
-  pushRoute(where,options,pop);
-  disposeInsights?.();disposeInsights=undefined;
-  pendingCursor=cursor;
-  modal.close(); setFocus(false,false);
+  // Never replay a selection or keep an old chapter in navigation history.
+  pushRoute(where,options.echo?{id:options.id,chapter:options.chapter}:options,pop);
+  // Another chapter of the same manuscript only moves the editor.
+  const stay=!!book && page==='write' && !!next && active?.project.id===next.project.id && main.contains(book.root);
+  if(!stay){book?.dispose();book=undefined;histories.clear();}
+  insights?.dispose();insights=undefined;
+  disposeSearch?.();disposeSearch=undefined;
+  clearFlash?.();clearReader?.();clearReader=undefined;closeFind();
+  outline?.dispose();outline=undefined;
+  modal.close(); if(!stay)setFocus(false,false);
   previousInput=0;
-  writer?.editor.dispose();writer=undefined;
+  const previous=writer?.editor;
+  if(stay && previous?.dataset.chapter)histories.set(previous.dataset.chapter,previous.history());
+  previous?.dispose();writer=undefined;
   if(where==='today' || where==='day' || where==='project'){
     active=next??null;
     if(active)remember('last-book',active.project.id);
@@ -243,52 +344,131 @@ function showPage(where: Destination,options: Options={},pop?: string){
   document.title=title+' · Wordhoard';
   dock.hidden=page!=='write';
   main.className=page;
-  main.innerHTML='';
-  if(page==='write') showWriter();
+  if(!stay)main.innerHTML='';
+  // Past pages are read-only, but browsing them doesn't leave Write.
+  const writingKey=writing()?active?.project.id??'daily':'';
+  spotify.view(page==='write'?writingKey:undefined,today);
+  if(page==='write'){
+    showWriter(cursor,options.end,options.echo,options);
+    // Saving a title rebuilds the same document. Explicit search results,
+    // changed text and different documents supply their own positions.
+    const ed=editor();
+    if(ed && previous && options.pos===undefined && !options.echo && ed.value===previous.value &&
+        ed.dataset.date===previous.dataset.date && ed.dataset.project===previous.dataset.project &&
+        ed.dataset.chapter===previous.dataset.chapter)
+      ed.setSelectionRange(previous.selectionStart,previous.selectionEnd);
+  }
   if(page==='library'){
-    shelf=options.shelf||'projects';query=options.query||'';rowLimit=options.rowLimit||60;
-    journalMonth=options.journalMonth||'';showLibrary();
+    shelf=options.shelf||'projects';search=options.search;rowLimit=options.rowLimit||60;
+    journalMonth=options.journalMonth||'';showLibrary(options.scroll);
   }
   if(page==='stats'){
     main.innerHTML='<h1>Stats</h1><div id="insights"></div>';
-    disposeInsights=renderInsights($('#insights'),{entries,projects,today,day:options.day,projectId:options.id,onDay:d=>go('day',{date:d})});
+    insights=renderInsights($('#insights'),{entries,projects,today,journalHeaders,day:options.day,projectId:options.id,
+      onDay:d=>d===today?go('today'):go('day',{date:d}),onChapter:(id,chapter,echo)=>go('project',{id,chapter,echo}),
+      saveTarget:async(project,target)=>saveDialogChange(async()=>{
+        reviewId=dialogId;
+        if(target)project.target=target;else delete project.target;
+        mark(project);
+        if(!await flush(true))throw problem();
+      })??false});
   }
-  if(page==='badges')renderBadges(main,entries,projects,today);
+  if(page==='badges')renderBadges(main,entries,projects,today,flushBadges);
   if(page==='settings')settings();
   if(page!=='write')main.focus({preventScroll:true});
-  window.scrollTo(0,options.scroll||0);
+  if(!stay)window.scrollTo(0,options.scroll||0);
 }
 function manuscriptHeading({project}: Manuscript){
-  return `<div class="project-top"><div class="trail"><button class="back" data-go="library" aria-label="Back to Library">${icon('chevron-left')}Library</button><button class="text-btn" data-go="today">Today</button></div>
-    <div>${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
-    <div class="heading-wrap"><h1><button data-action="rename" title="Rename manuscript">${esc(project.title)}</button></h1></div>
-    <div class="chapter-bar"><button class="text-btn" data-action="chapters"></button>
-    ${ib('add-chapter','plus',project.kind==='book'?'Add chapter':'Add scene')}<span id="chapterTotal" ${prefs.count?'':'hidden'}></span><div id="neighbors"></div></div>`;
+  return `<div class="project-top"><div class="trail"><button class="back" data-go="library" aria-label="Back to Library">${icon('chevron-left')}Library</button><button class="text-btn" data-go="today">Today</button>
+    <button class="text-btn" data-action="chapters"></button><span id="chapterTotal" ${prefs.count?'':'hidden'}></span></div>
+    <div>${btn('outline','Outline','panel-left','text-btn','aria-expanded="false" title="Outline ('+(appleKeyboard()?'⌘ Option':'Ctrl Shift')+' O)"')}${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
+    <div class="heading-wrap"><h1><button data-action="rename" title="Rename manuscript">${esc(project.title)}</button></h1></div>`;
 }
-function showWriter(){
+let historyReady=false;
+async function prepareHistory(){
+  const day=today, snapshot=[...entries.values()];
+  try{
+    // Manuscript credit is on the entries. The permanent badge check
+    // already measures the full books from its confirmed snapshot.
+    const {daily}=await collectionStats(entries,new Map(),day);
+    cacheHistory(snapshot,day,daily);
+  }catch{ /* The writer can still calculate its own counts. */ }
+  historyReady=true;
+  updateDays();
+}
+function updateDays(){
+  if(!historyReady)return;
+  const line=document.querySelector('#writing-days');
+  if(line)line.innerHTML=progress(entries,today,!active);
+}
+function showWriter(cursor?:number,end?:number,echo?: EchoSelection,hold: Pick<Options,'y'|'near'>={}){
+  try{renderWriter(cursor,end,echo,hold);}
+  catch{
+    // Leave a failed render outside the save path. Even a document the
+    // Markdown parser can't handle can be downloaded byte for byte.
+    writer?.editor.dispose();writer=undefined;
+    outline?.dispose();outline=undefined;
+    book?.dispose();book=undefined;
+    dock.hidden=true;
+    const name=active?active.project.title+' - '+(active.chapter.title||'Draft'):date;
+    const text=target().text;
+    main.innerHTML=recoveryScreen('Couldn’t display this '+(active?'chapter':'page'),
+      'Your writing is unchanged. You can download the original text or open another document.',
+      'retry-document','The rest of your writing is available in the Library.',
+      btn('download-source','Download original text','download'));
+    $('[data-action="download-source"]',main).onclick=()=>download(name+'.md',text);
+    main.focus();
+  }
+}
+function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near}: Pick<Options,'y'|'near'>={}){
   const e=entryFor(date);
-  main.innerHTML=active?manuscriptHeading(active):
+  if(active && book)$('.heading-wrap button').textContent=active.project.title;
+  else main.innerHTML=active?manuscriptHeading(active):
     `<div class="day-top">
       <h1>${date===today?`<button data-action="name-day" title="Edit entry title">${esc(e.title||fullDate(date))}</button>`:esc(e.title||fullDate(date))}</h1>
       <div class="month-nav"></div>
     </div><div class="days" role="group" aria-label="Days of the month"></div>`;
   if(!active)calendar();
-  main.insertAdjacentHTML('beforeend','<div id="pinned"></div>');
+  rememberDocument(active?active.project.id+'/'+active.chapter.id:date);
   if(writing()){
-    const ed=createEditor(askLink,active?otherChapters(active):[],()=>startWriting(ed));
+    beginEdit(e,entries);
+    const pin=document.createElement('div');pin.id='pinned';
+    if(!book){
+      main.insertAdjacentHTML('beforeend','<div id="writing-days"></div>');
+      updateDays();
+    }
+    const definitions=active?prepareManuscript(active.project,active.chapter):undefined;
+    const ed=createEditor(askLink,active?otherChapters(active):[],()=>{
+      // A newer draft may arrive between selecting the echo and typing.
+      if(echo && (!currentWriter(source) || active?.chapter.text!==echo.source || ed.value!==echo.source.replace(/\r\n?/g,'\n'))){
+        ed.setReadOnly(true);
+        return tell('The manuscript changed. Reopen Craft to refresh this echo.');
+      }
+      startWriting(ed);
+    },definitions,()=>currentWriter(source)?target():undefined);
+    const source={editor:ed,manuscript:active,entry:e};
+    writer=source;
     ed.id='editor';ed.setAttribute('aria-label',active?chapterName(active.project,active.chapter)+' manuscript':'Daily writing');
     ed.placeholder='Write something here…';ed.spellcheck=prefs.spell;
-    ed.setAttribute('autocorrect','off');ed.setAttribute('dir','auto');
+    ed.setAttribute('autocorrect','off');
     ed.value=target().text;
     if(active){
       ed.dataset.project=active.project.id;
       ed.dataset.chapter=active.chapter.id;
     }else ed.dataset.date=date;
-    main.append(ed);
-    if(active)chapterLinks();
-    const source={editor:ed,manuscript:active,entry:e};
-    writer=source;
+    if(active){
+      const saved=histories.get(active.chapter.id);
+      if(saved)ed.resume(saved);
+      if(!book){
+        const id=active.project.id;
+        book=bookPage(place=>{moveTo({id,...place}).catch(report);});
+        main.append(book.root);
+      }
+      showBook(ed,[pin]);
+      chapterLinks();
+    }else main.append(pin,ed);
     ed.addEventListener('input',ev=>{
+      echo=undefined;
       if(currentWriter(source) && !locked())onInput(source,ed.value,ev.inputType,ev.data,ed.selectionBeforeInput);
     });
     ed.addEventListener('blur',rememberPlace);
@@ -296,15 +476,41 @@ function showWriter(){
       if(ev.target===ed&&ev.key==='Tab'&&!ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey){
         ev.preventDefault();ed.insertText('\t');
       }
+      else if(ev.target===ed && !ev.defaultPrevented && currentWriter(source))book?.cross(ev);
     });
     drawPrompt();
-    const pos=pendingCursor??ed.value.length;
-    ed.setSelectionRange(pos,pos);pendingCursor=undefined;
-    if(matchMedia('(pointer:fine)').matches)ed.focus({preventScroll:true});
-    if(active)rememberPlace();
-    requestAnimationFrame(()=>{fitEditor();if(ed.value && ed.isConnected) centerCursor(true);});
+    const pos=cursor??ed.value.length;
+    if(echo){
+      if(!selectEcho(ed,echo))tell('Couldn’t select the word. Check the passage before editing.');
+    }else{
+      if(matchMedia('(pointer:fine)').matches)ed.focus({preventScroll:true});
+      ed.setSelectionRange(pos);
+    }
+    if(active){
+      rememberPlace();
+      outline=setupOutline(ed,active.project,active.chapter,chapterLinks);
+    }
+    if(y!==undefined){
+      // The line that was clicked stays under the pointer.
+      fitEditor();
+      const caret=ed.caretRect();
+      scrollBy(0,(caret.top+caret.bottom)/2-y);
+    }else if(near){
+      fitEditor();
+      const caret=ed.caretRect(), bar=document.querySelector('.project-top')?.getBoundingClientRect().bottom??0;
+      scrollBy(0,Math.min(0,caret.top-bar-16)+Math.max(0,caret.bottom-innerHeight+dock.offsetHeight+30));
+    }
+    requestAnimationFrame(()=>{
+      if(!ed.isConnected || writer!==source)return;
+      fitEditor();
+      if(y===undefined && !near)centerCursor(true);
+      if(end!==undefined){
+        ed.highlight(pos,end);
+        flash(()=>ed.highlight());
+      }
+    });
   }else{
-    showPast(e);
+    showPast(e,cursor,end);
   }
   $('#tools').hidden=!writing();
   document.querySelector('#writer-more')?.remove();
@@ -312,21 +518,38 @@ function showWriter(){
   updateCount();
 }
 
+function showBook(ed: Editor,extras: Element[]=[]){
+  if(active)book?.show(active.project,active.chapter,ed,extras);
+}
 function chapterLinks(){
   if(!active)return;
-  const {project,chapter}=active;
-  const name=chapterName(project,chapter);
-  $('.chapter-bar .text-btn').innerHTML=icon('list')+esc(name)+icon('chevron-down');
+  const name=chapterName(active.project,active.chapter);
+  $('.project-top [data-action=chapters]').innerHTML=icon('list')+'<span>'+esc(name)+'</span>'+icon('chevron-down');
   editor()?.setAttribute('aria-label',name+' manuscript');
-  const idx=project.chapters.indexOf(chapter);
-  const term=project.kind==='book'?'chapter':'scene';
-  const link=(delta: number,label: string,name: string)=>{
-    const dest=project.chapters[idx+delta];
-    return ib('open','chevron-'+name,label+' '+term,dest?`data-id="${project.id}" data-chapter="${dest.id}" data-pos="0"`:'disabled');
-  };
-  $('#neighbors').innerHTML=project.chapters.length>1?link(-1,'Previous','left')+link(1,'Next','right'):'';
 }
-function showPast(e: Entry){
+function flash(clear: ()=>void){
+  const timer=setTimeout(()=>clearFlash?.(),2000);
+  clearFlash=()=>{clearTimeout(timer);clear();clearFlash=undefined;};
+}
+const draftViews=new WeakMap<HTMLElement,{text:string,view?:ReturnType<typeof searchText>}>();
+function visibleDrafts(){
+  return [...main.querySelectorAll<HTMLElement>('#past-drafts details[open] article')].flatMap(article=>{
+    const draft=draftViews.get(article);
+    if(!draft)return [];
+    draft.view??=searchText(draft.text);
+    return {article,view:draft.view};
+  });
+}
+function revealPast(start?:number,end?:number,draft?:ReaderDraft){
+  clearReader?.();clearReader=undefined;
+  if(start===undefined || end===undefined)return;
+  const visible=draft?.view??searchText(entryFor(date).text);
+  const range=readerRange(draft?.article??$('.write>article'),visible.text,visible.visibleOffset(start),visible.visibleOffset(end));
+  if(!range)return;
+  window.scrollBy(0,range.getBoundingClientRect().top-innerHeight*.4);
+  clearReader=paintMatch(range);
+}
+function showPast(e: Entry,pos?:number,end?:number){
   const days=sortedDays().map(en=>en.date);
   const older=days.find(d=>d<date), newer=days.filter(d=>d>date).at(-1);
   const move=(d: string | undefined,label: string,arrow: string)=>ib('date','chevron-'+arrow,label,d?`data-day="${d}"`:'disabled');
@@ -338,6 +561,11 @@ function showPast(e: Entry){
   article.innerHTML=e.text?markdown(e.text):'<p class="muted">No journal entry for this day.</p>';
   if(e.title)article.insertAdjacentHTML('afterbegin',`<p class="hint">${esc(fullDate(date))}</p>`);
   if(hasEntry(e))loadPastChapters(e,$('#past-drafts'),article).catch(report);
+  if(pos!==undefined && end!==undefined)requestAnimationFrame(()=>{
+    if(!article.isConnected)return;
+    revealPast(pos,end);
+    flash(()=>revealPast());
+  });
 }
 async function loadPastChapters(e: Entry,box: HTMLElement,article: HTMLElement){
   if(e.projectWords)box.textContent='Opening dated drafts…';
@@ -354,21 +582,30 @@ async function loadPastChapters(e: Entry,box: HTMLElement,article: HTMLElement){
     box.textContent=e.projectWords?plural(e.projectWords,'word')+' from manuscripts. No draft saved for this day.':'';
     return;
   }
+  const history=chapters.some(c=>c.text.includes('['))?await badgeDrafts(today).catch(()=>undefined):[];
+  if(!box.isConnected)return;
+  const texts=datedTexts(chapters,e.date,history??[]);
   if(!e.text.trim()&&!e.title)article.hidden=true;
   box.innerHTML=`<h2>Manuscripts</h2><p class="hint">Read the last version saved on ${esc(fullDate(e.date))}.</p>`;
+  if(!history)box.insertAdjacentHTML('beforeend',`<p class="hint">Links and notes from earlier drafts may be missing.
+    ${btn('retry-drafts','Try again','','text-btn')}</p>`);
   chapters.forEach((c,i)=>{
     const p=projects.get(c.projectId),live=p?.chapters.find(item=>item.id===c.chapterId);
-    const label=c.title||(live && p?chapterName(p,live):'Draft '+(i+1));
+    const text=texts.get(c)??c.text;
+    const label=c.title||firstHeading(text)||'Draft '+(i+1);
     const details=document.createElement('details');
     details.innerHTML=`<summary>${esc(c.projectTitle)} <span>· ${esc(label)}</span></summary>
     <div class="actions">${live?btn('open','Open current version','pen-line','text-btn',`data-id="${c.projectId}" data-chapter="${c.chapterId}"`):''}
     ${btn('copy-day','Download dated copy','download','text-btn')}</div><article class="prose"></article>`;
-    $('[data-action="copy-day"]',details).onclick=()=>downloadMarkdown(`${e.date} - ${c.projectTitle} - ${label}`,c.text);
+    $('[data-action="copy-day"]',details).onclick=()=>downloadMarkdown(`${e.date} - ${c.projectTitle} - ${label}`,text);
     details.addEventListener('toggle',()=>{
-      if(details.open&&!details.dataset.loaded){
-        $('.prose',details).innerHTML=markdown(c.text)||'<p class="muted">Empty draft</p>';
-        details.dataset.loaded='1';
+      if(!details.isConnected)return;
+      const article=$('.prose',details);
+      if(details.open&&!draftViews.has(article)){
+        article.innerHTML=markdown(text)||'<p class="muted">Empty draft</p>';
+        draftViews.set(article,{text});
       }
+      refreshPastFind();
     });
     box.append(details);
     if(chapters.length===1&&!e.text.trim())details.open=true;
@@ -388,19 +625,27 @@ function askLink(accept: (url: string)=>void,linked: boolean){
     modal.close();accept(url);
   };
 }
-function readingView(title: string,text: string|string[]){
-  popup(title,`<div class="actions">${btn('html','Download HTML','download')}${btn('print','Print')}</div>
-    <article class="prose">${markdown(text)||'<p class="muted">Nothing written yet.</p>'}</article>`,true);
-  $('[data-action="html"]',modal).onclick=()=>download(title+'.html',htmlDocument(title,text));
-  $('[data-action="print"]',modal).onclick=()=>window.print();
+function readingView(title: string,source: Project|Entry,only?: number){
+  const text='chapters' in source?chapterTexts(source):source.text;
+  const page=readingPage(title,text,only);
+  popup(page.name,`<div class="actions">${btn('html','Download HTML','download')}${btn('print','Print','printer')}</div>
+    <article class="prose">${page.body||'<p class="muted">Nothing written yet.</p>'}</article>`,true);
+  $('#modal-heading',modal).innerHTML=page.heading;
+  $('#modal-heading',modal).dir='auto';
+  $('[data-action="html"]',modal).onclick=()=>download(page.name+'.html',page.html());
+  $('[data-action="print"]',modal).onclick=printPage;
 }
 // Printing directly from the writer uses the same layout as Reading view.
 window.addEventListener('beforeprint',()=>{
   const ed=editor();
   if(ed&&!modal.open&&!document.querySelector('#print-copy'))
-    ed.insertAdjacentHTML('afterend',`<article id="print-copy" class="prose">${markdown(readingText(ed.value))}</article>`);
+    main.insertAdjacentHTML('beforeend',`<article id="print-copy" class="prose">${markdown(
+      active && active.project.chapters.length>1?['# '+headingTitle(active.project.title),...chapterTexts(active.project)]:readingText(ed.value))}</article>`);
 });
 window.addEventListener('afterprint',()=>document.querySelector('#print-copy')?.remove());
+function dayTitle(day:string,words:number,complete:boolean){
+  return fullDate(day)+(words?' · '+plural(words,'word'):'')+(complete?' · Goal reached':'');
+}
 function calendar(){
   const nav=document.querySelector('.month-nav');
   if(!nav)return;
@@ -414,7 +659,7 @@ function calendar(){
 
   strip.style.setProperty('--days',String(daysInMonth(month)));
   strip.innerHTML=monthKeys().map(key=>{
-    const d=entries.get(key),words=dailyCount(d),title=fullDate(key)+(words?' · '+plural(words,'word'):'')+(done(d)?' · Goal reached':'');
+    const d=entries.get(key),words=dailyCount(d),title=dayTitle(key,words,done(d));
     return `<button class="day ${key===date?'selected':''} ${done(d)?'done':words?'partial':''}" data-action="date" data-day="${key}" aria-label="${title}" title="${title}" ${key===today?'aria-current="date"':''} ${key>today?'disabled':''}>${done(d)?icon('check'):+key.slice(-2)}</button>`;
   }).join('');
 }
@@ -425,15 +670,18 @@ function drawPrompt(){
 }
 function fitEditor(){
   const ed=editor();if(!ed)return;
-  const top=ed.getBoundingClientRect().top+scrollY;
+  // Only the end of a manuscript has room to spare below it.
+  if(active && active.chapter!==active.project.chapters.at(-1)){ed.style.minHeight='';return;}
+  const top=(ed.closest('section')??ed).getBoundingClientRect().top+scrollY;
   ed.style.minHeight=Math.max(170,window.innerHeight-top-dock.offsetHeight-16)+'px';
 }
 function centerCursor(force=false){
-  const ed=editor();if(!ed || !ed.value)return;
+  const ed=editor(), among=!!active && active.project.chapters.length>1;
+  if(!ed || !ed.value && !among)return;
   if(!force && (!prefs.typewriter || ed.selectionEnd<ed.value.length-20))return;
   const mid=innerHeight*.49;
   const caret=ed.caretRect(),y=(caret.top+caret.bottom)/2;
-  if(y>innerHeight-dock.offsetHeight-30 || (prefs.typewriter&&y>mid+30)|| (force && y<20)){
+  if(y>innerHeight-dock.offsetHeight-30 || (prefs.typewriter&&y>mid+30)|| (force && y<(active?80:20))){
     scrollBy(0,y-(prefs.typewriter?mid:innerHeight*.72));
   }
 }
@@ -453,7 +701,7 @@ function canEdit({manuscript,entry}: Writer){
 }
 function speechTarget(){
   const source=writer;
-  if(finishing || locked() || unplaced || !source || source.editor.readOnly || !currentWriter(source))return;
+  if(finishing || locked() || unplaced || !source || source.editor.composition || source.editor.readOnly || !currentWriter(source))return;
   startWriting(source.editor);
   if(!canEdit(source))return;
   const {editor:ed,entry,manuscript}=source;
@@ -484,7 +732,7 @@ function speechTarget(){
     const edit=speechEdit(normalized,start,end,phrase,ed.definitions);
     normalized=edit.text;
     expected=normalized;
-    onInput(source,expected,'insertText',phrase,{start,end});
+    onInput(source,expected,'insertFromDictation',edit.insert,{start,end});
     return edit.caret;
   }};
 }
@@ -492,12 +740,16 @@ function speechTarget(){
 // editor takes its selection and undo snapshot, keeping the first keystroke.
 function startWriting(ed: Editor){
   const day=iso();
-  if(day===today || !writer || writer.editor!==ed || !currentWriter(writer) || locked())return;
+  if(day===today || ed.composition || !writer || writer.editor!==ed || !currentWriter(writer) || locked())return;
+  finishBlock();
+  updateDay(day);
   endWritingDay();
-  today=date=day;
+  date=day;
   month=date.slice(0,7);
   previousInput=0;
   const entry=writer.entry=entryFor(day);
+  beginEdit(entry,entries);
+  spotify.view(active?.project.id??'daily',day);
   if(!active){
     ed.dataset.date=day;
     ed.value=entry.text;
@@ -506,24 +758,55 @@ function startWriting(ed: Editor){
     document.title=fullDate(day)+' · Wordhoard';
     calendar();
   }
-  updateCount();
-  tell('A new writing day has started.');
+  updateDays();updateCount();
+  tell('It’s a new day.');
 }
+function finishBlock(caret?:number){
+  if(!writer || !holdingProgress(writer.entry) || !currentWriter(writer) || !canEdit(writer))return;
+  const {entry,manuscript}=writer,complete=done(entry);
+  if(!settleProgress(entry,caret))return;
+  mark(manuscript?.project??null,entry,manuscript?.chapter.id);
+  if(!complete && done(entry)){
+    spotify.goalReached();
+    calendar();updateDays();updateCount();
+  }
+}
+document.addEventListener('selectionchange',()=>{
+  if(writer && holdingProgress(writer.entry) && !writer.editor.composition && document.activeElement===writer.editor)
+    finishBlock(writer.editor.selectionEnd);
+});
+window.addEventListener('pagehide',()=>finishBlock(),true);
 function onInput(source: Writer,text: string,inputType: string,data: string | null,selection?: EditSelection){
   const {entry:e,manuscript}=source,now=Date.now();
-  const complete=done(e),started=dailyCount(e)>0, previous=source===writer?previousInput:0;
+  const complete=done(e),before=dailyCount(e),previous=source===writer?previousInput:0;
   if(manuscript)recordManuscriptEdit(e,manuscript.project,manuscript.chapter,text,now,inputType,data,previous,selection);
   else recordEdit(e,text,now,previous,inputType,data,selection);
   mark(manuscript?.project??null,e,manuscript?.chapter.id);
-  if(source!==writer)return;
+  const reachedGoal=!complete&&done(e);
+  if(source!==writer){
+    if(reachedGoal && e.date===today)spotify.goalReached();
+    return;
+  }
   previousInput=now;
-  if(!complete&&done(e))tell('Daily goal reached. '+number(e.goal)+' words.',4000);
-  if(complete!==done(e)||started!==dailyCount(e)>0)calendar();
+  // Dictation inserts text while the keyboard is locked.
+  spotify.edit(source.editor.readOnly?'insertFromDictation':inputType,reachedGoal);
+  if(reachedGoal)tell('Daily goal reached. '+plural(e.goal,'word')+'.',4000);
+  const count=dailyCount(e);
+  if(complete!==done(e)||!!before!==!!count){calendar();updateDays();}
+  else if(!manuscript && before!==count){
+    const day=document.querySelector<HTMLElement>('.days [aria-current="date"]');
+    if(day){
+      day.title=dayTitle(e.date,count,complete);
+      day.setAttribute('aria-label',day.title);
+    }
+  }
   updateCount(); fitEditor(); centerCursor();
 }
 function setFocus(value: boolean,refocus=true){
+  if(value)outline?.close();
   focusMode=!!value;
-  document.body.classList.toggle('focusing',focusMode);
+  const change=()=>document.body.classList.toggle('focusing',focusMode);
+  if(book)book.steady(change);else change();
   const control=document.querySelector<HTMLElement>('[data-action="focus"]');
   if(control){
     control.title=focusMode?'Exit focus mode (Esc)':'Focus mode (F11)';
@@ -533,70 +816,47 @@ function setFocus(value: boolean,refocus=true){
   if(refocus){editor()?.focus({preventScroll:true});fitEditor();centerCursor(true);}
 }
 
-function showLibrary(){
-  const months=[...new Set(sortedDays().map(e=>e.date.slice(0,7)))];
-  if(!months.includes(journalMonth))journalMonth='';
+function showLibrary(scroll?: number){
+  disposeSearch?.();
   main.innerHTML=`<div class="page-top"><h1>Library</h1><div class="actions">${btn('import','Import','upload')}${btn('new','New project','plus','btn primary')}</div></div>
+    <div id="library-search"></div><div id="browse">
     <div class="tabs">${([['projects','Manuscripts'],['journal','Journal'],['archived','Archived']] as const).map(([key,title])=>btn('shelf',title,'','tab',`data-shelf="${key}" aria-pressed="${shelf===key}"`)).join('')}</div>
-    <div class="find-row"><label class="search">${icon('search')}<input id="find" type="search" placeholder="Search ${shelf==='journal'?'dates and journal text':'titles and text'}" aria-label="Search library" value="${esc(query)}"></label>
-    ${shelf==='journal'&&months.length?`<select id="filter-month" aria-label="Show journal month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===journalMonth?'selected':''}>${monthTitle(m)}</option>`).join('')}</select>`:''}</div>
-    <div id="results"></div>`;
-  const find=input('#find'), filter=document.querySelector<HTMLSelectElement>('#filter-month');
-  find.addEventListener('input',()=>{query=find.value;rowLimit=60;showResults();});
-  filter?.addEventListener('change',()=>{journalMonth=filter.value;rowLimit=60;showResults();});
+    <div id="results"></div></div>`;
+  disposeSearch=mountSearch($('#library-search'),$('#browse'),{entries,projects,chapterName,search,scroll,onSearch:value=>{search=value;}});
   showResults();
 }
 function showResults(){
-  const q=query.trim();
-  const search=searchFor(q);
-  const show=(text: string,excerpt=false)=>highlight(text,search,esc,excerpt);
+  const results=$('#results');
   let rows='',total=0;
   if(shelf==='journal'){
-    let lastMonth;
-    for(const e of sortedDays()){
-      if(!e.date.startsWith(journalMonth))continue;
-      const title=fullDate(e.date);
-      if(search&&![e.text,e.title||'',e.date,title].some(s=>search.test(s)))continue;
-      if(++total>rowLimit)continue;
-      const group=e.date.slice(0,7);
-      if(lastMonth!==group){
-        rows+=`<h2 class="group-name">${monthTitle(group)}</h2>`;lastMonth=group;
-      }
-      const pos=search?e.text.search(search):-1;
-      rows+=`<button class="row" data-action="date" data-day="${e.date}" ${pos<0?'':`data-pos="${pos}"`}>
-        ${icon(done(e)?'circle-check':'notebook-text')}<span><strong>${show(e.title||title)}</strong><small>${e.title?show(title)+' · ':''}${show(plainText(e.text),true)||(e.projectWords?'Manuscript writing':'Revision day')}</small></span><span class="meta">${plural(dailyCount(e),'word')}</span>${icon('chevron-right')}</button>`;
-    }
+    if(browseJournal(results,entries,today,journalMonth,m=>{journalMonth=m;}))return;
   }else{
     for(const p of sortedBooks()){
       if(p.archived!==(shelf==='archived'))continue;
-      const matches=q?chapterHits(p,search,chapterName):[];
-      if(search&&!matches.length&&!search.test(p.title))continue;
       if(++total<=rowLimit)rows+=`<div class="book-row"><button class="row" data-action="open" data-id="${p.id}">
-        ${icon(p.kind==='book'?'book':'file-text')}<span><strong>${show(p.title)}</strong><small>${(p.kind==='book'?'Book':'Short story')+' · '+plural(p.chapters.length,p.kind==='book'?'chapter':'scene')+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
+        ${icon(p.kind==='book'?'book':'file-text')}<span><strong>${esc(p.title)}</strong><small>${(p.kind==='book'?'Book':'Short story')+' · '+plural(p.chapters.length,p.kind==='book'?'chapter':'scene')+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
         <span class="meta">${plural(projectSize(p),'word')}</span></button>${ib('manage','ellipsis','Options for '+p.title,`data-id="${p.id}"`)}</div>`;
-      for(const {chapter:c,pos} of matches){
-        if(++total>rowLimit)continue;
-        rows+=`<button class="row hit" data-action="open" data-id="${p.id}" data-chapter="${c.id}" data-pos="${Math.max(0,pos)}"><span>
-        <strong>${show(chapterName(p,c))}</strong><small>${show(plainText(c.text),true)}</small></span>${icon('chevron-right')}</button>`;
-      }
     }
   }
   if(total>rowLimit)rows+=btn('more-results','Show more ('+number(total-rowLimit)+' left)','chevron-down','btn more-results');
-  $('#results').innerHTML=rows||`<div class="empty">${art(shelf==='journal'?13:14)}<h2>${q?'No matching writing':shelf==='journal'?'No journal entries yet':shelf==='archived'?'Nothing archived':'Start a story or a book'}</h2><p>${q?'Try another word or title.':shelf==='projects'?'New words in your manuscripts count toward your daily goal.':shelf==='journal'?'Your daily entries will live here.':'You can archive a manuscript from its options.'}</p>${q||shelf==='archived'?'':shelf==='journal'?btn('today','Write today','pen-line','btn primary'):btn('new','New project','plus','btn primary')}</div>`;
+  results.innerHTML=rows||`<div class="empty">${art(shelf==='journal'?13:14)}<h2>${shelf==='journal'?'No journal entries yet':shelf==='archived'?'Nothing archived':'Start a story or a book'}</h2><p>${shelf==='projects'?'New words in your manuscripts count toward your daily goal.':shelf==='journal'?'You’ll find your daily entries here.':'You can archive a manuscript from its options.'}</p>${shelf==='archived'?'':shelf==='journal'?btn('today','Write today','pen-line','btn primary'):btn('new','New project','plus','btn primary')}</div>`;
 }
 function newProject(){
   popup('New project',`<form id="create">
     <label>Title<input id="title" required maxlength="250" placeholder="Untitled" autofocus></label>
     <fieldset class="choose"><legend>Format</legend><label><input type="radio" name="kind" value="story" checked>${icon('file-text')}Short story</label><label><input type="radio" name="kind" value="book">${icon('book')}Book</label></fieldset>
     <label class="load-draft">Start with a draft (optional)<input type="file" id="source" accept=".txt,.md,.markdown"></label>
-    <p class="hint">Import a text or Markdown file from Flow. Imports of 100 words or more don’t count toward today’s goal.</p>
+    <p class="hint">Choose a text or Markdown file. Imported words don’t count toward your daily goal.</p>
     <button class="btn primary" type="submit">Create project</button></form>`);
   const source=input('#source'), title=input('#title');
   source.onchange=()=>{if(!title.value)title.value=source.files?.[0]?.name.replace(/\.[^.]+$/,'')||'';};
 }
 const newChapter=(title='',text=''): Chapter=>({title,text,id:crypto.randomUUID()});
-// Split on level-two headings, leaving examples in code blocks intact.
-function importBook(source: string){
+// For ordinary Markdown, split on level-two headings outside code blocks.
+function importBook(source: string,title: string){
+  source=bookSource(source,title);
+  const marked=markedChapters(source);
+  if(marked)return marked.map(({title,text})=>newChapter(title,text));
   if(!/^## [^\n]+$/m.test(source))return [newChapter('',source)];
   const lines=source.split('\n'), context=blocks(lines);
   const chapters: Chapter[]=[];
@@ -621,13 +881,16 @@ async function createProject(kind: FormDataEntryValue | null){
   if(kind!=='story' && kind!=='book')return;
   if(!title)throw Error('Enter a project title.');
   const f=input('#source').files?.[0];
-  const text=f?(await f.text()).replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n'):'';
+  const text=f?(await readWritingFile(f)).replace(/\r\n?/g,'\n'):'';
   if(text.includes('\0'))throw Error('Choose a text or Markdown document.');
-  const chapters=kind==='book'?importBook(text):[newChapter('',text)];
+  const chapters=kind==='book'?importBook(text,title):[newChapter('',text)];
   const p: Project={id:crypto.randomUUID(),title,kind,chapters,revision:0,updatedAt:Date.now(),archived:false};
+  return saveNewProject(p);
+}
+function saveNewProject(p: Project){
   const e=structuredClone(entryFor());
   const activity=importProject(e,p)?e:undefined;
-  return saveChange(p,{where:'project',options:{id:p.id,pos:0}},activity,activity?chapters.map(c=>c.id):undefined);
+  return saveChange(p,{where:'project',options:{id:p.id,pos:0}},activity,activity?p.chapters.map(c=>c.id):undefined);
 }
 function projectOptions(p?: Project){
   if(!p)return;
@@ -636,22 +899,20 @@ function projectOptions(p?: Project){
     ${btn('view-book','Read manuscript','book-open','menu-btn')}
     ${btn('rename','Rename project','pencil','menu-btn')}
     ${btn('book-stats','Craft stats','chart-no-axes-column','menu-btn')}
-    ${btn('book-export','Export Markdown','download','menu-btn')}
+    ${btn('book-export','Export…','download','menu-btn')}
     ${btn('archive',p.archived?'Restore to Library':'Archive project',p.archived?'archive-restore':'archive','menu-btn')}</div>`);
 }
-const chapterTexts=(p: Project)=>p.chapters.map(c=>`## ${chapterName(p,c)}\n\n${c.text}`);
-const manuscript=(p: Project)=>`# ${p.title}\n\n`+combineChapters(chapterTexts(p));
 function nameForm(which: string){
-  const isJournal=which==='name-day',isChapter=which==='name-chapter',isNew=which==='add-chapter'||which==='split';
+  const isJournal=which==='name-day',isChapter=which==='name-chapter',isNew=which==='split';
   if(which==='rename' && page==='write')managed=active?.project;
   const project=active?.project;
   const term=project?.kind==='book'?'chapter':'scene';
-  const label=isJournal?'Entry title':isChapter?'Rename '+term:isNew?(which==='split'?'Split at cursor':'New '+term):'Rename project';
+  const label=isJournal?'Entry title':isChapter?'Rename '+term:isNew?'Split at cursor':'Rename project';
   const placeholder=isJournal?fullDate(date):isChapter && active?chapterName(active.project,active.chapter):isNew && project?(term==='chapter'?'Chapter ':'Scene ')+(project.chapters.length+1):'Project title';
   const value=isJournal?entryFor(date).title:isNew?'':isChapter?active?.chapter.title:managed?.title;
   const point=which==='split'&&active?splitPoint($<Editor>('#editor').value,cutAt):cutAt;
-  if(which==='split'&&!point)return popup(label,`<p>There’s no paragraph break before the cursor. Move the cursor to the start of a later paragraph to split this ${term}.</p>`);
-  popup(label,`<form id="naming" data-kind="${which}">${point!==cutAt?'<p class="hint">The split moved back to the nearest paragraph start before the cursor.</p>':''}<label>Title<input id="title" maxlength="250" autofocus ${which==='rename'?'required':''} value="${esc(value)}" placeholder="${esc(placeholder)}"></label>
+  if(which==='split'&&!point)return popup(label,`<p>To split this ${term}, move the cursor to the start of a later paragraph.</p>`);
+  popup(label,`<form id="naming" data-kind="${which}">${point!==cutAt?'<p class="hint">The new section will start at the last paragraph break before the cursor.</p>':''}<label>Title<input id="title" maxlength="250" autofocus ${which==='rename'?'required':''} value="${esc(value)}" placeholder="${esc(placeholder)}"></label>
     <div class="actions">${isJournal?btn('use-date','Use date'):''}<button class="btn primary">${isNew?'Create':'Save'}</button></div></form>`);
   input('#title').select();
 }
@@ -659,15 +920,24 @@ function nameForm(which: string){
 // retry only saves the draft. It never schedules the form for submission.
 let operation: Promise<boolean> | undefined;
 let retryRoute: Route | undefined;
-let refreshNeeded: {request: ImportRequest, submitted: number, receipt?: ImportResponse, rejection?: string} | undefined;
-let failedGoalDialog: number | undefined, checkingGoal=false;
-async function checkGoal(){
-  checkingGoal=true;
+let refreshNeeded: {request: ImportRequest, priorBadges:Set<string>, receipt?: ImportResponse, rejection?: string} | undefined;
+interface GoalChange { day:string, value:number, incomplete:boolean }
+let failedGoalDialog: number | undefined, checkingGoal: GoalChange | undefined;
+function confirmGoal({day,value,incomplete}:GoalChange){
+  const entry=entryFor(day);
+  if(goal!==value || !entry.survivors && entry.goal!==value)return false;
+  if(incomplete && day===iso() && done(entry))spotify.goalReached();
+  return true;
+}
+async function checkGoal(change:GoalChange){
+  checkingGoal=change;
   await loadAll();
-  checkingGoal=false;
+  checkingGoal=undefined;
+  return confirmGoal(change);
 }
 function retryGoalCheck(){
-  return saveDialogChange(async()=>{await checkGoal();modal.close();},true);
+  const change=checkingGoal;
+  if(change)return saveDialogChange(async()=>{await checkGoal(change);modal.close();},true);
 }
 let retryChange: (()=>Promise<void>) | undefined;
 class ImportFailure extends Error {}
@@ -677,7 +947,7 @@ modal.onclose=()=>{
   if(failedGoalDialog===dialogId && page==='settings')input('#goal').value=String(goal);
   failedGoalDialog=undefined;
 };
-const locked=()=>!!operation || !!retryRoute || !!refreshNeeded || checkingGoal;
+const locked=()=>!!operation || !!retryRoute || !!refreshNeeded || !!checkingGoal;
 function saveDialogChange(run: ()=>Promise<void>,retry=false){
   if(operation)return;
   navigation++;
@@ -689,24 +959,25 @@ function saveDialogChange(run: ()=>Promise<void>,retry=false){
   modal.dataset.saving='true';
   const body=$('.modal-body',modal), close=$<HTMLButtonElement>('[data-action="close"]',modal);
   body.inert=close.disabled=true;
-  const button=changeStatus().querySelector<HTMLButtonElement>('.recovery .primary');
+  const status=changeStatus(), saving='Saving…';
+  const button=status.querySelector<HTMLButtonElement>('.recovery .primary');
   if(button){button.disabled=true;button.textContent='Trying again…';}
-  else changeStatus().textContent='Saving…';
+  else status.textContent=saving;
   modal.scrollTop=0;
   operation=Promise.resolve().then(run).then(()=>true,error=>{
     if(checkingGoal){
       showRecovery(recovery('Couldn’t check your goal','Wordhoard couldn’t read the saved goal and today’s entry.',
         'check-goal','Check the saved goal before you continue writing.'));
     }else if(refreshNeeded){
-      showRecovery(recovery('Couldn’t check your import','Wordhoard couldn’t read back the imported writing.',
+      showRecovery(recovery('Couldn’t check your import','Wordhoard couldn’t read the writing you imported.',
         'refresh','Check the import before editing or making a backup.'));
     }else if(problem())saveIssue();
     else if(error instanceof ImportFailure){
-      showRecovery(recovery('Couldn’t import your writing','Wordhoard stopped before adding anything to your library.',
+      showRecovery(recovery('Couldn’t import your writing','Nothing was added to your Library.',
         'retry-import',error.message,btn('edit-change','Return to import','','text-btn')));
     }else if(failedGoalDialog===owner){
       showRecovery(recovery('Couldn’t save your goal',error instanceof SaveError && error.conflict?otherVersion:
-        'Wordhoard couldn’t confirm your new daily goal.','retry-change','Try again to check the saved goal, or close this screen to stop retrying.'));
+        'Wordhoard couldn’t confirm your new daily goal.','retry-change','Try again to check the saved goal, or close this window.'));
     }else if(error instanceof SaveError){
       showRecovery(recovery('Couldn’t save this change','Wordhoard couldn’t update your writing.',
         'retry-change',error.message,btn('edit-change','Return to your changes','','text-btn')));
@@ -717,6 +988,7 @@ function saveDialogChange(run: ()=>Promise<void>,retry=false){
     if(locked())return; // An uncertain write can only retry its original request.
     if(ed)ed.readOnly=!!unsaved()?.staged;
     if(owner===dialogId){
+      if(status.textContent===saving)status.textContent='';
       delete modal.dataset.saving;
       body.inert=close.disabled=false;
     }
@@ -732,8 +1004,13 @@ function saveChange(document: Project | Entry,next: Route,activity?: Entry,edite
   return finishChange(next);
 }
 async function finishChange(next: Route){
-  const book=unsaved()?.project;
+  const change=unsaved(), book=change?.project;
+  // Restores, splits and new manuscripts can add daily credit. Their staged
+  // entry replaces the live one only after a successful save (or its retry).
+  const entry=change?.entry;
+  const incomplete=entry && !done(entries.get(entry.date));
   const incoming=book?.revision===0?projectSize(book):0;
+  const replaced=book && next.replacement?saveStamp(book):undefined;
   if(!await flush(true)){
     const error=problem();
     if(rejected()){
@@ -744,7 +1021,9 @@ async function finishChange(next: Route){
     throw error;
   }
   retryRoute=undefined;
+  if(book && replaced)rememberReplacement(book,replaced);
   showPage(next.where,next.options);
+  if(incomplete && entry.date===today && done(entry))spotify.goalReached();
   if(next.where==='library' && active && projects.get(active.project.id)?.archived)active=null;
   tell(incoming?'Imported one manuscript · '+plural(incoming,'word')+'.':'Saved on this Mac.');
 }
@@ -765,9 +1044,9 @@ async function openSavedVersion(discard=false){
   if(!canReopen())return;
   if(!discard)exportPending();
   if(!await reopenSaved(discard)){
-    showRecovery(recovery('Keep your draft safe','Wordhoard couldn’t keep a full copy in local storage.',
-      'reload-version','Check that you have a copy before discarding your unsaved writing.',
-      btn('draft','Download my draft','download','text-btn')+btn('discard-version','Discard and open saved version','','text-btn')));
+    showRecovery(recovery('Download your draft first','Wordhoard couldn’t save a full copy on this device.',
+      'reload-version','Make sure you have a copy before you discard this draft.',
+      draftDownloads().buttons+btn('discard-version','Discard and open saved version','','text-btn')));
     return;
   }
   retryRoute=undefined;
@@ -791,28 +1070,26 @@ async function saveName(kind: string,day: string){
   const index=active.project.chapters.indexOf(active.chapter);
   const chapter=project.chapters[index];
   if(!chapter)return;
-  let id=chapter.id, activity: Entry | undefined, edited: string[] | undefined;
-  if(kind==='name-chapter')chapter.title=name;
-  else{
-    const next=newChapter(name);
-    if(kind==='split'){
-      activity=structuredClone(entryFor());
-      // The caret is a UTF-16 offset in the editor's LF-normalized text.
-      chapter.text=$<Editor>('#editor').value;
-      const parts=splitMarkdown(chapter.text,cutAt,otherChapters(active));
-      splitChapter(chapter,next,cutAt,project,activity,parts);
-      edited=[chapter.id,next.id];
-    }
-    project.chapters.splice(index+1,0,next);
-    id=next.id;
+  if(kind==='name-chapter'){
+    chapter.title=name;
+    return saveChapters(project,()=>showPage('project',{id:project.id,chapter:chapter.id}));
   }
-  const options={id:project.id,chapter:id};
-  if(edited)return saveChange(project,{where:'project',options},activity,edited);
-  return saveChapters(project,()=>showPage('project',options));
+  if(kind==='split'){
+    const next=newChapter(name), activity=structuredClone(entryFor());
+    // The caret is a UTF-16 offset in the editor's LF-normalized text.
+    const normalized=normalizeTyping(chapter);
+    chapter.text=normalized.text;
+    setOrigins(chapter,normalized);
+    const parts=splitMarkdown(chapter.text,cutAt,otherChapters(active));
+    splitChapter(chapter,next,splitPoint(chapter.text,cutAt),project,activity,parts);
+    project.chapters.splice(index+1,0,next);
+    return saveChange(project,{where:'project',options:{id:project.id,chapter:next.id}},activity,[chapter.id,next.id]);
+  }
 }
-function chapterRows({project,chapter}: Manuscript){
+function renderChapterRows({project,chapter}: Manuscript){
   const definitions=bookDefinitions(project.chapters.map(c=>c.text));
-  return project.chapters.map((c,i)=>`<div class="chapter-row ${c===chapter?'chosen':''}">
+  $<HTMLButtonElement>('[data-action="join"]',modal).disabled=chapter===project.chapters.at(-1);
+  $('.chapters',modal).innerHTML=project.chapters.map((c,i)=>`<div class="chapter-row ${c===chapter?'chosen':''}">
     <button class="pick" data-action="open" data-id="${project.id}" data-chapter="${c.id}">${esc(chapterName(project,c))}<small>${plural(chapterSize(c,definitions),'word')}</small></button>
     ${ib('move-up','arrow-up','Move up',`data-i="${i}" ${!i?'disabled':''}`)}
     ${ib('move-down','arrow-down','Move down',`data-i="${i}" ${i===project.chapters.length-1?'disabled':''}`)}</div>`).join('');
@@ -822,16 +1099,19 @@ function chapters(){
   const ed=$<Editor>('#editor');
   cutAt=ed.selectionStart;
   const label=active.project.kind==='book'?'chapter':'scene';
-  popup(label==='chapter'?'Chapters':'Scenes',`<div class="chapters">${chapterRows(active)}</div>
+  popup(label==='chapter'?'Chapters':'Scenes',`<div class="chapters"></div>
     <div class="menu-list">${btn('name-chapter','Rename current '+label,'pencil','menu-btn')}
+    ${btn('export-one','Export current '+label+'…','download','menu-btn')}
     ${btn('split','Split at cursor','scissors','menu-btn',cutAt<1||cutAt>=ed.value.length?'disabled':'')}
-    ${btn('add-chapter','Add '+label,'plus','menu-btn')}
-    ${btn('join','Join with next '+label,'arrow-down','menu-btn',active.chapter===active.project.chapters.at(-1)?'disabled':'')}
+    ${btn('split-scenes','Split at scene breaks','split','menu-btn')}
+    ${btn('add-chapter','New '+label,'plus','menu-btn')}
+    ${btn('join','Join with next '+label,'arrow-down','menu-btn')}
     ${btn('delete','Delete current '+label,'trash-2','menu-btn',active.project.chapters.length<2?'disabled':'')}</div>`);
+  renderChapterRows(active);
 }
 // A chapter change may finish in the background while the writer is using
 // a tool. Leave its dialog untouched and the old chapter read-only until then.
-async function saveChapters(book: Project,commit: ()=>void,deletion?: Entry){
+async function saveChapters(book: Project,commit: ()=>void,activity?: Entry,editedChapters?: string[],joinedChapter?: string){
   const error=chapterError(book.chapters);
   if(error)throw Error(error);
   const owner=dialogId, source=writer;
@@ -847,38 +1127,142 @@ async function saveChapters(book: Project,commit: ()=>void,deletion?: Entry){
     showRecovery(recovery('Couldn’t update the manuscript',error.conflict?otherVersion:error.message,
       'chapters','Your original manuscript is still open.'));
   }
-  stage(book,deletion,undefined,{finish,deleting:!!deletion});
+  stage(book,activity,editedChapters,{finish,deleting:!!activity && !editedChapters,joinedChapter});
   if(!await flush(true) && problem())throw problem();
 }
-function combineOrDelete(join: boolean,confirmed: boolean){
-  if(!active)return;
-  const {project,chapter}=active;
-  const list=project.chapters.slice(),i=list.indexOf(chapter),next=list[i+1];
-  const dest=join?chapter:next??list[i-1];
-  if(i<0 || !dest || (join && !next))return;
-  if(!confirmed){
-    const title=esc(chapterName(project,chapter));
-    const question=join && next?'Append “'+esc(chapterName(project,next))+'” to “'+title+'”?':'Remove “'+title+'” from this manuscript?';
-    const label=project.kind==='book'?'chapter':'scene';
-    return popup(join?'Join '+label+'s':'Delete '+label,`<p>${question} The previous version will be in Version history.</p>
-      <div class="actions">${btn('chapters','Cancel')}${btn(join?'confirm-join':'confirm-delete',join?'Join':'Delete','','btn primary')}</div>`);
+// Save the exact pre-change draft as a version. A new input while awaiting
+// dictation or autosave must never be overwritten by an older replacement.
+async function savedWriter(source: Writer){
+  const owner=dialogId, start=navigation, dialog=modal.open, text=source.editor.value;
+  if(locked() || unsaved()?.staged || !currentWriter(source))return false;
+  const ready=await finishWriting();
+  if(locked() || start!==navigation || dialogId!==owner || dialog!==modal.open || !currentWriter(source))return false;
+  if(unplaced){speechIssue();return false;}
+  if(!ready || dirty()){saveIssue();return false;}
+  if(text!==source.editor.value || date!==iso()){
+    tell('This document changed. Try again.');
+    return false;
+  }
+  return true;
+}
+// Label the version before each replacement without keeping a copy of its prose.
+const replacementKey=(doc: Entry|Project)=>'replacement-'+('date' in doc?doc.date:doc.id);
+const saveStamp=({revision,updatedAt}: Version)=>revision+'/'+updatedAt;
+const recentReplacements=new Map<string,string[]>();
+function replacements(doc: Entry|Project){
+  const key=replacementKey(doc), stored=recentReplacements.get(key)??read(key);
+  if(Array.isArray(stored))return stored.filter((stamp): stamp is string=>typeof stamp==='string');
+  return [];
+}
+function rememberReplacement(doc: Entry|Project,stamp: string){
+  const key=replacementKey(doc), history=[stamp,...replacements(doc)].slice(0,200);
+  if(remember(key,history))recentReplacements.delete(key);
+  else recentReplacements.set(key,history);
+}
+function trackReplacement(doc: Entry|Project){
+  const stamp=saveStamp(doc);
+  // An autosave can finish on a retry, including after a lost acknowledgement.
+  function confirmed(){
+    if(stamp!==saveStamp(doc))rememberReplacement(doc,stamp);
+    else if(dirty())return;
+    window.removeEventListener('savestate',confirmed);
+  }
+  window.addEventListener('savestate',confirmed);
+}
+function find(replacing: boolean){
+  clearFlash?.();
+  const source=writer;
+  if(!source)return openPastFind(entryFor(date).text,revealPast,visibleDrafts);
+  const {editor:ed,manuscript}=source;
+  openFind(ed,manuscript?.project,replacing,{
+    chapterName,
+    async replace(text,caret,current,plan){
+      if(!await savedWriter(source) || !current() || ed.readOnly || !canEdit(source))return;
+      if((manuscript?.chapter??source.entry).text.replace(/\r\n?/g,'\n')!==ed.value){
+        ed.setReadOnly(true);
+        return tell('This document changed. Reopen it before editing.');
+      }
+      ed.applyReplacement(text,caret,plan);
+      if(!dirty())return;
+      trackReplacement(manuscript?.project??source.entry);
+      if(!await flush() && currentWriter(source))saveIssue();
+    },
+    async replaceBook(changes,current,plan){
+      if(!manuscript || !changes.size || !await savedWriter(source))return;
+      return saveDialogChange(async()=>{
+        if(!current())return;
+        const book=structuredClone(manuscript.project), activity=structuredClone(source.entry);
+        const edited=replaceChapters(activity,book,changes,Date.now(),plan);
+        if(!edited.length)return;
+        return saveChange(book,{where:'project',options:{id:book.id,chapter:manuscript.chapter.id},replacement:true},activity,edited);
+      });
+    }
+  });
+}
+async function chapterChange(action: 'add-chapter'|'split-scenes'|'join',atEnd=false){
+  const source=writer;
+  if(!source?.manuscript || !await savedWriter(source))return;
+  const {project,chapter}=source.manuscript;
+  const index=project.chapters.indexOf(chapter);
+  if(action==='add-chapter'){
+    const next={...newChapter(),origins:[],frozen:0}, book={...project,chapters:[...project.chapters]};
+    book.chapters.splice(atEnd?book.chapters.length:index+1,0,next);
+    const create=()=>saveChapters(book,()=>showPage('project',{id:book.id,chapter:next.id}));
+    if(modal.open)return saveDialogChange(create);
+    // The plus button has no form. Lock just the editor during this save,
+    // leaving the chapter retry and recovery path identical to a menu edit.
+    rememberPlace();
+    source.editor.readOnly=true;
+    navigation++;
+    operation=create().then(()=>true,error=>{
+      if(problem())saveIssue();
+      else{
+        popup('Couldn’t update the manuscript','');
+        changeStatus().innerHTML='<p role="alert">'+esc(message(error))+'</p>';
+      }
+      return false;
+    }).finally(()=>{
+      operation=undefined;
+      if(currentWriter(source))source.editor.readOnly=!!unsaved()?.staged;
+    });
+    return operation;
   }
   return saveDialogChange(async()=>{
-    const book={...project};
-    const open=()=>showPage('project',{id:book.id,chapter:dest.id});
-    if(join && next){
-      const merged={...chapter};
-      joinChapters(merged,next,iso());
-      list.splice(i,2,merged);
-      book.chapters=list;
-      return saveChapters(book,open);
+    const book=structuredClone(project), activity=structuredClone(source.entry);
+    const current=book.chapters[index], next=book.chapters[index+1];
+    if(!current)return;
+    const open=()=>showPage('project',{id:book.id,chapter:current.id});
+    if(action==='split-scenes'){
+      const edited=splitScenes(book,current,activity).map(c=>c.id);
+      if(!edited.length)throw Error('Add a heading or a scene break between passages first.');
+      return saveChapters(book,open,activity,edited);
     }
-    // Keep the last dated copy of the deleted prose. Carry the chapter's
-    // opening balance through deletion so a restore can reuse it.
-    const activity=structuredClone(entryFor());
+    if(!next)return;
+    joinChapters(current,next,activity.date,book.chapters,book);
+    if(chapter.credit?.date!==activity.date && next.credit?.date!==activity.date)delete current.credit;
+    book.chapters.splice(index+1,1);
+    for(const c of book.chapters)if(c.split?.from===next.id)delete c.split;
+    // Only the store knows whether a title-only restore created a dated copy.
+    return saveChapters(book,open,activity,[current.id],next.id);
+  });
+}
+function deleteChapter(confirmed: boolean){
+  if(!active)return;
+  const {project,chapter}=active;
+  const list=project.chapters.slice(),i=list.indexOf(chapter),dest=list[i+1]??list[i-1];
+  if(i<0 || !dest)return;
+  if(!confirmed){
+    const title=esc(chapterName(project,chapter));
+    const label=project.kind==='book'?'chapter':'scene';
+    return popup('Delete '+label,`<p>Remove “${title}” from this manuscript? You can get it back from Version history.</p>
+      <div class="actions">${btn('chapters','Cancel')}${btn('confirm-delete','Delete','','btn primary')}</div>`);
+  }
+  return saveDialogChange(async()=>{
+    // Stage the deletion without changing the saved chapter history.
+    const book=structuredClone(project), activity=structuredClone(entryFor());
     list.splice(i,1);
     restoreChapters(activity,book,list);
-    return saveChapters(book,open,activity);
+    return saveChapters(book,()=>showPage('project',{id:book.id,chapter:dest.id}),activity);
   });
 }
 function monthPanel(){
@@ -915,7 +1299,7 @@ async function versions(){
   // Fetch only the dates first. A long writing day can hold dozens of full manuscripts.
   const result=await dialogRead(api(active?`projects/${active.project.id}/revisions/list`:`entries/${date}/revisions/list`));
   if(!result)return;
-  const {versions}=result;
+  const {versions}=result, replaced=new Set(replacements(active?.project??entryFor(date)));
   let rows='',group='';
   for(const {revision,updatedAt} of versions){
     const time=new Date(updatedAt), day=iso(time);
@@ -923,9 +1307,9 @@ async function versions(){
       rows+=`<h3 class="group-name">${day===today?'Today':esc(time.toLocaleDateString(undefined,{dateStyle:'long'}))}</h3>`;
       group=day;
     }
-    rows+=`<button class="row" data-action="version" data-i="${revision}"><strong>${esc(time.toLocaleTimeString())}</strong><span class="meta">Version ${revision}</span>${icon('chevron-right')}</button>`;
+    rows+=`<button class="row" data-action="version" data-i="${revision}"><strong>${esc(time.toLocaleTimeString())}</strong><span class="meta">${replaced.has(saveStamp({revision,updatedAt}))?'Before replacement · ':''}Version ${revision}</span>${icon('chevron-right')}</button>`;
   }
-  popup('Version history',`<p class="hint">Wordhoard keeps the last five versions, the start of today’s work, ten-minute snapshots from today and daily copies for the previous 30 days.</p>${rows||'<p>No earlier versions yet.</p>'}`);
+  popup('Version history',`<p class="hint">Wordhoard keeps the last five versions and a copy from before today’s edits. It also keeps one version every ten minutes today and one per day for the past 30 days.</p>${rows||'<p>No earlier versions yet.</p>'}`);
 }
 async function viewVersion(revision: number){
   const result=await dialogRead<ProjectsResponse | EntriesResponse>(active?api(`projects/${active.project.id}/revisions/${revision}`):
@@ -935,9 +1319,10 @@ async function viewVersion(revision: number){
   if(!old || old.revision!==revision)return showRecovery(recovery('Couldn’t open this version',
     'This draft is no longer in version history.','versions','Try again to see the versions still on this Mac.'));
   preview=old;
+  const source='chapters' in old?['# '+headingTitle(old.title),...chapterTexts(old)]:old.text;
   popup('Version '+old.revision,`<p class="hint">${esc(new Date(old.updatedAt).toLocaleString())} · ${plural('chapters' in old?projectSize(old):countWords(old.text),'word')}</p>
     <div class="actions">${btn('versions','All versions','arrow-left')}${writing()?btn('restore','Restore this version','history','btn primary'):btn('old-download','Download version','download')}</div>
-    <article class="prose">${markdown('chapters' in old?['# '+old.title,...chapterTexts(old)]:old.text)}</article>`,true);
+    <article class="prose">${markdown(source)}</article>`,true);
 }
 async function restore(){
   const old=preview;
@@ -946,45 +1331,43 @@ async function restore(){
     if(!active || old.id!==active.project.id)return;
     if(!old.chapters.length)throw Error('This version has no chapters to restore.');
     const {project,chapter}=active;
-    const restored={...project,title:old.title}, activity=structuredClone(entryFor());
+    const restored={...structuredClone(project),title:old.title}, activity=structuredClone(entryFor());
     const live=new Map(project.chapters.map(c=>[c.id,c]));
     const edited=old.chapters.filter(c=>{
       const current=live.get(c.id);
-      return current?.text!==c.text || current.title!==c.title || old.title!==project.title;
+      // An identical paste can change vocabulary without changing the prose.
+      return current?.text!==c.text || current.title!==c.title || old.title!==project.title ||
+        JSON.stringify(current.origins)!==JSON.stringify(c.origins) ||
+        JSON.stringify(current.sources)!==JSON.stringify(c.sources) || JSON.stringify(current.ids)!==JSON.stringify(c.ids);
     }).map(c=>c.id);
     // A restore can remove a chapter without changing any surviving text.
     // Include the restored drafts so both stores retire the superseded IDs.
     if(!edited.length && old.chapters.length<project.chapters.length)edited.push(...old.chapters.map(c=>c.id));
+    beginEdit(activity,entries);
     restoreChapters(activity,restored,old.chapters);
     return saveChange(restored,{where:'project',options:{id:project.id,chapter:chapter.id}},activity,edited.length?edited:undefined);
   }
   if(active || old.date!==date)return;
-  if(date!==iso())throw Error('This entry is now from a previous day. Close this window to start today’s writing.');
+  if(date!==iso())throw Error('It’s a new day. Close this window to start today’s entry.');
   const restored={...structuredClone(entryFor(date)),title:old.title||''};
-  restoreEntry(restored,old.text);
+  beginEdit(restored,entries);
+  restoreEntry(restored,old.text,Date.now(),old.origins,old.ids);
   return saveChange(restored,{where:'day',options:{date}});
 }
 
-// Preview the typeface with the writer's own most recent prose, never stock text.
-function sampleLine(){
-  const texts=[...sortedBooks().flatMap(p=>p.archived?[]:p.chapters.map(c=>c.text)),...sortedDays().map(e=>e.text)];
-  for(const text of texts){
-    for(const para of plainText(text).split(/\n+/)){
-      const plain=para.trim();
-      if(plainWords(plain).length<8)continue;
-      const cut=plain.length>220?plain.slice(0,plain.lastIndexOf(' ',220))+'…':plain;
-      return `<p class="sample" title="A line from your writing">${esc(cut)}</p>`;
-    }
-  }
-  return '';
-}
 function settings(){
+  const apple=appleKeyboard(), mod=apple?'⌘':'Ctrl', option=apple?'Option':'Alt', extra=apple?'Option':'Shift';
   const choice=(key: keyof typeof prefs,label: string,values: [string | number,string][])=>`<label class="pref"><span>${label}</span><select data-opt="${key}">${values.map(([k,l])=>`<option value="${k}" ${prefs[key]==k?'selected':''}>${l}</option>`).join('')}</select></label>`;
   const toggle=(key: keyof typeof prefs,label: string)=>`<label class="pref"><span>${label}</span><input type="checkbox" data-opt="${key}" ${prefs[key]?'checked':''}></label>`;
   const recovery=drafts();
+  const weekStart=startOfWeek();
   main.innerHTML=`<h1>Settings</h1>
     <section><h2>Daily writing</h2>
-      <form class="pref" id="goal-form"><label for="goal">Daily word goal<small>Applies to today and future days. Past goals stay the same.</small></label><div class="actions"><input id="goal" type="number" value="${goal}" min="1" max="100000" required><button class="btn primary">Save</button></div></form>
+      <form class="pref" id="goal-form"><label for="goal">Daily word goal<small>Your new goal starts today. Past goals stay the same.</small></label><div class="actions"><input id="goal" type="number" value="${goal}" min="1" max="100000" required><button class="btn primary">Save</button></div></form>
+      <p class="hint">${scoringHelp}</p>
+      <details class="rules"><summary>What counts</summary><ul>${scoringRules.map(rule=>`<li>${rule}</li>`).join('')}</ul></details>
+      <label class="pref"><span>Week starts on</span><select id="week-start">${weekdays.map((name,i)=>
+        `<option value="${i}" ${weekStart===i?'selected':''}>${name}</option>`).join('')}</select></label>
       ${toggle('count','Show the word count while writing')}
       ${toggle('typewriter','Keep the current line near the middle')}
       ${toggle('spell','Browser spell check')}
@@ -994,17 +1377,33 @@ function settings(){
       ${choice('face','Typeface',[['serif','Source Serif'],['lora','Lora'],['sans','DM Sans'],['mono','Monospace']])}
       ${choice('size','Text size',[16,18,19,20,21,22,24,26,28,32].map(n=>[n,n+' px']))}
       ${choice('spacing','Line spacing',[[1.45,'Compact'],[1.75,'Regular'],[2,'Open']])}
-      ${sampleLine()}
     </section>
-    <section><h2>Your writing</h2><p>Entries and manuscripts are saved on this Mac. Anyone with access to your macOS account can read them. Your files and backups are unencrypted.</p>
-    <div class="actions">${btn('backup','Full backup','download')}${btn('import','Import','upload')}${btn('all-text','Journal text','file-down')}</div>
+    <section><h2>Manuscript exports</h2><p>Choose a paper size and font for Word exports. Add your contact details and byline for submissions.</p>
+      ${btn('submission-details','Submission details','file-text')}</section>
+    <section id="spotify-settings"></section>
+    <section><h2>Your writing</h2><p>Wordhoard saves your writing on this Mac. Anyone signed in to your account can read it. A full backup includes earlier versions and your daily goal. Your files and backups are unencrypted.</p>
+    <div class="actions">${btn('backup','Full backup','download')}${btn('import','Import','upload')}${btn('all-text','Journal text','file-down')}
+      ${earlierBadges(today).length?btn('earlier-badges','Review earlier badges','','text-btn'):''}</div>
     ${recovery.length?`<h3>Unsaved drafts</h3>${recovery.map(d=>{
       const key=`data-key="${esc(d.key)}"`, label=new Date(d.when).toLocaleString();
-      return `<div class="actions">${btn('recover',label,'download','btn',key)}
+      const error=d.project && recoveryError(d.project);
+      return `${error?'<p class="hint">'+esc(error)+' Keep the plain text for manual recovery.</p>':''}
+        <div class="actions">${btn('recover',label,'download','btn',key)}
+        ${error?btn('recover-text','Plain text','download','text-btn',key):''}
         ${btn('discard-draft','Discard','','text-btn',key+` aria-label="Discard draft from ${esc(label)}"`)}</div>`;
     }).join('')}`:''}</section>
-    <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Save<kbd>⌘ / Ctrl + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ⌘ + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p></section>`;
+    <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
+    <p class="pref">Outline<kbd>${mod} + ${extra} + O</kbd></p>
+    <p class="pref">Previous / next scene<kbd>${mod} + ${option} + ↑ / ↓</kbd></p>
+    <p class="pref">Previous / next chapter<kbd>${mod} + ${option} + ← / →</kbd></p>
+    <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Replace<kbd>${mod} + ${extra} + F</kbd></p>
+    <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p>${desktop?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`;
   showNativeSettings(main);
+  const start=$<HTMLSelectElement>('#week-start');
+  start.onchange=()=>{
+    if(remember('weekStart',Number(start.value)))window.dispatchEvent(new Event('weekstartchange'));
+  };
+  spotify.settings($('#spotify-settings'));
   main.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-opt]').forEach(control=>control.onchange=()=>{
     const k=control.dataset.opt;
     if(!k)return;
@@ -1016,62 +1415,100 @@ function settings(){
     remember('style',style);applyStyle();
   });
 }
-function prepareImport(name: string,data: string,day=iso()){
+function prepareImport(name: string,data: string,day=iso(),confirmed=false){
   const result=previewImport(name,data,day,goal,entries);
   result.entries.sort((a,b)=>a.date.localeCompare(b.date));
-  if(result.entries.some(e=>e.date>day))throw Error('This file includes a future date. Check the dates and try again.');
-  if(result.projects.some(b=>!b.chapters.length))throw Error('A manuscript has no chapters.');
-  return result;
+  const future=result.entries.some(e=>e.date>day) || result.dayDrafts.some(d=>d.date>day) ||
+    Object.values(result.earned??{}).some(date=>date>day) || result.projects.some(p=>p.credit && p.credit.date>day);
+  if(future && !/\.json$/i.test(name))throw Error('This file includes a future date. Check the dates and try again.');
+  return {...result,future,confirmed};
 }
-async function rereadImport(day: string){
+async function rereadImport(day: string,confirmed:boolean){
   const file=input('#file').files?.[0];
   if(!file)throw Error('Choose the file again.');
-  return prepareImport(file.name,await file.text(),day);
+  return prepareImport(file.name,await readWritingFile(file),day,confirmed);
 }
 function importPanel(){
   upload=null;
   popup('Import writing',`<div class="menu-list">${btn('new','Manuscript from text or Markdown','book-open','menu-btn')}</div>
-    <p>Choose a plain-text journal export (one file per month, entries separated by ENTRY lines), a Markdown file or a Wordhoard backup. Existing writing will be kept. You can fill a blank journal day that only has manuscript drafts.</p>
+    <p>Choose a plain-text journal export, a Markdown file or a Wordhoard backup. Wordhoard keeps your existing writing and version history. You can import text for a day that has manuscript drafts but no journal entry.</p>
     <label>Journal, Markdown or backup<input type="file" id="file" accept=".txt,.md,.json,.markdown"></label>
-    <p class="hint">For a single text or Markdown entry, Wordhoard uses the date in the filename or today’s date.</p><div id="import-result" role="status"></div>`);
+    <p class="hint">For a single entry, Wordhoard uses the date in the filename or, if there’s no date, today. Text and Markdown imports don’t count toward your goal. A full backup keeps your writing history.</p><div id="import-result" role="status"></div>`);
   const file=input('#file');
   file.onchange=async ()=>{
     const f=file.files?.[0];if(!f)return;
     changeStatus().textContent='';
     const result=$('#import-result');result.textContent='Checking file…';upload=null;
     try{
-      const data=await f.text();
+      const data=await readWritingFile(f);
       if(!file.isConnected || file.files?.[0]!==f)return;
       upload=prepareImport(f.name,data);
-      const {entries:incoming,projects:books,dayDrafts}=upload;
+      const {entries:incoming,projects:books,dayDrafts,history}=upload;
+      const dates=upload.recovery;
+      if(dates && books.length>1){
+        result.innerHTML='<p>Choose a draft to recover as a separate manuscript.</p><div class="actions">'+
+          books.map((book,i)=>btn('do-import',dates[i]??book.title,'import','btn',`data-i="${i}"`)).join('')+'</div>';
+        return;
+      }
+      const awards=Object.keys(upload.earned??{}).length;
+      const versions=history?history.revisions.length+history.projectRevisions.length:0;
       const skip=incoming.filter(e=>{
         const saved=entries.get(e.date);
-        return saved?.revision && (!placeholder(saved) || placeholder(e));
+        return saved?.revision && (history || !placeholder(saved) || placeholder(e));
       }).length+books.filter(p=>projects.has(p.id)).length;
-      result.innerHTML=`<p>${incoming.length} journal days${incoming.length?` (${incoming[0]?.date}${incoming.length>1?' – '+incoming.at(-1)?.date:''})`:''} and ${plural(books.length,'project')}. ${skip} existing.${dayDrafts.length?' Includes '+plural(dayDrafts.length,'dated draft')+'.':''}</p>${btn('do-import','Import new writing','import','btn primary',incoming.length+books.length+dayDrafts.length?'':'disabled')}`;
-    }catch(err){result.textContent=message(err);}
+      result.innerHTML=`<p>${incoming.length} journal days${incoming.length?` (${incoming[0]?.date}${incoming.length>1?' – '+incoming.at(-1)?.date:''})`:''} and ${plural(books.length,'project')}. Already in your Library · ${skip}.${dayDrafts.length?' Includes '+plural(dayDrafts.length,'dated draft')+'.':''}${awards?' Includes '+plural(awards,'earned badge')+'.':''}</p>`+
+        (versions?`<p>${plural(versions,'earlier version')} included. Wordhoard restores version history only for new entries and manuscripts.</p>`:'')+
+        (history?.goal?`<p>The daily goal of ${number(history.goal)} words applies only if you haven’t set one.</p>`:'')+
+        btn('do-import',history?'Restore backup':'Import new writing','import','btn primary',incoming.length+books.length+dayDrafts.length+awards || history?.goal?'':'disabled');
+    }catch(err){if(file.files?.[0]===f)result.textContent=message(err);}
   };
 }
 function entryOptions(){
   popup('Writing options',`<div class="menu-list">
+    ${btn('switch','Jump to a document','book-marked','menu-btn')}
+    ${btn(writing()?'replace':'find',writing()?'Find and replace':'Find in entry','search','menu-btn')}
     ${btn('daily','Daily stats','chart-no-axes-column','menu-btn')}
     ${btn('preview','Reading view','book-open','menu-btn')}
-    ${btn('formatting','Formatting','','menu-btn')}
+    ${btn('formatting','Formatting','type','menu-btn')}
     ${btn('versions','Version history','history','menu-btn')}
-    ${btn('export-one','Download Markdown','download','menu-btn')}
+    ${btn('export-one',active?'Export current '+(active.project.kind==='book'?'chapter':'scene')+'…':'Download Markdown','download','menu-btn')}
     ${!active?btn('journal','All journal entries','notebook-text','menu-btn'):''}
     ${btn('settings','Writing settings','settings','menu-btn')}</div>`);
+}
+function draftDownloads(){
+  const list=pendingDrafts();
+  const buttons=btn('draft',list.length>1?'Download my drafts':'Download my draft','download','text-btn');
+  const project=unsaved()?.project;
+  if(!project)return {buttons,hint:''};
+  const errors=list.map(d=>d.project && recoveryError(d.project));
+  const error=errors.find(Boolean);
+  if(error){
+    // An invalid snapshot must not prevent downloading a valid one on its own.
+    const choices=list.map((d,i)=>{
+      const suffix=list.length>1?' · '+d.entry?.date:'', attrs=`data-i="${i}"`;
+      return btn('draft','Draft JSON'+suffix,'download','text-btn',attrs)+
+        (errors[i]?btn('draft-text','Plain text'+suffix,'download','text-btn',attrs):'');
+    }).join('');
+    return {buttons:choices,hint:' '+error+' Keep the plain text for manual recovery. The JSON keeps the manuscript details.'};
+  }
+  const target=project.target?' The JSON download includes your word target.':'';
+  const hint=list.length>1?' Import the JSON from the Library and choose which day to recover.':
+    ' Import the JSON from the Library to recover a separate copy.';
+  return {buttons,hint:target+hint};
 }
 function exportPending(){
   const list=pendingDrafts();
   if(list.length<2)return exportDraft(list[0]);
-  const text=list.map(({project,entry})=>'# '+entry?.date+'\n\n'+(project?manuscript(project):entry?.text)).join('\n\n');
-  downloadMarkdown('wordhoard-drafts',text);
+  const snapshots=list.flatMap(({project,entry})=>project?[{project,date:entry?.date??date}]:[]);
+  if(snapshots.length)return download('wordhoard-drafts.json',exportRecovery(snapshots));
+  downloadMarkdown('wordhoard-drafts',list.map(({entry})=>'# '+entry?.date+'\n\n'+entry?.text).join('\n\n'));
 }
-function exportDraft(d?: Pending | null){
+function exportDraft(d?: Pending | null,plain=false){
   if(d?.project){
     const p=d.project;
-    downloadMarkdown((p.title||d.entry?.date||date)+'-draft','# '+p.title+'\n\n'+chapterTexts(p).join('\n\n'));
+    const day=d.entry?.date??date, name=(p.title||'Manuscript')+'-'+day+'-draft';
+    if(plain)download(name+'.txt','# '+p.title+'\n\n'+chapterTexts(p).join('\n\n'));
+    else download(name+'.json',exportRecovery([{project:p,date:day}]));
   }else if(d?.entry)downloadMarkdown(d.entry.date+'-draft',(d.entry.title?"# "+d.entry.title+"\n\n":"")+d.entry.text);
 }
 async function handle(action: string,el: HTMLButtonElement){
@@ -1081,38 +1518,61 @@ async function handle(action: string,el: HTMLButtonElement){
     return;
   }
   if(operation || (checkingGoal && action!=='check-goal') || (refreshNeeded && action!=='refresh') ||
-      (retryRoute && !['retry','draft','reload-version','discard-version'].includes(action)))return;
+      (retryRoute && !['retry','draft','draft-text','reload-version','discard-version'].includes(action)))return;
   if(action.startsWith('tool-'))return tool(action,el);
+  if(action.startsWith('spotify-'))return spotify.command(action);
   // A dismissed chapter retry still owns the editor. Reopen it before
   // another form can mistake its pending change for a writing autosave.
   if(!modal.open && unsaved()?.staged)return saveIssue();
-  if(['chapters','add-chapter','join','delete'].includes(action) && dirty() && !problem())void flush();
+  if(['chapters','name-chapter','delete'].includes(action) && dirty() && !problem())void flush();
   const ds=el.dataset, index=Number(ds.i);
   const project=active?.project;
+  if(page==='write' && ds.pos===undefined && ds.end===undefined && el.closest('#switch-results, .outline-chapters') &&
+      (active?ds.id===active.project.id && ds.chapter===active.chapter.id:ds.day===date)){
+    outline?.closeOverlay();
+    dismiss();
+    return;
+  }
   switch(action){
-    case 'close':modal.close();break;
+    case 'retry-document':return active?go('write'):go('day',{date});
+    case 'close':dismiss();break;
     case 'copied-speech':unplaced='';modal.close();break;
     case 'today':return go('today');
     case 'settings':return go('settings');
+    case 'earlier-badges':{
+      const names=earlierBadges(today).map(b=>b.name);
+      if(!names.length)return settings();
+      return popup('Do these badges belong to this journal?',`<p>Older versions of Wordhoard saved badges on this Mac without recording which journal they belonged to.</p>
+        <p>${esc(names.join(', '))}</p>
+        <p class="hint">Wordhoard will permanently add missing badges with today’s date. Existing dates stay the same.</p>
+        <div class="actions">${btn('close','Cancel')}${btn('claim-badges','Restore to this journal','','btn primary')}</div>`);
+    }
+    case 'claim-badges':return saveDialogChange(async()=>{
+      await flushBadges?.();
+      await claimBadges(iso());
+      modal.close();
+      settings();
+    });
     case 'save':{
       if(problem())return saveIssue();
-      const owner=dialogId, ready=await finishWriting();
+      const owner=dialogId, ready=await flush();
       if(!locked() && owner===dialogId){
         if(!ready)saveIssue();else if(!dirty())tell('Saved on this Mac.');
       }
       break;
     }
-    case 'draft':exportPending();break;
+    case 'draft':if(ds.i===undefined)exportPending();else exportDraft(pendingDrafts()[index]);break;
+    case 'draft-text':exportDraft(pendingDrafts()[index||0],true);break;
     case 'retry':return saveDialogChange(retrySave,true);
     case 'check-goal':return retryGoalCheck();
     case 'retry-change':if(retryChange)return saveDialogChange(retryChange);break;
     case 'edit-change':changeStatus().textContent='';break;
     case 'reload-version':return saveDialogChange(openSavedVersion,true);
     case 'discard-version':return saveDialogChange(()=>openSavedVersion(true),true);
-    case 'recover':exportDraft(drafts().find(d=>d.key===ds.key));break;
+    case 'recover':case 'recover-text':exportDraft(drafts().find(d=>d.key===ds.key),action==='recover-text');break;
     case 'discard-draft':{
       const draft=drafts().find(d=>d.key===ds.key);
-      if(draft)popup('Discard this draft?',`<p>This will permanently remove the unsaved copy from ${esc(new Date(draft.when).toLocaleString())}. Your saved writing will stay as it is.</p>
+      if(draft)popup('Discard this draft?',`<p>Permanently delete the unsaved copy from ${esc(new Date(draft.when).toLocaleString())}? Your saved writing won’t change.</p>
         <div class="actions">${btn('close','Cancel')}${btn('confirm-discard','Discard draft','','btn',`data-key="${esc(draft.key)}"`)}</div>`);
       break;
     }
@@ -1127,16 +1587,20 @@ async function handle(action: string,el: HTMLButtonElement){
       if(action.startsWith('month-'))monthPanel();
       break;
     case 'month':monthPanel();break;
-    case 'date':return go('day',{date:ds.day,pos:ds.pos!=null?+ds.pos:undefined});
-    case 'retry-badges':return renderBadges(main,entries,projects,today);
-    case 'retry-drafts':return loadPastChapters(entryFor(date),$('#past-drafts'),$('.prose'));
+    case 'date':return go('day',{date:ds.day,pos:ds.pos!=null?+ds.pos:undefined,end:ds.end!=null?+ds.end:undefined});
+    case 'retry-badges':return renderBadges(main,entries,projects,today,flushBadges);
+    case 'retry-drafts':return loadPastChapters(entryFor(date),$('#past-drafts'),$('.write>article'));
+    case 'memories':popup('On this day',entryRows(onThisDay(entries,today),today));break;
+    case 'switch':outline?.closeOverlay();quickSwitch(entries,projects,today);break;
+    case 'outline':outline?.toggle();break;
+    case 'find':case 'replace':outline?.closeOverlay();modal.close();find(action==='replace');break;
     case 'daily':return go('stats',{day:date});
     case 'craft':return go('stats',{id:project?.id});
     case 'book-stats':return go('stats',{id:managed?.id});
     case 'journal':return go('library',{shelf:'journal'});
     case 'shelf':return go('library',{shelf:ds.shelf});
     case 'more-results':rowLimit+=60;showResults();break;
-    case 'open':return go('project',{id:ds.id,chapter:ds.chapter,pos:ds.pos!=null?+ds.pos:undefined});
+    case 'open':return go('project',{id:ds.id,chapter:ds.chapter,pos:ds.pos!=null?+ds.pos:undefined,end:ds.end!=null?+ds.end:undefined});
     case 'new':newProject();break;
     case 'manage':projectOptions(projects.get(ds.id??''));break;
     case 'project-menu':projectOptions(project);break;
@@ -1145,12 +1609,19 @@ async function handle(action: string,el: HTMLButtonElement){
       const book={...managed,archived:!managed.archived};
       return saveChange(book,{where:'library',options:{shelf:book.archived?'archived':'projects'}});
     });
-    case 'view-book':if(managed)readingView(managed.title,chapterTexts(managed));break;
-    case 'preview':readingView(active?chapterName(active.project,active.chapter):entryFor(date).title||fullDate(date),readingText(target().text));break;
+    case 'view-book':if(managed)readingView(managed.title,managed);break;
+    case 'preview':
+      if(active){
+        const {project,chapter}=active;
+        readingView(chapterName(project,chapter),project,project.chapters.indexOf(chapter));
+      }else readingView(entryFor(date).title||fullDate(date),entryFor(date));
+      break;
     case 'formatting':popup('Formatting',formattingHelp,true);break;
     case 'chapters':chapters();break;
-    case 'join':case 'delete':return combineOrDelete(action==='join',false);
-    case 'confirm-join':case 'confirm-delete':return combineOrDelete(action==='confirm-join',true);
+    case 'append-chapter':return chapterChange('add-chapter',true);
+    case 'add-chapter':case 'split-scenes':case 'join':return chapterChange(action);
+    case 'delete':return deleteChapter(false);
+    case 'confirm-delete':return deleteChapter(true);
     case 'move-up':case 'move-down':return saveDialogChange(async()=>{
       const i=index, j=i+(action==='move-up'?-1:1);
       if(!project || !active)return;
@@ -1160,20 +1631,28 @@ async function handle(action: string,el: HTMLButtonElement){
       const reordered={...project,chapters:list}, chapter=active.chapter;
       return saveChapters(reordered,()=>{
         // Only the order changed. Keep the editor, its selection and its undo stack.
+        closeFind();
         active={project:reordered,chapter};
-        if(writer)writer.manuscript=active;
+        if(writer){
+          writer.manuscript=active;
+          writer.editor.setChapters(otherChapters(active),prepareManuscript(reordered,chapter));
+          outline?.dispose();
+          const ed=writer.editor, pin=document.querySelector('#pinned');
+          book?.steady(()=>showBook(ed,pin?[pin]:[]));
+          outline=setupOutline(ed,reordered,chapter,chapterLinks);
+        }
         chapterLinks();
         if(!modal.open)return;
         if(dialogId===reviewId)return modal.close();
         changeStatus().textContent='';
-        $('.chapters',modal).innerHTML=chapterRows(active);
+        renderChapterRows(active);
         requestAnimationFrame(()=>{
           const move=modal.querySelector<HTMLElement>(`[data-action="${action}"][data-i="${j}"]:enabled`);
           (move??modal.querySelector<HTMLElement>(`.pick[data-chapter="${from.id}"]`))?.focus();
         });
       });
     });
-    case 'name-day':case 'add-chapter':case 'rename':case 'split':case 'name-chapter':nameForm(action);break;
+    case 'name-day':case 'rename':case 'split':case 'name-chapter':nameForm(action);break;
     case 'use-date':{
       const day=date;
       input('#title').value='';
@@ -1187,92 +1666,133 @@ async function handle(action: string,el: HTMLButtonElement){
       if(old && 'text' in old)downloadMarkdown(date+'-v'+old.revision,old.text);
       break;
     }
-    case 'export-one':downloadMarkdown(active?active.project.title+' - '+chapterName(active.project,active.chapter):date,readingText(target().text));break;
-    case 'book-export':if(managed)downloadMarkdown(managed.title,manuscript(managed));break;
+    case 'submission-details':submissionDetails();break;
+    case 'export-one':{
+      if(!active)return downloadMarkdown(date,target().text);
+      const {project,chapter}=active;
+      exportMenu(project,project.chapters.indexOf(chapter));break;
+    }
+    case 'book-export':if(managed)exportMenu(managed);break;
     case 'export-month':case 'all-text':{
-      const days=sortedDays().filter(e=>e.text.trim()&&(action==='all-text'||e.date.startsWith(month))).reverse();
+      const owner=dialogId, range=action==='all-text'?'':month;
+      if(dirty() && !await flush())return saveIssue();
+      const {entries}=await api('entries');
+      if(locked() || owner!==dialogId || dirty())return tell('Writing changed. Start the export again.');
+      const days=entries.filter(e=>e.text.trim() && e.date.startsWith(range)).sort((a,b)=>a.date.localeCompare(b.date));
       if(!days.length)return tell('No journal text to export yet.');
-      download('wordhoard-'+(action==='all-text'?'journal':month)+'.txt',exportText(days));break;
+      download('wordhoard-'+(range||'journal')+'.txt',exportText(days));break;
     }
     case 'backup':{
       const owner=dialogId;
       el.disabled=true;
       try{
+        await flushBadges?.();
         const snapshot=await api('backup');
         if(locked() || owner!==dialogId || dirty())return tell('Writing changed. Start the backup again.');
-        download('wordhoard-backup-'+today+'.json',exportBackup(snapshot.entries,snapshot.projects,snapshot.dayDrafts));
+        download('wordhoard-backup-'+today+'.json',exportBackup(snapshot));
         modal.close();
-      }catch{
+      }catch(error){
         if(locked() || owner!==dialogId || dirty() || page!=='settings')return;
         popup('Full backup','');
-        showRecovery(recovery('Couldn’t save your backup','Wordhoard couldn’t gather all your writing into one file.',
-          'backup','No partial backup was downloaded.'));
+        showRecovery(recovery('Couldn’t save your backup',error instanceof SaveError && error.status===500?
+          error.message:'Wordhoard couldn’t include all your writing in the backup.',
+          'backup','No file was downloaded.'));
       }finally{el.disabled=false;}
       break;
     }
     case 'import':importPanel();break;
     case 'refresh':return saveDialogChange(verifyUpload,true);
-    case 'retry-import':case 'do-import':return saveDialogChange(async()=>{
+    case 'retry-import':case 'confirm-import':case 'do-import':return saveDialogChange(async()=>{
       if(!upload)return;
-      const submitted=Date.now(), day=iso(new Date(submitted));
+      if(upload.recovery){
+        const copy=upload.projects[index||0];
+        if(!copy)return;
+        if(projects.has(copy.id)){
+          modal.close();
+          tell('This manuscript is already in the Library.');
+        }else await saveNewProject(structuredClone(copy));
+        upload=null;
+        return;
+      }
+      const day=iso();
       let receipt, request;
       try{
-        // The goal may have changed since preview. Recompute inferred goals
-        // and completion times together before retrying a rejected import.
+        // The goal may have changed since preview.
         if(action==='retry-import' && upload.entries.some(e=>e.plainText)){
           await loadAll();
           if(page==='settings')input('#goal').value=String(goal);
         }
-        if(day!==upload.today)upload=await rereadImport(day);
-        request=upload.submit({today:day,goal,existing:entries},submitted);
-        receipt=await importWriting(request,(batch,total)=>{
-          changeStatus().textContent=`Importing batch ${batch} of ${total}…`;
-        });
+        if(day!==upload.today)upload=await rereadImport(day,upload.confirmed);
+        if(action==='confirm-import')upload.confirmed=true;
+        if(upload.future && !upload.confirmed){
+          changeStatus().innerHTML='<p>This backup includes future dates. Restore the whole backup, including those dates?</p>'+
+            btn('confirm-import','Restore all dates','import','btn primary')+btn('close','Cancel','','text-btn');
+          $('#import-result').textContent='';
+          $('[data-action="confirm-import"]').focus();
+          return;
+        }
+        request=upload.submit({today:day,goal,existing:entries});
+        receipt=await publishImport(request);
       }catch(error){
         // Batches are private until the final request. Keep the file and
         // the submit button intact if staging was interrupted.
         if(!request || !(error instanceof UnconfirmedImport))throw new ImportFailure(message(error));
       }
-      refreshNeeded={request,submitted,receipt};
+      refreshNeeded={request,priorBadges:new Set(Object.keys(earned)),receipt};
       await verifyUpload();
     });
   }
 }
+async function publishImport(request: ImportRequest){
+  // Both stores keep the first saved date. Give pending local awards
+  // precedence over the backup, including on a retry after a lost reply.
+  if(Object.keys(request.earned??{}).length){
+    try{await flushBadges?.();}
+    catch{throw Error('Wordhoard couldn’t save the dates of your newly earned badges.');}
+  }
+  return importWriting(request,(batch,total)=>{
+    changeStatus().textContent=`Importing batch ${batch} of ${total}…`;
+  });
+}
 async function verifyUpload(){
   if(!upload || !refreshNeeded)return;
-  const {receipt,submitted}=refreshNeeded;
+  const {receipt,priorBadges}=refreshNeeded;
   changeStatus().textContent='Checking imported writing…';
-  let check=await checkImport(refreshNeeded.request);
+  let check=await checkImport(refreshNeeded.request,priorBadges,receipt?.badgesImported);
   if(!receipt && !refreshNeeded.rejection && check.missing.length){
     // A reader may have seen the old database while the final request
     // was committing. An insert under the same duplicate checks waits for
     // that writer. Read back the content again even after a successful reply.
     try{
-      // Recheck inferred goals, retaining the original date and submission time.
-      refreshNeeded.request=upload.submit({today:iso(),goal,existing:entries},submitted);
-      await importWriting(refreshNeeded.request,()=>{});
+      // Recheck inferred goals, retaining the original date.
+      refreshNeeded.request=upload.submit({today:iso(),goal,existing:entries});
+      await publishImport(refreshNeeded.request);
     }catch(error){
       if(error instanceof UnconfirmedImport)throw error;
       // Don't keep posting a rejected upload if the next read also fails.
       refreshNeeded.rejection=message(error);
     }
-    check=await checkImport(refreshNeeded.request);
+    check=await checkImport(refreshNeeded.request,priorBadges);
   }
   const {rejection}=refreshNeeded;
   refreshNeeded=undefined;
   active=null;date=today=iso();month=today.slice(0,7);
+  window.dispatchEvent(new Event('savestate'));
   nativeProgress();
   if(page==='settings')input('#goal').value=String(goal);
   if(page==='library')showLibrary();
-  const {matching,conflicts,missing}=check;
+  const {matching,conflicts,missing,badges}=check;
   if(rejection && missing.length)throw new ImportFailure(rejection);
   const summary=receipt?
-    `Store report · Imported ${plural(receipt.imported,'journal day')}, ${plural(receipt.projectsImported,'manuscript')} and ${plural(receipt.dayDraftsImported??0,'dated draft')}. Skipped ${receipt.skipped+receipt.projectsSkipped+(receipt.dayDraftsSkipped??0)}.` :
-    'The import reply was lost. Couldn’t confirm how many items were newly imported or skipped.';
+    `Imported ${plural(receipt.imported,'journal day')}, ${plural(receipt.projectsImported,'manuscript')} and ${plural(receipt.dayDraftsImported??0,'dated draft')}. Skipped ${receipt.skipped+receipt.projectsSkipped+(receipt.dayDraftsSkipped??0)}.` :
+    'Wordhoard didn’t get a reply, so it couldn’t confirm how many items it imported or skipped.';
   const list=(label:string,items:string[])=>items.length?
     `<details><summary>${label} (${items.length})</summary><ul>${items.map(name=>'<li>'+esc(name)+'</li>').join('')}</ul></details>`:'';
   changeStatus().innerHTML=`<p>${summary}</p><p>${plural(matching.length,'item')} matched on disk.</p>`+
-    list('Conflicts · different writing on disk',conflicts)+list('Missing from the store',missing)+
+    (check.unverified?'<p>Wordhoard couldn’t verify all the version history and dated drafts. '+esc(check.unverified)+'</p>':'')+
+    (check.keptGoal?`<p>Kept your daily goal of ${number(check.keptGoal)} words.</p>`:'')+
+    (badges?`<p>${plural(badges.restored,'badge')} restored · ${plural(badges.retained,'badge')} retained with the original date.</p>`:'')+
+    list('Conflicts · different writing on disk',conflicts)+list('Missing from this journal',missing)+
     list('Verified matches',matching);
   $('#import-result').innerHTML=btn('close','Done','','btn primary');
   upload=null;
@@ -1288,6 +1808,7 @@ function report(error: unknown){
   }else tell(message(error)||'Something went wrong.',6000);
 }
 async function command(action: string,button: HTMLButtonElement){
+  while(writer?.editor.composition)await writer.editor.composition;
   // A tool may use the original click gesture to start audio. Only wait
   // when speech actually owns the editor and may still insert a phrase.
   if(!modal.open && !['focus','unpin','prev','next'].includes(action)){
@@ -1304,11 +1825,24 @@ async function command(action: string,button: HTMLButtonElement){
 document.addEventListener('click',ev=>{
   if(!(ev.target instanceof Element))return;
   const button=ev.target.closest('button');
-  if(!button || button.disabled)return;
+  if(!button)return clickSpace(ev);
+  if(button.disabled)return;
   const where=button.dataset.go;
   if(where==='today' || where==='write' || where==='stats' || where==='library' || where==='badges' || where==='settings')go(where).catch(report);
   else if(button.dataset.action)command(button.dataset.action,button).catch(report);
 });
+// Clicking the empty part of the page keeps the caret in the writing.
+function clickSpace(ev: MouseEvent){
+  const ed=editor(), at=ev.target;
+  if(page!=='write' || !ed || ev.button || ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey)return;
+  if(at!==main && at!==book?.root && !(at instanceof Element && at.parentElement===book?.root && at.matches('section')))return;
+  if(document.getSelection()?.isCollapsed===false)return;
+  if(book)book.space(ev.clientY);
+  else if(ev.clientY>=ed.getBoundingClientRect().bottom){
+    ed.focus({preventScroll:true});
+    ed.setSelectionRange(ed.value.length);
+  }
+}
 document.addEventListener('submit',ev=>{
   ev.preventDefault();const f=ev.target;
   if(!initialized || locked() || !(f instanceof HTMLFormElement))return;
@@ -1322,15 +1856,16 @@ document.addEventListener('submit',ev=>{
     const value=+input('#goal').value;
     popup('Daily word goal','<p>'+plural(value,'word')+'</p><button type="submit" form="goal-form" class="btn">Save goal</button>');
     saveDialogChange(async()=>{
+      const day=iso(), change={day,value,incomplete:!done(entryFor(day))};
       try{
         if(failedGoalDialog===dialogId)await loadAll();
-        await setGoal(value);
+        await setGoal(value,day);
+        confirmGoal(change);
       }catch(error){
         // A lost reply may have advanced the entry revision on disk.
         // Reconcile both parts before Close can return to the editor.
         failedGoalDialog=dialogId;
-        await checkGoal();
-        if(goal!==value || entryFor().goal!==value)throw error;
+        if(!await checkGoal(change))throw error;
       }
       failedGoalDialog=undefined;
       nativeProgress();
@@ -1340,15 +1875,45 @@ document.addEventListener('submit',ev=>{
   }
 });
 document.addEventListener('keydown',ev=>{
-  if(!initialized||modal.open||ev.isComposing)return;
-  const mod=ev.ctrlKey||ev.metaKey;
-  if(ev.key==='?'&&!mod&&!ev.altKey&&!(ev.target instanceof Element&&ev.target.closest('input,textarea,select,[contenteditable]'))){
+  if(!initialized||modal.open||ev.isComposing||ev.defaultPrevented)return;
+  const mod=shortcutModifier(ev);
+  if(ev.key==='?'&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&!(ev.target instanceof Element&&ev.target.closest('input,textarea,select,[contenteditable]'))){
     ev.preventDefault();popup('Formatting',formattingHelp,true);return;
   }
+  const key=ev.key.toLowerCase();
+  if(mod && !ev.shiftKey && !ev.altKey && key==='p'){
+    ev.preventDefault();
+    if(!locked())command('switch',$<HTMLButtonElement>('[data-action="switch"]')).catch(report);
+    return;
+  }
   if(page!=='write')return;
-  if(mod && ev.key.toLowerCase()==='s'){ev.preventDefault();command('save',$<HTMLButtonElement>('#save')).catch(report);}
+  const extra=appleKeyboard()?ev.altKey && !ev.shiftKey:ev.shiftKey && !ev.altKey;
+  if(mod && (extra || !ev.shiftKey && !ev.altKey) && (key==='f'||ev.code==='KeyF')){
+    ev.preventDefault();
+    if(!locked())command(extra?'replace':'find',$<HTMLButtonElement>('#writer-more')).catch(report);
+    return;
+  }
+  if(mod && extra && outline && !locked() && (key==='o'||ev.code==='KeyO')){
+    ev.preventDefault();outline.toggle(true);return;
+  }
+  if(mod && ev.altKey && !ev.shiftKey && outline && active && !locked()){
+    if(key==='arrowdown'||key==='arrowup'){
+      ev.preventDefault();outline.step(key==='arrowup'?-1:1);return;
+    }
+    if(key==='arrowleft'||key==='arrowright'){
+      ev.preventDefault();
+      const {project,chapter}=active, delta=key==='arrowleft'?-1:1;
+      const dest=project.chapters[project.chapters.indexOf(chapter)+delta];
+      if(dest)go('project',{id:project.id,chapter:dest.id}).catch(report);
+      return;
+    }
+  }
+  if(ev.key==='Escape' && outline?.close()){ev.preventDefault();return;}
+  if(mod && !ev.altKey && !ev.shiftKey && key==='s'){ev.preventDefault();command('save',$<HTMLButtonElement>('#save')).catch(report);}
   if(ev.key==='Escape'&&focusMode)setFocus(false);
-  if(writing()&&(ev.key==='F11'||(mod&&ev.shiftKey&&ev.key==='Enter'))){ev.preventDefault();setFocus(!focusMode);}
+  if(writing()&&!ev.altKey&&((ev.key==='F11'&&!ev.ctrlKey&&!ev.metaKey)||(mod&&ev.shiftKey&&ev.key==='Enter'))){
+    ev.preventDefault();setFocus(!focusMode);
+  }
 });
 async function midnight(){
   if(!initialized || iso()===today)return;
@@ -1363,14 +1928,21 @@ async function midnight(){
   if(!ready)return saveIssue();
   if(dirty())return;
   const wasCurrent=date===today;
-  today=iso();previousInput=0;
+  updateDay();
+  insights?.updateDay(today);
+  previousInput=0;
   nativeProgress();
   if(wasCurrent){
     date=today;month=today.slice(0,7);
     if(page==='write'){
-      if(active && writer){writer.entry=entryFor(date);updateCount();}
+      if(active && writer){
+        writer.entry=entryFor(date);
+        beginEdit(writer.entry,entries);
+        spotify.view(active.project.id,date);
+        updateDays();updateCount();
+      }
       else showPage('today');
-      tell('A new writing day has started.');
+      tell('It’s a new day.');
     }
   }else if(page==='write')calendar();
 }
@@ -1395,13 +1967,14 @@ window.wordhoard={flush:async()=>{
     // Only a live draft, conflict or unplaced speech still needs recovery.
     await finishWriting();
     if(dirty() || unplaced)return false;
-  }while(operation || dirty());
-  return !locked() && !(modal.open && failedGoalDialog===dialogId);
+    try{await flushBadges?.();}catch{return false;}
+  }while(operation || dirty() || writer?.editor.composition);
+  return !locked() && !promptsPending() && !(modal.open && failedGoalDialog===dialogId);
 }};
 let opening=false, newLink=false, elsewhere=false, installed=false;
 function openedElsewhere(){
   // A late reply must never interrupt a writer who already started here.
-  if(navigation || previousInput || dirty() || modal.open)return;
+  if(navigation || previousInput || dirty() || modal.open || writer?.editor.composition)return;
   elsewhere=true;
   initialized=false;
   editor()?.dispose();
@@ -1417,24 +1990,23 @@ async function init(){
   if(initialized || elsewhere)return;
   if(opening){newLink=true;return;}
   opening=true;
-  let moved=false;
   const retry=document.querySelector<HTMLButtonElement>('[data-action="reopen"]');
   if(retry){retry.disabled=true;retry.textContent='Opening…';}
   // Only one startup may publish its reads or install the editor and listeners.
   // If the link changes during a read, repeat the whole read with the new key.
   do{
     newLink=false;
-    try{if((await loadAll()).moved)moved=true;}
+    try{await loadAll();}
     catch(error){
       if(newLink)continue;
       opening=false;
       if(elsewhere)return;
       const fileError=error instanceof SaveError && error.status===500;
       const reason=desktop || fileError?'Wordhoard couldn’t read the writing saved on this Mac.':
-        error instanceof SaveError && error.status===403?'This tab needs a current launch link to open your writing.':
+        error instanceof SaveError && error.status===403?'Open this journal with the latest launch link.':
         'Wordhoard couldn’t reach your writing on this Mac.';
       main.innerHTML=recovery('Couldn’t open your writing',reason,'reopen',
-        desktop && fileError?error.message:
+        fileError && (desktop || error.readOnly)?error.message:
         desktop?'If this keeps happening, quit Wordhoard and reopen it.':
         fileError?'Check that your journal folder is private and you have permission to read and write it. Then try again.':freshLink);
       main.focus();
@@ -1444,23 +2016,29 @@ async function init(){
   opening=false;
   if(elsewhere)return;
   today=iso();
+  for(const entry of entries.values())if(entry.date!==today)void finishDay(entry).catch(report);
   if(!installed)install();
   showPage('today');
   initialized=true;
   $('#mast').hidden=false;
-  const notices: string[]=[];
-  if(moved)notices.push('Your journal moved to Wordhoard. The old folder name still opens the same files.');
-  if(drafts().length)notices.push('An unsaved draft is available in Settings.');
-  if(notices.length)tell(notices.join(' '),moved?10000:7000);
+  if(drafts().length)tell('You have an unsaved draft in Settings.',7000);
 }
 function install(){
   installed=true;
+  if(!appleKeyboard()){
+    $('[data-action="switch"]').title='Jump to a document (Ctrl+P)';
+    $('#save').title='Save now (Ctrl+S)';
+  }
   installClipboard();
-  tool=setupTools({getTotal:(day=iso())=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
+  spotify=setupSpotify(desktop);
+  tool=setupTools({spotify,getTotal:(day=iso())=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
   $('#tools').insertAdjacentHTML('beforeend',ib('focus','maximize','Focus mode (F11)'));
-  setupNative(()=>openTodayFromReminder().catch(report),speechTarget);
+  setupNative(()=>openTodayFromReminder().catch(report),speechTarget,()=>{
+    if(!modal.open && page!=='settings')go('settings').catch(report);
+  });
   window.history.scrollRestoration='manual';
-  watchBadges(()=>({entries,projects,today}),()=>go('badges'));
+  flushBadges=watchBadges(()=>({entries,projects,today:iso()}),()=>go('badges'));
+  requestAnimationFrame(()=>requestAnimationFrame(()=>void prepareHistory()));
   setInterval(midnight,5000);
   window.addEventListener('focus',midnight);
   window.addEventListener('resize',fitEditor);
@@ -1495,6 +2073,6 @@ window.addEventListener('launchkey',async()=>{
 });
 applyStyle();
 if(!desktop)listenForLaunch(()=>!elsewhere && (
-  !!document.querySelector('[data-action="reopen"]') || dirty() || checkingGoal || !!refreshNeeded
+  !!document.querySelector('[data-action="reopen"]') || dirty() || !!checkingGoal || !!refreshNeeded
 ),openedElsewhere);
 init();

@@ -30,27 +30,38 @@ export function celebrate(id: keyof typeof badges, trigger: HTMLElement) {
   // The next Tab reaches the link. Showing the card never moves the caret.
   trigger.after(card)
   status.textContent = 'Badge earned. ' + badge.title + '. ' + badge.description
-  // Leave the sentence or the Show me button visible on short screens.
+  // If neither edge has room, keep the card in the page so Tab can
+  // scroll its controls into view without covering the trigger.
   const rect = trigger.getBoundingClientRect()
-  const below = innerHeight - rect.bottom
-  if (below < panel.offsetHeight + 20 && rect.top > below) panel.classList.add('above')
+  if (panel.offsetTop < rect.bottom + 8) {
+    panel.classList.add('above')
+    if (panel.offsetTop + panel.offsetHeight > rect.top - 8) panel.classList.replace('above', 'inline')
+  }
 
   let timer: number | undefined
   function escape(event: KeyboardEvent) {
     if (event.key === 'Escape') hide()
   }
+  const focus = (event: FocusEvent) => {
+    // A floating card must not cover the next control on the page.
+    if (event.target instanceof Node && event.target !== trigger && !panel.contains(event.target)) remove()
+  }
   const remove = () => {
     clearTimeout(timer)
     document.removeEventListener('keydown', escape)
+    document.removeEventListener('focusin', focus)
     panel.remove()
+    status.textContent = ''
     dismiss = undefined
   }
   const hide = () => {
-    if (panel.contains(document.activeElement)) trigger.focus({preventScroll:true})
+    if (panel.contains(document.activeElement)) {
+      trigger.focus({preventScroll:true})
+      trigger.scrollIntoView({block:'nearest'})
+    }
     document.removeEventListener('keydown', escape)
     panel.classList.add('leaving')
     panel.inert = true
-    status.textContent = ''
     clearTimeout(timer)
     timer = setTimeout(remove, 260)
   }
@@ -62,6 +73,7 @@ export function celebrate(id: keyof typeof badges, trigger: HTMLElement) {
   close.addEventListener('pointerdown', event => event.preventDefault())
   close.addEventListener('click', hide)
   document.addEventListener('keydown', escape)
+  document.addEventListener('focusin', focus)
   panel.addEventListener('focusin', () => clearTimeout(timer))
   panel.addEventListener('focusout', wait)
   wait()

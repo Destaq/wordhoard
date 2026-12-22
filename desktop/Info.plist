@@ -24,10 +24,10 @@
         <true/>
     </dict>
     <key>NSDownloadsFolderUsageDescription</key>
-    <string>Wordhoard saves the drafts, manuscripts, and backups you export to Downloads.</string>
+    <string>Wordhoard saves your exports and backups in Downloads.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Wordhoard uses your microphone when you dictate into your writing. Audio stays on this Mac.</string>
+    <string>Wordhoard uses the microphone for dictation. Your audio stays on this Mac.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Wordhoard turns your speech into text on this Mac while you dictate.</string>
+    <string>Wordhoard transcribes your dictation on this Mac.</string>
 </dict>
 </plist>

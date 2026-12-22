@@ -1,1 +1,1 @@
-export { decodeHTMLStrict } from 'entities/decode'
+export { decodeHTMLStrict, DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/decode'

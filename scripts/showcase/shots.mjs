@@ -1,6 +1,8 @@
-// Usage: node shots.mjs <url> <outdir> <plan.json>. Drives a headless Chrome on :9333 over CDP.
+// Pipe server.py --launch-url into node shots.mjs <outdir> <plan.json>.
 import fs from 'node:fs'
-const [url, out, planFile] = process.argv.slice(2)
+const url = fs.readFileSync(0, 'utf8').trim()
+if (!/^http:\/\/127\.0\.0\.1:\d+\/#key=[0-9a-f]{64}$/.test(url)) throw Error("Pipe the temporary server's --launch-url into shots.mjs.")
+const [out, planFile] = process.argv.slice(2)
 const plan = JSON.parse(fs.readFileSync(planFile, 'utf8'))
 const target = (await (await fetch('http://127.0.0.1:9333/json/list')).json()).find(t => t.type === 'page')
 const ws = new WebSocket(target.webSocketDebuggerUrl)

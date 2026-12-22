@@ -107,8 +107,8 @@ export function createRecording(urls: string[]): (ctx: AudioContext) => Player {
 // shuffled order, with a slow crossfade from each into the next.
 const MUSIC_FADE = 8
 
-export function createPlaylist(urls: string[]): (ctx: AudioContext) => Player {
-  return ctx => {
+export function createPlaylist(urls: string[]): (ctx: AudioContext, onFailure: () => void) => Player {
+  return (ctx, onFailure) => {
     const out = ctx.createGain()
     out.gain.value = 0
     out.connect(ctx.destination)
@@ -134,15 +134,21 @@ export function createPlaylist(urls: string[]): (ctx: AudioContext) => Player {
       const track = {audio, gain, handedOff: false}
       playing.add(track)
       audio.addEventListener('timeupdate', () => {
-        if (track.handedOff || !(audio.duration - audio.currentTime < MUSIC_FADE)) return
+        if (stopped || track.handedOff || !(audio.duration - audio.currentTime < MUSIC_FADE)) return
         track.handedOff = true
         const now = ctx.currentTime
         gain.gain.setValueAtTime(gain.gain.value, now)
         gain.gain.linearRampToValueAtTime(0, now + MUSIC_FADE)
-        play(MUSIC_FADE).catch(() => {})
+        play(MUSIC_FADE).catch(onFailure)
       })
       audio.addEventListener('ended', () => { audio.pause(); gain.disconnect(); playing.delete(track) })
       await audio.play()
+      if (stopped) return
+      // A stream can fail after play() resolves. Ignore a retiring track
+      // once its successor has taken over.
+      audio.addEventListener('error', () => {
+        if (!track.handedOff && playing.has(track)) onFailure()
+      })
       const now = ctx.currentTime
       gain.gain.setValueAtTime(0, now)
       gain.gain.linearRampToValueAtTime(1, now + fade)

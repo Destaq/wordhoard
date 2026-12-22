@@ -77,7 +77,7 @@ test('browser and older macOS expose no custom dictation control', async () => {
     settings.dictation = false
     Object.assign(page, {webkit: native ? {messageHandlers: {wordhoard: host}} : undefined})
     const module = await import('../src/native.ts?native=' + native)
-    module.setupNative(() => {}, () => undefined)
+    module.setupNative(() => {}, () => undefined, () => {})
     module.nativeProgress()
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.equal(tools.children.length, 0)
@@ -86,16 +86,17 @@ test('browser and older macOS expose no custom dictation control', async () => {
   settings.dictation = true
 })
 
-test('a reminder opens today and dictation requires a writing target', async () => {
-  let opened = false
-  setupNative(() => { opened = true }, () => undefined)
+test('native events open today and Settings, and dictation requires a writing target', async () => {
+  const opened: string[] = []
+  setupNative(() => opened.push('today'), () => undefined, () => opened.push('settings'))
   await new Promise(resolve => setTimeout(resolve, 0))
   const button = tools.children.find(control => control.id === 'dictate')
   assert.ok(button?.onclick)
   button.onclick()
   assert.deepEqual(messages.splice(0), [{action: 'settings'}])
   page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'today'}}))
-  assert.ok(opened)
+  page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'settings'}}))
+  assert.deepEqual(opened, ['today', 'settings'])
 })
 
 test('settings use native defaults, send only the changed group and show permission guidance', async t => {

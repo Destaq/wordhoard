@@ -1,5 +1,5 @@
 // Run in the page world with WKWebView.callAsyncJavaScript. The selected
-// transport must run the unmodified app, including both real module workers.
+// transport must run the unmodified app, including the local module workers.
 async function runSelfTest(quick: boolean) {
   interface Check { check: string, ok: boolean, detail?: string }
   type Outcome = boolean | string
@@ -28,11 +28,14 @@ async function runSelfTest(quick: boolean) {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
   }
 
-  async function worker(path: string, payload: unknown, verify: (data: Record<string, unknown>) => boolean) {
+  async function worker(path: string, payload: unknown, verify: (data: Record<string, unknown>) => boolean, query?: string) {
     const task = new Worker(path, {type: 'module'})
     try {
       const data = await new Promise<unknown>((resolve, reject) => {
-        task.onmessage = e => resolve(e.data)
+        task.onmessage = e => {
+          if (e.data === null && query) task.postMessage({id: 1, query, limit: 30})
+          else resolve(e.data)
+        }
         task.onerror = e => reject(Error(e.message || 'Module worker failed to load'))
         task.postMessage(payload)
       })
@@ -42,8 +45,8 @@ async function runSelfTest(quick: boolean) {
     }
   }
 
-  async function api(path: string, method = 'GET', data?: unknown) {
-    const headers = new Headers()
+  async function launchHeaders() {
+    const headers: Record<string, string> = {}
     if (location.protocol === 'http:') {
       // Navigation can finish while the app is verifying the launch key.
       for (let i = 0; i < 100 && !sessionStorage.getItem('ink:launch'); i++) {
@@ -51,8 +54,13 @@ async function runSelfTest(quick: boolean) {
       }
       const key = sessionStorage.getItem('ink:launch')
       if (!key || location.hash) throw Error('Launch key did not move to session storage')
-      headers.set('X-Wordhoard-Key', key)
+      headers['X-Wordhoard-Key'] = key
     }
+    return headers
+  }
+
+  async function api(path: string, method = 'GET', data?: unknown) {
+    const headers = new Headers(await launchHeaders())
     if (data) headers.set('Content-Type', 'application/json')
     const response = await fetch('/api/' + path, {
       method, headers, credentials: 'omit', redirect: 'error',
@@ -96,8 +104,14 @@ async function runSelfTest(quick: boolean) {
       }),
       check('insights.js worker', () => worker('/js/insights.js', {parts: ['Two words.'], byChapter: true},
         data => data.total === 2)),
+      check('stats-worker.js dated drafts', async () => worker('/js/stats-worker.js',
+        {project: {id: 'probe', chapters: []}, today: '2024-02-29', headers: await launchHeaders()},
+        data => !data.historyUnavailable && Array.isArray(data.days))),
       check('badges.js worker', () => worker('/js/badges.js', {days: [], books: [], today: '2024-02-29'},
         data => isRecord(data.totals) && data.totals.days === 0 && Array.isArray(data.badges) && data.badges.length > 0)),
+      quick || check('search.js worker', () => worker('/js/search.js',
+        [{date: '2024-02-29', text: 'The **river** rose.', title: '', updatedAt: 0}],
+        data => data.id === 1 && isRecord(data.page) && data.page.total === 1, 'river')),
       check('fetch PUT and GET', async () => {
         const date = '2024-02-29'
         const current = (await entries()).find(e => e.date === date)
@@ -193,6 +207,9 @@ async function runSelfTest(quick: boolean) {
       const preview = document.querySelector<HTMLElement>('#dictation-preview'), dock = document.querySelector('#dock')
       if (!editor || !mic || !preview || !dock) return 'Missing dictation controls'
       if (Math.abs(innerWidth - 375) > 1 || Math.abs(innerHeight - 250) > 1) return 'Unexpected zoomed viewport'
+      // Dictation refuses to start in a hidden page, as it should.
+      // Give an occluded probe window a moment to become visible.
+      for (let i = 0; i < 40 && document.hidden; i++) await new Promise(r => setTimeout(r, 50))
       editor.focus()
       editor.value = 'She said “*bad*.”\n\nAnother line'
       editor.dispatchEvent(new Event('input', {bubbles: true}))
@@ -200,7 +217,11 @@ async function runSelfTest(quick: boolean) {
       editor.setSelectionRange(at, at + 3)
       mic.click()
       const session = mic.dataset.session
-      if (!session) return 'Dictation did not start'
+      if (!session) {
+        const open = [...document.querySelectorAll('dialog[open]')].map(d => d.id || d.className || 'dialog')
+        return `Dictation did not start (hidden: ${document.hidden}, open: ${open.join(',') || 'none'}, ` +
+          `focus: ${document.activeElement?.id || document.activeElement?.tagName}, active: ${mic.classList.contains('tool-active')})`
+      }
       const emit = (kind: string, text = '') => window.dispatchEvent(
         new CustomEvent('wordhoard-native', {detail: {kind, text, session}}))
       try {

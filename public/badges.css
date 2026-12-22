@@ -1,5 +1,6 @@
-.art.third{background-image:url('/collection3.png')}
-.art.fourth{background-image:url('/collection4.png')}
+.art.third{background-image:url('/collection3.webp')}
+.art.fourth{background-image:url('/collection4.webp')}
+.art.fifth{background-image:url('/collection5.webp')}
 
 .badge-title{display:flex;align-items:baseline;gap:.9rem}
 .badges .tab:focus-visible{outline-offset:-2px}

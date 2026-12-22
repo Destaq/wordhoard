@@ -18,7 +18,7 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
         let id = ObjectIdentifier(task)
         active[id] = task
         Task { [service] in
-            let response = await Task.detached { service.respond(to: request) }.value
+            let response = await Task.detached { await service.respond(to: request) }.value
             finish(task, url, response)
         }
     }
@@ -46,12 +46,12 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
 extension WebService {
     // Depending on the WebKit version a fetch body can arrive as a stream.
     // Unlike an HTTP peer, WebKit may supply it without a length header.
-    func respond(to source: URLRequest) -> Response {
+    func respond(to source: URLRequest) async -> Response {
         guard let url = source.url else { return .invalid }
         var headers = Array(source.allHTTPHeaderFields ?? [:])
         var request = Request(method: source.httpMethod ?? "GET", target: url.path(percentEncoded: true),
                               headers: headers)
-        guard let write = request.write else { return respond(to: request) }
+        guard let write = request.write else { return await webResponse(to: request) }
         var body = source.httpBody ?? Data()
         if body.isEmpty, let stream = source.httpBodyStream {
             stream.open()
@@ -69,7 +69,7 @@ extension WebService {
             headers.append(("Content-Length", String(body.count)))
             request = Request(method: request.method, target: request.target, headers: headers)
         }
-        return respond(to: request, body: body)
+        return await webResponse(to: request, body: body)
     }
 }
 

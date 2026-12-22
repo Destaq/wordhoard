@@ -29,16 +29,26 @@ export function popup(title: string,body: string,wide=false) {
   if(modal.dataset.saving)return;
   dialogId++;
   modal.className=wide?'wide':'';
-  modal.innerHTML='<header><h2 id="modal-heading">'+escape(title)+'</h2>'+ib('close','x','Close')+'</header><div id="change-status" role="status"></div><div class="modal-body">'+body+'</div>';
+  modal.innerHTML='<header><h2 id="modal-heading" tabindex="-1">'+escape(title)+'</h2>'+ib('close','x','Close')+'</header><div id="change-status" role="status"></div><div class="modal-body">'+body+'</div>';
+  // Only the initial showModal() moves focus into the dialog automatically.
+  const focus=modal.querySelector<HTMLElement>('[autofocus]') ??
+    (modal.open ? modal.querySelector<HTMLElement>('#modal-heading') : null);
   if (!modal.open) modal.showModal();
   modal.scrollTop=0;
-  modal.querySelector<HTMLElement>('[autofocus]')?.focus();
+  focus?.focus();
 }
-modal.addEventListener('cancel',e=>{if(modal.dataset.saving)e.preventDefault();});
+// A dialog opened by a toolbar button returns focus to that button.
+// Restore the editor synchronously so even the first keystroke reaches it.
+export function dismiss(){
+  if(modal.dataset.saving)return;
+  modal.close();
+  document.querySelector<HTMLElement>('#editor')?.focus({preventScroll:true});
+}
+modal.addEventListener('cancel',e=>{e.preventDefault();dismiss();});
 modal.addEventListener('click',e=>{
   if(e.target!==modal || modal.dataset.saving) return;
   const r=modal.getBoundingClientRect();
-  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) modal.close();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismiss();
 });
 let timeout: number | undefined;
 export function tell(message: string,delay=3300) {
@@ -48,14 +58,15 @@ export function tell(message: string,delay=3300) {
   clearTimeout(timeout);
   timeout=setTimeout(()=>toast.classList.remove('visible'),delay);
 }
-export function download(name: string,text: string) {
+export function download(name: string,content: string | Blob) {
   const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([text],{type:name.endsWith('.json')?'application/json':'text/plain;charset=utf-8'}));
+  const blob=typeof content==='string'?new Blob([content],{type:name.endsWith('.json')?'application/json':'text/plain;charset=utf-8'}):content;
+  link.href=URL.createObjectURL(blob);
   link.download=name.replace(/[\\/:*?"<>|]+/g,'-');
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 }
-export const art = (index: number) => '<span aria-hidden="true" class="art '+(['','second','third','fourth'][Math.floor(index/16)]||'')+'" style="background-position:'+((index%4)*100/3)+'% '+(Math.floor(index%16/4)*100/3)+'%"></span>';
+export const art = (index: number) => '<span aria-hidden="true" class="art '+(['','second','third','fourth','fifth'][Math.floor(index/16)]||'')+'" style="background-position:'+((index%4)*100/3)+'% '+(Math.floor(index%16/4)*100/3)+'%"></span>';
 export function read(key: string): unknown;
 export function read(key: string, fallback: string): string;
 export function read(key: string, fallback: number): number;
@@ -69,3 +80,9 @@ export function read(key: string, fallback?: string | number): unknown {
 }
 export const remember=(key: string,value: unknown)=>{try {localStorage.setItem('ink:'+key,JSON.stringify(value));return true;}catch{return false;}};
 
+
+export const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+export function startOfWeek(){
+  const day=read('weekStart',1);
+  return Number.isInteger(day) && day>=0 && day<7?day:1;
+}

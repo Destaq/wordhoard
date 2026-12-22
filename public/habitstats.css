@@ -1,0 +1,4 @@
+.insights .habit-words { margin-bottom:1.35rem; }
+.habit-words em { color:var(--accent); }
+.ins-cadence.habit-bars { gap:clamp(2px,.6cqi,.55rem); }
+.ins-cadence.habit-bars i { max-width:none; }

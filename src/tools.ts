@@ -1,12 +1,14 @@
 import { isRecord, isList } from './types.ts'
-import { $, btn, escape, ib, icon, modal, popup, read, recovery, remember, showRecovery, tell } from './ui.ts'
+import { $, btn, dismiss, escape, ib, icon, modal, popup, read, recovery, remember, showRecovery, tell } from './ui.ts'
 import { iso, plural } from './journal.ts'
 import { CATEGORIES, PROMPTS, createPromptDeck, type PromptFilter } from './prompts.ts'
 import { EPIGRAPHS, type Epigraph } from './flow/epigraphs.ts'
 import { createBrownNoise } from './flow/ambient-sounds.ts'
 import { createPlaylist, createRecording, type Player } from './ambience.ts'
+import type { setupSpotify } from './spotify-ui.ts'
 
 interface ToolOptions {
+  spotify?: Pick<ReturnType<typeof setupSpotify>, 'openPanel' | 'bindAmbience' | 'beforeAmbience'>
   getTotal(day: string): number
   setPrompt(text: string): void
 }
@@ -16,6 +18,9 @@ interface PromptSeries { start: number, lines: string[] }
 
 const deckKey = 'wordhoard:prompt-deck'
 const filters: PromptFilter[] = ['All', ...CATEGORIES]
+// A failed removal has an empty draft. Only Save or Cancel clears it.
+let pendingList: string | undefined
+export const promptsPending = () => pendingList !== undefined
 
 function warmups(setPrompt: ToolOptions['setPrompt']) {
   let mode: Mode = 'prompt'
@@ -28,6 +33,16 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
   const day = () => Date.parse(iso()) / 86400000
   const wrap = (n: number) => ((n % series.lines.length) + series.lines.length) % series.lines.length
   const today = () => wrap(day() - series.start)
+
+  window.addEventListener('beforeunload', event => {
+    if (!promptsPending()) return
+    event.preventDefault()
+    event.returnValue = true
+  })
+  modal.addEventListener('close', () => {
+    if (promptsPending() && modal.querySelector('#tool-prompt-list'))
+      tell('Open Writing warm-up to save or cancel your prompt changes.', 6000)
+  })
 
   function nextPrompt() {
     // Read, draw and save synchronously in one tab. Two tabs drawing at the
@@ -86,8 +101,9 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
     $('#tool-readout').hidden = true
     $('#tool-prompt-editor').hidden = false
     const input = $<HTMLTextAreaElement>('#tool-prompt-list')
-    input.value = series.lines.join('\n')
+    input.value = pendingList ?? series.lines.join('\n')
     const update = () => {
+      if (promptsPending()) pendingList = input.value
       const save = $<HTMLButtonElement>('[data-action="tool-saveList"]')
       save.textContent = !input.value.trim() && series.lines.length ? 'Remove list' : 'Save prompts'
       save.disabled = !input.value.trim() && !series.lines.length
@@ -103,7 +119,7 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
     for (const button of modal.querySelectorAll<HTMLButtonElement>('[data-reading]')) {
       button.setAttribute('aria-pressed', String(button.dataset.reading === mode))
     }
-    if (custom && !series.lines.length) return editList()
+    if (custom && (promptsPending() || !series.lines.length)) return editList()
     remember('warmup-mode', mode)
     $('#tool-prompt-editor').hidden = true
     $('#tool-readout').hidden = false
@@ -149,13 +165,14 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
         <div id="tool-prompt-editor" hidden>
           <label for="tool-prompt-list">Paste one prompt per line</label>
           <textarea id="tool-prompt-list" rows="6" aria-describedby="tool-prompt-help" dir="auto"></textarea>
-          <p id="tool-prompt-help">Your list starts today and repeats one prompt a day. It’s saved only in this browser.</p>
+          <p id="tool-prompt-help">Starting today, you’ll see one prompt a day. The list repeats and stays in this browser.</p>
           <div class="tool-actions">
             ${btn('tool-cancelList', 'Cancel')}
             ${btn('tool-saveList', 'Save prompts', '', 'btn primary')}
           </div>
         </div>`)
       const saved = read('warmup-mode', 'prompt')
+      if (promptsPending()) return select('mine')
       select(saved === 'quote' || (saved === 'mine' && series.lines.length) ? saved : 'prompt')
     },
     reading(button: HTMLButtonElement) {
@@ -171,17 +188,21 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
     },
     editList,
     cancelList() {
+      pendingList = undefined
       select(series.lines.length ? 'mine' : 'prompt')
       $('[data-reading="' + mode + '"]').focus()
     },
     saveList() {
-      const lines = $<HTMLTextAreaElement>('#tool-prompt-list').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      const text = $<HTMLTextAreaElement>('#tool-prompt-list').value
+      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
       const next = { start: day(), lines }
       if (!remember('daily-prompts', next)) {
+        pendingList = text
         showRecovery(recovery('Couldn’t save your prompts','Wordhoard couldn’t keep this list on your device.',
-          'tool-saveList','Check the available storage before trying again.',btn('edit-change','Return to prompts','','text-btn')))
+          'tool-saveList','Check how much space is left and try again.',btn('edit-change','Return to prompts','','text-btn')))
         return
       }
+      pendingList = undefined
       $('#change-status').textContent = ''
       series = next
       select(lines.length ? 'mine' : 'prompt')
@@ -195,9 +216,8 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
       draw(index + 1 + Math.floor(Math.random() * (series.lines.length - 1)))
     },
     pin() {
-      modal.close()
       setPrompt(typeof current !== 'string' ? '“' + current.text + '” — ' + current.author : current)
-      document.querySelector<HTMLElement>('#editor')?.focus({ preventScroll: true })
+      dismiss()
     },
   }
 }
@@ -262,7 +282,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
   }
 
   function save() {
-    if (!remember('sprint', sprint)) tell('The timer will run in this tab only.')
+    if (!remember('sprint', sprint)) tell('The timer only runs in this tab.')
     update()
   }
 
@@ -324,8 +344,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
       const day = iso()
       sprint = { minutes, left, end: Date.now() + left, words: 0, base: getTotal(day), day }
       save()
-      modal.close()
-      document.querySelector<HTMLElement>('#editor')?.focus({ preventScroll: true })
+      dismiss()
       tell('Sprint started · ' + plural(minutes, 'minute'))
     }
   }
@@ -369,7 +388,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
 interface Sound {
   title: string
   icon: string
-  create(context: AudioContext): Player
+  create(context: AudioContext, onFailure: () => void): Player
   music?: boolean
 }
 interface Session { sound: Sound, context: AudioContext, player?: Player }
@@ -379,6 +398,7 @@ declare global {
 }
 
 const takes = (name: string) => createRecording([1, 2].map(n => `/sounds/${name}-${n}.mp3`))
+const pieces = (name: string) => createPlaylist([1, 2, 3, 4].map(n => `/sounds/${name}-${n}.mp3`))
 const sounds: Sound[] = [
   { title: 'Rain', icon: 'cloud-rain', create: takes('rain') },
   { title: 'Fireplace', icon: 'flame', create: takes('fire') },
@@ -387,13 +407,14 @@ const sounds: Sound[] = [
   { title: 'Night', icon: 'moon', create: takes('night') },
   { title: 'Café', icon: 'coffee', create: takes('cafe') },
   { title: 'Brown noise', icon: 'audio-lines', create: createBrownNoise },
-  // Six-minute instrumental pieces, two of each, that crossfade into each other.
-  { title: 'Piano', icon: 'piano', music: true, create: createPlaylist(['/sounds/piano-1.mp3', '/sounds/piano-2.mp3']) },
-  { title: 'Ambient music', icon: 'music', music: true, create: createPlaylist(['/sounds/ambient-1.mp3', '/sounds/ambient-2.mp3']) },
-  { title: 'Lo-fi', icon: 'headphones', music: true, create: createPlaylist(['/sounds/lofi-1.mp3', '/sounds/lofi-2.mp3']) },
+  // Six-minute instrumental pieces, four of each, played in a shuffled order
+  // that crossfades from one into the next.
+  { title: 'Piano', icon: 'piano', music: true, create: pieces('piano') },
+  { title: 'Ambient music', icon: 'music', music: true, create: pieces('ambient') },
+  { title: 'Lo-fi', icon: 'headphones', music: true, create: pieces('lofi') },
 ]
 
-function ambience() {
+function ambience(spotify: ToolOptions['spotify']) {
   let active: Session | null = null
   const previous = read('volume', 30)
   let volume = Number.isInteger(previous) && previous >= 0 && previous <= 100 ? previous : 30
@@ -422,6 +443,7 @@ function ambience() {
   }
 
   window.addEventListener('pagehide', stop)
+  spotify?.bindAmbience(stop)
   return {
     sounds() {
       popup('Ambient sounds', `
@@ -434,6 +456,7 @@ function ambience() {
           <output>${volume}%</output>
         </label>
         <p id="tool-audio-error" role="alert"></p>`)
+      spotify?.openPanel()
       const slider = $<HTMLInputElement>('.tool-volume input')
       slider.oninput = () => {
         volume = slider.valueAsNumber
@@ -447,39 +470,46 @@ function ambience() {
       const sound = sounds[Number(button.dataset.track)]
       if (!sound) return
       const same = active?.sound === sound
+      const switching = !!active?.player
       stop()
       $('#tool-audio-error').textContent = ''
       if (same) return
       let session: Session | undefined
+      function fail(message: string) {
+        if (session && session !== active) return
+        stop()
+        const alert = modal.querySelector('#tool-audio-error')
+        if (modal.open && alert) alert.textContent = message
+        else tell(message)
+      }
       try {
         const Audio = window.AudioContext || window.webkitAudioContext
         session = { sound, context: new Audio() }
         active = session
         update()
-        await session.context.resume()
+        // Claim this selection before yielding to an older Spotify response.
+        const confirmStopped = () => session === active &&
+          window.confirm('Couldn’t pause Spotify. If it’s stopped, press OK to play ' + sound.title + '.')
+        const [, ready] = await Promise.all([session.context.resume(), spotify?.beforeAmbience(confirmStopped, switching)])
         if (session !== active) return
-        session.player = sound.create(session.context)
+        if (ready === false) return stop()
+        session.player = sound.create(session.context, () => fail(sound.title + ' stopped. A recording couldn’t play.'))
         session.player.setVolume(volume / 100)
         await session.player.start()
       } catch {
-        if (session && session !== active) return
-        stop()
-        const message = 'Audio couldn’t start. Check sound permissions for this page.'
-        const alert = modal.querySelector('#tool-audio-error')
-        if (modal.open && alert) alert.textContent = message
-        else tell(message)
+        fail('Audio couldn’t start. Check sound permissions for this page.')
       }
     },
   }
 }
 
-export function setupTools({ getTotal, setPrompt }: ToolOptions) {
+export function setupTools({ getTotal, setPrompt, spotify }: ToolOptions) {
   const dock = $('#tools')
   dock.insertAdjacentHTML('beforeend',
     ib('tool-warmup', 'lightbulb', 'Writing warm-up', 'aria-haspopup="dialog"') +
     ib('tool-timer', 'timer', 'Writing sprint', 'aria-haspopup="dialog"') +
     ib('tool-sounds', 'headphones', 'Ambient sounds', 'aria-haspopup="dialog"'))
   $('[data-action="tool-timer"]', dock).insertAdjacentHTML('beforeend', '<span class="tool-countdown"></span>')
-  const handlers: Record<string, (button: HTMLButtonElement) => void> = { ...warmups(setPrompt), ...sprints(getTotal), ...ambience() }
+  const handlers: Record<string, (button: HTMLButtonElement) => void> = { ...warmups(setPrompt), ...sprints(getTotal), ...ambience(spotify) }
   return (action: string, button: HTMLButtonElement) => handlers[action.slice(5)]?.(button)
 }

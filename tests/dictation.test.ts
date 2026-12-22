@@ -94,7 +94,11 @@ Object.assign(control('[data-action="tool-timer"]'), {querySelector: control})
 Object.assign(doc, {
   documentElement: new Control(), fonts: {ready: Promise.resolve()}, querySelectorAll: () => [],
   querySelector(key: string) {
-    if (key === '#editor') return main.children.find(el => el.id === 'editor') ?? null
+    if (key === '#editor') {
+      const find = (el: InstanceType<typeof Control>): InstanceType<typeof Control> | undefined =>
+        el.id === 'editor' ? el : el.children.map(find).find(Boolean)
+      return find(main) ?? null
+    }
     if (key === '.month-nav' && !main.innerHTML.includes('month-nav')) return null
     return control(key)
   },
@@ -205,7 +209,10 @@ test('125 dictated words pass through editor input to the saved chapter and dail
   emit('stopped')
   await settle()
   emit('final', 'Late')
-  await checkSaved(original + ' Dictated'.repeat(125), 125)
+  const book = await checkSaved(original + ' Dictated'.repeat(125), 125)
+  assert.deepEqual(book.chapters[0]?.origins, [
+    [0, original.length, 'legacy'], [original.length, original.length + 125 * ' Dictated'.length, 'dictated', day],
+  ])
   assert.equal(premature, false)
   assert.ok(modal.open)
 })
@@ -230,17 +237,17 @@ test('a dictated possessive after italics adds only the new noun to the saved da
   await checkSaved("*Simon*'s notebook", 1)
 })
 
-test('the first credited manuscript word cancels the nudge after a zero-credit replacement', async t => {
+test('dictating over older words immediately counts and cancels the nudge', async t => {
   const ed = await setup(t, 'old '.repeat(20).trim(), 'One', '')
   ed.setSelectionRange(0, ed.value.length)
   const emit = start()
   emit('final', 'new '.repeat(20))
   assert.equal(ed.value, 'new '.repeat(20).trim())
-  assert.equal(messages.some(m => m.action === 'progress'), false)
-  emit('final', 'another')
   const progress = messages.find(m => m.action === 'progress')
-  assert.equal(progress?.words, 1)
+  assert.equal(progress?.words, 20)
   assert.equal(progress?.wrote, true)
+  emit('final', 'another')
+  assert.equal(messages.findLast(m => m.action === 'progress')?.words, 21)
   emit('stopped')
   await settle()
 })
@@ -267,7 +274,10 @@ test('a disposed editor delivers its last phrase to its own saved document', asy
   emit('final', 'Six')
   emit('stopped')
   await settle()
-  await checkSaved(original + ' Six')
+  const book = await checkSaved(original + ' Six')
+  assert.deepEqual(book.chapters[0]?.origins, [
+    [0, original.length, 'legacy'], [original.length, original.length + 4, 'dictated', day],
+  ])
 })
 
 for (const detached of [false, true]) {
@@ -405,14 +415,14 @@ for (const action of ['add-chapter', 'split', 'archive', 'join', 'delete', 'impo
     // lets it open while the last phrase is still in flight.
     async function submit() {
       if (action === 'archive') click('archive')
-      if (action === 'add-chapter') name(action)
       if (action === 'split') {
         click('split')
         await settle()
-        assert.match(modal.innerHTML, /nearest paragraph start/)
+        assert.match(modal.innerHTML, /last paragraph break/)
         name(action)
       }
-      if (action === 'join' || action === 'delete') {
+      if (action === 'join') click(action)
+      if (action === 'delete') {
         click(action)
         await settle()
         assert.match(modal.innerHTML, new RegExp('confirm-' + action))
@@ -430,7 +440,10 @@ for (const action of ['add-chapter', 'split', 'archive', 'join', 'delete', 'impo
     emit('final', 'Six')
     emit('stopped')
     await settle()
-    if (!premature) {
+    if (action === 'add-chapter') {
+      assert.equal(modal.open, false)
+      assert.notEqual(editor(), ed)
+    } else if (!premature) {
       assert.ok(modal.open)
       await submit()
       await settle()
@@ -459,6 +472,9 @@ for (const action of ['add-chapter', 'split', 'archive', 'join', 'delete', 'impo
       const parts = [chapter, tail].map(id => drafts.find(c => c.chapterId === id)?.text)
       assert.deepEqual(parts, ['One\n\n', 'two Six three four five'])
       assert.equal(parts.join(''), 'One\n\ntwo Six three four five')
+    } else if (action === 'join') {
+      assert.deepEqual(drafts.map(d => [d.chapterId, d.text, d.chapterWords, d.projectWords]), [[chapter, text, 1, 1]])
+      assert.deepEqual(drafts[0]?.origins, saved.chapters[0]?.origins)
     } else assert.equal(drafts.find(c => c.chapterId === chapter)?.text, six)
   })
 }
@@ -569,12 +585,15 @@ test('deleting and pasting a dictated chapter credits its words only once', asyn
   assert.equal(entries.get(day)?.peakWords, 52)
 })
 
-test('deleting a chapter after a bulk paste leaves only the original five words as negative growth', async t => {
+test('deleting an older chapter after a bulk paste leaves no writing deficit', async t => {
   await setup(t)
   paste(' pasted'.repeat(100))
   await deleteChapter()
   const book = await checkSaved('Other chapter', 0)
-  assert.deepEqual(book.credit, {date: day, words: 0, entered: 0, growth: -5})
+  assert.deepEqual(book.credit, {date: day, words: 0})
+  editor().insertText('New ')
+  assert.equal(await window.wordhoard?.flush(), true)
+  await checkSaved('New Other chapter', 1)
 })
 
 test('a stale daily entry blocks chapter deletion without changing either live document', async t => {
@@ -583,7 +602,7 @@ test('a stale daily entry blocks chapter deletion without changing either live d
   assert.equal(await window.wordhoard?.flush(), true)
   const entry = entries.get(day)
   assert.ok(entry)
-  await api(`entries/${day}`, 'PUT', {...entry, text: 'Another tab'})
+  await api(`entries/${day}`, 'PUT', {...entry, text: 'Another tab', origins:[[0, 'Another tab'.length, 'legacy']]})
   const hold = Promise.withResolvers<void>()
   globalThis.fetch = async (...args) => { await hold.promise; return request(...args) }
   await deleteChapter()
@@ -617,7 +636,7 @@ test('Split uses the editor offset after CRLF and a whole emoji', async t => {
   click('split')
   await settle()
   assert.match(modal.innerHTML, /id="naming"/)
-  assert.doesNotMatch(modal.innerHTML, /nearest paragraph start/)
+  assert.doesNotMatch(modal.innerHTML, /last paragraph break/)
   name('split')
   await settle()
   assert.deepEqual((await api('projects')).projects[0]?.chapters.map(c => c.text), ['A\n😀\n\n', 'B', 'Other chapter'])
@@ -635,14 +654,12 @@ for (const limit of ['10,000', '16 MiB']) {
     if (limit === '10,000') {
       while (book.chapters.length < 10_000) book.chapters.push({id: crypto.randomUUID(), title: '', text: ''})
       click('add-chapter')
-      await settle()
-      name('add-chapter')
     } else {
       // Exactly 16 MiB in UTF-8 until Join adds two line breaks.
+      click('chapters')
+      await settle()
       book.chapters[1].text = 'é'.repeat(8 * 1024 ** 2 - 1)
       click('join')
-      await settle()
-      click('confirm-join')
     }
     await settle()
     assert.equal(requests, 0)
@@ -671,7 +688,7 @@ for (const action of ['add-chapter', 'name-chapter', 'move-down', 'delete']) {
     else {
       click(action, {i: '0'})
       await settle()
-      if (action !== 'move-down') name(action)
+      if (action === 'name-chapter') name(action)
       await settle()
     }
     assert.equal(projects.get(id), book)
@@ -698,10 +715,8 @@ for (const action of ['add-chapter', 'name-chapter', 'move-down', 'delete']) {
 
 async function unconfirmedAddition(t: TestContext) {
   const ed = await setup(t)
-  click('add-chapter')
-  await settle()
   globalThis.fetch = async () => { throw Error('Offline') }
-  name('add-chapter')
+  click('add-chapter')
   await settle()
   const staged = unsaved()?.project?.chapters[1]
   assert.ok(staged)
@@ -741,10 +756,8 @@ test('dictation after midnight cannot bypass an unconfirmed chapter change', asy
 for (const rejected of [false, true]) {
   test('a background chapter retry leaves My prompts intact until close, rejected=' + rejected, async t => {
     const ed = await setup(t)
-    click('add-chapter')
-    await settle()
     globalThis.fetch = async () => Response.json({error: 'Offline'}, {status: 500})
-    name('add-chapter')
+    click('add-chapter')
     await settle()
     assert.match(control('#change-status').innerHTML, /data-action="retry"/)
     click('close')
@@ -775,10 +788,8 @@ for (const rejected of [false, true]) {
 
 test('a chapter rejection when Quit retries a save unlocks the original editor', async t => {
   const ed = await setup(t)
-  click('add-chapter')
-  await settle()
   globalThis.fetch = async () => { throw Error('Offline') }
-  name('add-chapter')
+  click('add-chapter')
   await settle()
   assert.match(control('#change-status').innerHTML, /data-action="retry"/)
   globalThis.fetch = async () => Response.json({error: 'Request too large.'}, {status: 413})
@@ -791,7 +802,7 @@ test('a chapter rejection when Quit retries a save unlocks the original editor',
   assert.equal(editor().value, original + ' Six')
 })
 
-test('a retried move updates the current chapter number and both navigation buttons', async t => {
+test('a retried move updates the current chapter number and its place in the book', async t => {
   const ed = await setup(t, original, '')
   const other = projects.get(id)?.chapters[1]
   assert.ok(other)
@@ -805,10 +816,8 @@ test('a retried move updates the current chapter number and both navigation butt
   click('retry')
   await settle()
   assert.deepEqual((await api('projects')).projects[0]?.chapters.map(c => c.id), [other.id, chapter])
-  assert.match(control('#neighbors').innerHTML, /Previous chapter[^>]+data-chapter=/)
-  assert.ok(control('#neighbors').innerHTML.includes('data-chapter="' + other.id + '"'))
-  assert.match(control('#neighbors').innerHTML, /Next chapter[^>]+disabled/)
-  assert.match(control('.chapter-bar .text-btn').innerHTML, /Chapter 2/)
+  assert.match(control('.project-top [data-action=chapters]').innerHTML, /Chapter 2/)
+  assert.equal(ed.parentElement?.previousElementSibling?.children.length, 2)
   assert.equal(editor(), ed)
   ed.insertText(' Six')
   assert.equal(await window.wordhoard?.flush(), true)
@@ -817,13 +826,11 @@ test('a retried move updates the current chapter number and both navigation butt
 
 test('a lost chapter acknowledgement is retried without duplicating the addition or losing later edits', async t => {
   const ed = await setup(t)
-  click('add-chapter')
-  await settle()
   globalThis.fetch = async (...args) => {
     await request(...args)
     throw Error('Lost after commit')
   }
-  name('add-chapter')
+  click('add-chapter')
   await settle()
   globalThis.fetch = async () => { throw Error('Offline') }
   assert.equal(await window.wordhoard?.flush(), false)
@@ -866,11 +873,9 @@ test('ambient sound controls stay accessible during a save conflict', async t =>
 
 async function delayedAddition(t: TestContext, backAndForward: boolean) {
   const ed = await setup(t)
-  click('add-chapter')
-  await settle()
   const hold = Promise.withResolvers<void>()
   globalThis.fetch = async (path, options) => { await hold.promise; return request(path, options) }
-  name('add-chapter')
+  click('add-chapter')
   await settle()
   click('close')
   await settle()
@@ -889,7 +894,7 @@ async function delayedAddition(t: TestContext, backAndForward: boolean) {
   editor().insertText('Six')
   assert.match(editor().value, /Six/)
 }
-test('a dismissed naming dialog cannot expose stale text during the chapter save', t => delayedAddition(t, false))
+test('the old editor refuses stale text during an instant chapter save', t => delayedAddition(t, false))
 test('Back then Forward during a chapter save opens the confirmed version', t => delayedAddition(t, true))
 
 test('a tall preview uses the larger gap and regains its height after resize', async t => {
@@ -951,6 +956,47 @@ test('the next preview follows the last phrase even if the selection moves', asy
   emit('stopped')
   await settle()
   await checkSaved(original + ' “*very good*”', 2)
+})
+
+test('midnight waits for journal composition to commit and saves it once to its starting day', async t => {
+  await setup(t, original, 'One', 'Start ')
+  click('today')
+  await settle()
+  const ed = editor()
+  ed.focus()
+  ed.setSelectionRange(ed.value.length)
+  ed.dispatchEvent(new Event('compositionstart'))
+  const line = ed.children[0]
+  assert.ok(line)
+  line.textContent = 'Start 夜'
+  ed.dispatchEvent(new InputEvent('input', {inputType:'insertCompositionText', data:'夜', isComposing:true}))
+  const realDate = Date, tomorrow = shift(day, 1)
+  globalThis.Date = new Proxy(realDate, {
+    construct(target, args) { return args.length ? Reflect.construct(target, args) : new realDate(tomorrow + 'T00:01:00') },
+  })
+  try {
+    page.dispatchEvent(new Event('focus'))
+    await settle()
+    assert.equal(ed.disposed, false)
+    ed.dispatchEvent(Object.assign(new Event('compositionend'), {data:'夜'}))
+    await settle()
+    assert.equal(editor().value, '')
+    editor().insertText('Morning')
+    assert.equal(await window.wordhoard?.flush(), true)
+    const saved = (await api('entries')).entries
+    const prior = saved.find(e => e.date === day), next = saved.find(e => e.date === tomorrow)
+    assert.equal(prior?.text, 'Start 夜')
+    // The saved legacy word is a floor. Only 夜 carries today's typed origin.
+    assert.equal(dailyCount(prior), 2)
+    assert.deepEqual(prior?.origins, [[0, 6, 'legacy'], [6, 7, 'typed', day]])
+    assert.equal(prior?.revision, 2)
+    assert.equal(next?.text, 'Morning')
+    assert.equal(dailyCount(next), 1)
+  } finally {
+    globalThis.Date = realDate
+    page.dispatchEvent(new Event('focus'))
+    await settle()
+  }
 })
 
 test('midnight credits pending speech to the old day and new input to the new day', async t => {
@@ -1015,4 +1061,32 @@ test('an interrupted session saves only the unfinalized suffix after a partial f
   emit('stopped')
   await settle()
   await checkSaved(original + ' Six Seven', 2)
+})
+
+test('active composition guards browser reload and holds quit and navigation until saved', async t => {
+  const ed = await setup(t)
+  ed.focus()
+  ed.setSelectionRange(ed.value.length)
+  await window.wordhoard?.flush()
+  const unload = () => page.dispatchEvent(new Event('beforeunload', {cancelable:true}))
+  assert.ok(unload())
+  ed.dispatchEvent(new Event('compositionstart'))
+  const line = ed.children[0]
+  assert.ok(line)
+  line.textContent = original + ' 夜'
+  ed.dispatchEvent(new InputEvent('input', {inputType:'insertCompositionText', data:' 夜', isComposing:true}))
+  const allowed = unload()
+  let finished = false
+  const saved = window.wordhoard?.flush().then(ok => { finished = true; return ok })
+  click('today')
+  await settle()
+  assert.equal(finished, false)
+  assert.equal(ed.disposed, false)
+  ed.dispatchEvent(Object.assign(new Event('compositionend'), {data:' 夜'}))
+  assert.equal(await saved, true)
+  await settle()
+  assert.ok(ed.disposed)
+  await checkSaved(original + ' 夜')
+  assert.ok(unload())
+  assert.equal(allowed, false)
 })

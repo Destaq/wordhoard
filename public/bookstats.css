@@ -1,0 +1,31 @@
+@container stats (max-width: 26rem) {
+  .ins-tabs { column-gap: .85rem; justify-content: space-between; }
+  .ins-tabs button { font-size: .9rem; }
+}
+.book-target { display:flex; align-items:baseline; gap:.4rem 1rem; flex-wrap:wrap; }
+.book-target p { flex:1 1 24rem; margin:0; }
+.book-target+.ins-block { margin-top:1.25rem; }
+.book-growth { margin-top:1.6rem; }
+.book-growth .ins-plot { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:0 .9rem; }
+.book-growth svg { grid-column:2; grid-row:1/3; }
+.book-growth .ins-plot span { grid-column:1; color:var(--muted); font-size:.8rem; text-align:right; line-height:1; }
+.book-growth .ins-plot span:first-of-type { grid-row:1; }
+.book-growth .ins-plot span:last-of-type { align-self:end; }
+.book-growth .ins-plot span:only-of-type { grid-row:1/3; align-self:center; }
+.book-growth figcaption { margin-left:4rem; }
+.book-report .ins-table { max-height:26rem; }
+.book-report .book-changes th:first-child { width:28%; }
+.book-report .book-changes :is(th,td):nth-child(2) { width:48%; text-align:center; }
+.book-changes small { display:block; }
+.book-fresh { min-width:36rem; }
+.book-fresh tbody th { border-left:.25rem solid color-mix(in srgb,var(--accent) var(--fresh),var(--line)); }
+.book-fresh tbody tr { color:color-mix(in srgb,var(--ink) var(--fresh),var(--muted)); }
+.book-fresh .ins-link { color:color-mix(in srgb,var(--accent) var(--fresh),var(--muted)); padding-left:.4rem; }
+.book-fresh .ins-link:hover { color:var(--accent); }
+.book-scenes { margin:0; padding:0; list-style:none; }
+.book-scenes li { display:grid; grid-template-columns:min(32%,11rem) minmax(0,1fr) 5.6rem; gap:.65rem; align-items:center; padding:.45rem 0; border-bottom:1px solid var(--line); }
+.book-scenes button { text-align:left; overflow-wrap:anywhere; }
+.book-scenes span { grid-column:3; color:var(--muted); text-align:right; font-size:.9rem; }
+.book-scenes svg { height:1.1rem; width:100%; }
+.book-scenes rect { fill:var(--accent); stroke:var(--paper); stroke-width:1.5; vector-effect:non-scaling-stroke; }
+.book-scenes rect:nth-child(even) { fill:color-mix(in srgb,var(--accent) 64%,var(--paper)); }

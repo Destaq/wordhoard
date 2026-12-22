@@ -7,7 +7,7 @@
     "build": "node scripts/build.ts",
     "watch": "node scripts/watch.ts",
     "check": "tsc --noEmit && tsc -p site/tsconfig.json",
-    "test": "npm run check && node --test tests/*.test.ts site/tests/*.test.ts && python3 -B -m unittest discover -s tests",
+    "test": "npm run check && node --test --test-concurrency=3 tests/*.test.ts site/tests/*.test.ts && python3 -B -m unittest discover -s tests",
     "start": "npm run build && python3 -B server.py"
   },
   "devDependencies": {

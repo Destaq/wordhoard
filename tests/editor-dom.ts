@@ -45,8 +45,8 @@ export function editorDOM() {
       return node === this || !!node?.parentNode && this.contains(node.parentNode)
     }
     replaceChildren(...items: Control[]) {
-      this.childNodes = items
-      for (const item of items) item.parentNode = this
+      this.childNodes = items.flatMap(item => item.nodeName === '#FRAGMENT' ? item.children : item)
+      for (const item of this.childNodes) item.parentNode = this
     }
     append(...items: Control[]) { this.replaceChildren(...this.children, ...items) }
     prepend(...items: Control[]) { this.replaceChildren(...items, ...this.children) }
@@ -54,10 +54,23 @@ export function editorDOM() {
       this.isConnected = false
       if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.filter(node => node !== this)
     }
-    insertBefore(frag: Control, before: Control | null) {
+    get parentElement(): Control | null { return this.parentNode ?? null }
+    get firstElementChild(): Control | null { return this.children[0] ?? null }
+    get nextElementSibling(): Control | null {
+      const siblings = this.parentNode?.children ?? []
+      return siblings[siblings.indexOf(this) + 1] ?? null
+    }
+    get previousElementSibling(): Control | null {
+      const siblings = this.parentNode?.children ?? []
+      return siblings[siblings.indexOf(this) - 1] ?? null
+    }
+    insertBefore(node: Control, before: Control | null) {
+      const items = node.nodeName === '#FRAGMENT' ? node.children : [node]
+      if (node.parentNode && node.nodeName !== '#FRAGMENT')
+        node.parentNode.childNodes = node.parentNode.childNodes.filter(child => child !== node)
       const index = before ? this.childNodes.indexOf(before) : this.childNodes.length
-      this.childNodes.splice(index, 0, ...frag.children)
-      for (const item of frag.children) item.parentNode = this
+      this.childNodes.splice(index, 0, ...items)
+      for (const item of items) item.parentNode = this
     }
     focus() {
       doc.activeElement = this
@@ -87,7 +100,7 @@ export function editorDOM() {
     activeElement: new Control(),
     querySelector: () => new Control(),
     createElement: (tag: string) => new Control(tag),
-    createDocumentFragment: () => new Control(),
+    createDocumentFragment: () => new Control('#fragment'),
     // Give each caret position a distinct x coordinate above the dock.
     createRange() {
       let left = 0

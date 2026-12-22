@@ -1,0 +1,368 @@
+import { blocks, inlineStyle } from './blocks.ts'
+import { applySplit, plainWords } from './journal.ts'
+import { exportMarkdown, headingTitle, isSceneBreak, lexMarkdown, orderedMarker } from './markdown.ts'
+import type { Manuscript } from './manuscript.ts'
+import { bodyText, parsedTokens } from './prose.ts'
+import { searchText } from './search-text.ts'
+import { beforeAppend, bookDefinitions, manuscriptChapters, splitSections, type Correction, type Definitions } from './references.ts'
+import type { Chapter, Entry, Project } from './types.ts'
+import { Lexer, walkTokens, type Token } from './vendor/marked.esm.ts'
+
+export interface Scene { start: number, title: string, words: number }
+interface Span { open: string, close: string }
+interface Section extends Scene, Span { from: number, to: number, prose: string, continuation: boolean }
+
+export { isSceneBreak }
+
+// A line of dashes immediately after prose is a Setext underline in Markdown,
+// but the editor displays it as a scene break. Give that break priority.
+function heading(token: Token) {
+  if (token.type !== 'heading') return ''
+  if (isSceneBreak(token.raw.trimEnd().split('\n').at(-1) ?? '')) return ''
+  const title = parsedTokens([token], false).trim().replace(/\s+/g, ' ')
+  return title.slice(0, 250).replace(/[\uD800-\uDBFF]$/, '')
+}
+
+export function firstHeading(text: string, definitions?: Definitions) {
+  if (!/^ {0,3}(?:#{1,6}(?:[ \t]|$)|(?:=+|-+)[ \t]*$)/m.test(text)) return ''
+  for (const token of lexMarkdown(text, definitions)) {
+    const title = heading(token)
+    if (title) return title
+  }
+  return ''
+}
+
+function opening(prose: string) {
+  const words = prose.split(/\s+/, 8)
+  return words.slice(0, 7).join(' ') + (words.length > 7 ? '…' : '')
+}
+
+// A glyph such as ⁂ can sit on its own line inside a long italic passage.
+// Use the original inline tokens to keep every resulting span balanced.
+function spanningLines(tokens: Token[]) {
+  const spans = new Map<number, Span>()
+  function visit(tokens: Token[], line: number) {
+    for (const token of tokens) {
+      if (!token.raw.includes('\n')) continue
+      const end = line + token.raw.split('\n').length - 1
+      if (end > line + 1) {
+        const style = inlineStyle(token) ?? ''
+        const open = token.type === 'link' ? '[' : style
+        const close = token.type === 'link' ? token.raw.slice(1 + token.text.length) : style
+        if (open) for (let i = line + 1; i < end; i++) {
+          const outer = spans.get(i)
+          spans.set(i, {open:(outer?.open ?? '') + open, close:close + (outer?.close ?? '')})
+        }
+        if ('tokens' in token && token.tokens) visit(token.tokens, line)
+      }
+      line = end
+    }
+  }
+  visit(tokens, 0)
+  return spans
+}
+
+// A decorative line can divide one token. Slice the original visible
+// prose so "[Anne]: Goodbye." stays dialogue in the outline.
+function passageReader(token: Token) {
+  const positions: number[] = []
+  const prose = parsedTokens([token], false, token.raw, positions)
+  let at = 0
+  return (end: number) => {
+    const start = at
+    while (at < prose.length && (positions[at] ?? at) < end) at++
+    return prose.slice(start, at)
+  }
+}
+
+// Work in the editor's LF-normalized UTF-16 coordinates. A scene starts
+// after its marker, or on the heading itself. Retain definitions before a
+// heading even though they don't contribute to its label or word count.
+function sections(text: string, definitions?: Definitions) {
+  const result: Section[] = []
+  const local = text.includes(']:') ? bookDefinitions([text], definitions) : definitions
+  const whole: Token[] = []
+  let at = 0, from = 0, start = 0, title = '', open = '', continuation = false
+  function cut(to: number, next: number, span?: Span) {
+    const prose = parsedTokens(whole, false).trim()
+    if (prose) {
+      result.push({from, to, open, close:span?.close ?? '', prose, continuation,
+        start, title:title || opening(prose), words:plainWords(prose).length})
+      from = next
+    } else if (from === start && whole.every(t => !t.raw.trim() || t.type === 'definition' || t.type === 'def')) {
+      // splitSections recovers definitions between cuts. Keep other
+      // invisible content (e.g. a lone footnote reference) with the prose.
+      from = next
+    }
+    open = span?.open ?? ''
+    start = next
+    title = ''
+    whole.length = 0
+    continuation = false
+  }
+  for (const token of lexMarkdown(text, definitions)) {
+    const label = heading(token)
+    if (label) {
+      cut(at, at)
+      title = label
+    }
+    // A decorative glyph can be a line inside a single Markdown paragraph.
+    // Fence contents, table cells and definitions are never boundaries.
+    let read: ReturnType<typeof passageReader> | undefined
+    if (['paragraph', 'hr', 'heading', 'list', 'blockquote'].includes(token.type)) {
+      const lines = token.raw.split('\n')
+      let pos = at, last = at, spans: Map<number, Span> | undefined
+      let nested: ReturnType<typeof blocks> | undefined
+      for (const [i, line] of lines.entries()) {
+        const here = pos
+        pos += line.length + 1
+        if (!isSceneBreak(line)) continue
+        if (token.type === 'list' || token.type === 'blockquote') nested ??= blocks(lines, local)
+        if (nested?.[i]?.kind) continue
+        if (token.type === 'paragraph') spans ??= spanningLines(token.tokens ?? [])
+        read ??= passageReader(token)
+        if (here > last) whole.push({type:'literal', raw:text.slice(last, here), text:read(here - at)})
+        read(pos - at)
+        cut(here, Math.min(pos, text.length), spans?.get(i))
+        continuation = pos < at + token.raw.length
+        last = pos
+      }
+      if (read && continuation) whole.push({type:'literal', raw:token.raw.slice(last - at), text:read(token.raw.length)})
+    }
+    if (!read) whole.push(token)
+    at += token.raw.length
+  }
+  const pending = start > 0 && text[start - 1] === '\n' && !text.slice(start).trim() ? start : undefined
+  cut(text.length, text.length)
+  const last = result.at(-1)
+  if (last && text.slice(from).trim()) last.to = text.length
+  return {result, pending}
+}
+
+export function scenes(text: string, definitions?: Definitions): Scene[] {
+  const {result, pending} = sections(text.replace(/\r\n?/g, '\n'), definitions)
+  const outline = result.map(({start, title, words}) => ({start, title, words}))
+  // Enter on a final break immediately gives the new scene a destination.
+  if (!outline.length || pending !== undefined) {
+    outline.push({start:pending ?? 0, title:'Scene ' + (outline.length + 1), words:0})
+  }
+  return outline
+}
+
+// The map skips empty scenes. Craft needs the same boundaries in editor
+// coordinates, even when Markdown has consumed the marker or heading marks.
+export function sceneLengths(text: string, definitions?: Definitions) {
+  return scenes(text, definitions).map(scene => scene.words).filter(Boolean)
+}
+
+export function chapterProse(text: string, definitions?: Definitions) {
+  const source = text.replace(/\r\n?/g, '\n')
+  const {text:body, sourceRange} = searchText(source, definitions)
+  const breaks = sections(source, definitions).result.slice(1).map(scene => scene.start)
+  return {source, sourceRange, body, breaks}
+}
+export type ChapterProse = ReturnType<typeof chapterProse>
+
+export function* proseLines({source, sourceRange, body, breaks}: ChapterProse) {
+  let scene = 0
+  for (const line of body.matchAll(/[^\n]+/g)) {
+    // Marked may turn a tab into several spaces after a list marker.
+    const at = line.index + Math.max(0, line[0].search(/\S/))
+    const first = sourceRange(at, at + 1).start
+    const from = source.lastIndexOf('\n', first - 1) + 1, end = source.indexOf('\n', first)
+    while (scene < breaks.length && (breaks[scene] ?? 0) <= from) scene++
+    yield {text:line[0], index:line.index, from, to:end < 0 ? source.length : end, scene}
+  }
+}
+
+// A link across a break becomes two links. Compare each line of the
+// label with its resolved destination. Shared notes can be copied to
+// multiple chapters, so compare only the links in the body here.
+function linkedLines(text: string, definitions: Definitions) {
+  const lines: string[] = []
+  const body = lexMarkdown(text, definitions).filter(t => t.type !== 'definition')
+  walkTokens(body, token => {
+    if (token.type !== 'link' && token.type !== 'image') return
+    const raw = token.raw.split('\n')
+    for (const [i, line] of parsedTokens([token], false).split('\n').entries()) {
+      if (!isSceneBreak(raw[i] ?? '')) lines.push(JSON.stringify([line.trim(), token.type, token.href, token.title]))
+    }
+  })
+  return lines
+}
+
+// Apply to the staged copy of the manuscript. Keep the first chapter's
+// identity and explicit title. Later chapters get their names from headings.
+export function splitScenes(project: Project, chapter: Chapter, entry: Entry): Chapter[] {
+  const index = project.chapters.indexOf(chapter)
+  if (index < 0) return []
+  const text = chapter.text.replace(/\r\n?/g, '\n')
+  const others = project.chapters.filter(c => c !== chapter).map(c => c.text)
+  const original = bookDefinitions(others)
+  const {result} = sections(text, original)
+  if (result.length < 2) return []
+  const parts = splitSections(text, result, others).map((source, i) => {
+    // A lone "2." after a decorative line is still prose in readers where
+    // the ornament continues a paragraph. A cut would force a list there.
+    const prior = result[i - 1]
+    if (prior && orderedMarker(source)) {
+      const divider = text.slice(prior.to, result[i]?.from)
+      const first = lexMarkdown(source, original)[0]
+      const gfm = Lexer.rules.block.gfm
+      if (!gfm.hr.test(divider) && !gfm.heading.test(divider) && first?.type === 'list' && first.start !== 1 && first.items.length === 1)
+        throw Error('Couldn’t split safely. Add a blank line before the numbered item or escape its marker.')
+    }
+    source = source.replace(/^\n+|\n+$/g, '')
+    // Escape the colon only when the cut exposed a new definition. The
+    // label may itself be a shortcut link, so keep its brackets intact.
+    if (result[i]?.continuation && source.includes(']:') && lexMarkdown(source)[0]?.type === 'def')
+      source = source.replace(']:', ']\\:')
+    return {...(i ? {id:crypto.randomUUID(), title:''} : chapter), text:source}
+  })
+  // Reparse each standalone chapter before touching the manuscript or
+  // ledger. The same words alone wouldn't catch lost punctuation.
+  const definitions = bookDefinitions([...project.chapters.slice(0, index), ...parts, ...project.chapters.slice(index + 1)])
+  const visible = (s: string) => s.trim().replace(/\s+/g, ' ')
+  if (parts.some((part, i) => visible(bodyText(part.text, definitions)) !== visible(result[i]?.prose ?? '')))
+    throw Error('Couldn’t split safely. Markdown would change the text. Check the lines beside the scene breaks.')
+  const before = linkedLines(text, original), after = parts.flatMap(part => linkedLines(part.text, definitions))
+  if (before.length !== after.length || before.some((link, i) => link !== after[i]))
+    throw Error('Couldn’t split safely. Markdown would change a link. Check the lines beside the scene breaks.')
+  applySplit(project, chapter, parts, result.map(scene => scene.start), entry)
+  project.chapters.splice(index, 1, ...parts)
+  return parts
+}
+
+type Passage = Manuscript['chapters'][number]
+const headings = new WeakMap<Passage,{text:string, title:string, defs?:Definitions}>()
+const references = new WeakMap<Manuscript,{texts:string[], defs:Definitions}>()
+function projectLinks(project: Manuscript) {
+  const cached = references.get(project)
+  if (cached?.texts.length === project.chapters.length && project.chapters.every((c,i) => c.text === cached.texts[i]))
+    return cached.defs
+  const texts = project.chapters.map(c => c.text), defs = bookDefinitions(texts)
+  references.set(project, {texts, defs})
+  return defs
+}
+
+// An empty title follows its first heading until explicitly renamed. Keep the
+// derived name out of storage so subsequent edits still update it.
+export function chapterTitle(project: Manuscript, chapter: Passage) {
+  if (chapter.title) return chapter.title
+  const defs = chapter.text.includes('[') ? projectLinks(project) : undefined
+  let cached = headings.get(chapter)
+  if (cached?.text !== chapter.text || cached.defs !== defs) {
+    cached = {text:chapter.text, title:firstHeading(chapter.text, defs), defs}
+    headings.set(chapter, cached)
+  }
+  return cached.title
+}
+
+export function chapterName(project: Manuscript, chapter: Passage) {
+  return chapterTitle(project, chapter) || (project.kind === 'book' ? 'Chapter ' : 'Scene ') + (project.chapters.indexOf(chapter) + 1)
+}
+
+// A leading ## can already serve as the chapter title. Every chapter
+// gets a boundary, including a single chapter with an automatic title.
+const openingTitle = /^(?:[ \t]*\r?\n)*## [ \t]*\S/
+function normalizeLines(text: string, edits: Correction[], title = false) {
+  let removed = 0
+  return text.replace(title ? /[\r\n]+/g : /\r\n?/g, (raw, at: number) => {
+    edits.push([at - removed, 1, raw])
+    removed += raw.length - 1
+    return title ? ' ' : '\n'
+  })
+}
+
+export function exportChapters(project: Manuscript, mark = true) {
+  const chapters = project.chapters.map(c => {
+    const kind = c.title ? 'title' : openingTitle.test(c.text) ? 'scene' : 'auto'
+    const heading: Correction[] = [], lines: Correction[] = [], labels: Correction[] = []
+    let name = kind === 'scene' ? '' : chapterName(project, c)
+    if (mark && c.title) {
+      const flat = normalizeLines(name, heading, true)
+      name = headingTitle(flat)
+      if (name !== flat) heading.push([name.lastIndexOf('\\'), 1, ''])
+    }
+    const body = mark ? normalizeLines(c.text, lines) : c.text
+    return {kind, text:name ? `## ${name}\n\n${body}` : body, heading, lines, labels}
+  })
+  if (!mark) return chapters.map(c => c.text)
+
+  // Reserve a label that occurs nowhere else, even in examples.
+  const used = new Set<string>()
+  for (const {text} of [{text:project.title}, ...chapters]) {
+    for (const [label] of text.matchAll(/\[wordhoard-chapter(?:-\d+)?:/gi)) used.add(label.toLowerCase())
+  }
+  let label = '[wordhoard-chapter:'
+  for (let i = 2; used.has(label); i++) label = `[wordhoard-chapter-${i}:`
+
+  const sources = manuscriptChapters(['# ' + headingTitle(project.title), ...chapters.map(c => c.text)],
+    [[], ...chapters.map(c => c.labels)])
+  return chapters.map(({kind, labels, lines, heading}, i) => {
+    const source = sources[i + 1] ?? ''
+    const closed = i + 1 < chapters.length ? beforeAppend(source) : source
+    if (closed !== source) labels.push([source.length, closed.length - source.length, ''])
+    const escapes: Correction[] = []
+    const body = exportMarkdown(closed, escapes)
+    // Ordinary Markdown reference definitions stay invisible in other
+    // readers. Their optional title records only changed syntax. Separate
+    // the heading and body before restoring their original line endings.
+    const undo = [escapes, labels, lines, heading].map(edits =>
+      edits.map(([at, length, raw]) => at + ':' + length + ':' + encodeURIComponent(raw)).join(',')
+    ).join('/').replace(/\/+$/, '')
+    return `${label}${kind}]: #${chapters.length}${undo ? ' "' + undo + '"' : ''}\n\n${body}`
+  })
+}
+
+function undoExport(text: string, changes?: string) {
+  if (!changes) return text
+  let restored = '', pos = 0
+  for (const edit of changes.split(',')) {
+    const match = /^(\d+):(\d+):([^:]*)$/.exec(edit)
+    if (!match) return
+    const at = Number(match[1]), end = at + Number(match[2])
+    if (at < pos || end > text.length) return
+    restored += text.slice(pos, at)
+    try { restored += decodeURIComponent(match[3] ?? '') } catch { return }
+    pos = end
+  }
+  if (!restored.includes('\0')) return restored + text.slice(pos)
+}
+
+// Check the complete set before interpreting a reference as a boundary.
+// Keep the writer's scene heading, remove an added one and only store
+// explicit titles so an untitled chapter keeps following its first heading.
+export function markedChapters(source: string) {
+  const cover = /^# ([^\n]*)\n\n/.exec(source)
+  source = source.slice(cover?.[0].length ?? 0)
+  const label = /^\[wordhoard-chapter(?:-\d+)?:/.exec(source)?.[0]
+  if (!label) return
+  const parts = source.slice(label.length).split('\n\n' + label)
+  const chapters: Passage[] = [], automatic = new Map<Passage, string>()
+  let corrected = false
+  for (const part of parts) {
+    const marker = /^(title|auto|scene)\]: #(\d+)(?: "([^"\n]+)")?\n\n/.exec(part)
+    if (!marker || Number(marker[2]) !== parts.length) return
+    const [escapes, labels, lines, heading] = marker[3]?.split('/') ?? []
+    corrected ||= !!marker[3]
+    const raw = undoExport(part.slice(marker[0].length), escapes)
+    if (raw === undefined) return
+    const body = undoExport(raw, labels)
+    if (body === undefined) return
+    const header = marker[1] === 'scene' ? null : /^## ([^\n]+)\n\n/.exec(body)
+    if (!header && (marker[1] !== 'scene' || !openingTitle.test(body))) return
+    const text = undoExport(body.slice(header?.[0].length ?? 0), lines)
+    const title = undoExport(header?.[1] ?? '', heading)
+    if (text === undefined || title === undefined) return
+    const chapter = {title:marker[1] === 'title' ? title : '', text}
+    if (marker[1] === 'auto') automatic.set(chapter, title)
+    chapters.push(chapter)
+  }
+  // Never let a stale or forged correction replace a writer's edits.
+  // Accept it only if exporting the result reproduces the entire body.
+  const book: Manuscript = {kind:'book', title:cover?.[1] ?? '', chapters}
+  if (corrected && exportChapters(book).join('\n\n') !== source) return
+  for (const [chapter, title] of automatic) if (title !== chapterName(book, chapter)) chapter.title = title
+  return chapters
+}

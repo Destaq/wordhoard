@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import './dom.mjs'
+import { wordContent } from '../src/docx-content.ts'
 import { createEditor, type Editor } from '../src/editor.ts'
 import { splitPoint } from '../src/blocks.ts'
 import { countWords } from '../src/journal.ts'
 import { markdown, htmlDocument } from '../src/markdown.ts'
+
+Object.defineProperty(navigator, 'platform', {value:'MacIntel', configurable:true})
 
 function editor(t: TestContext, source: string) {
   const ed = createEditor()
@@ -85,6 +88,22 @@ test('a quoted span keeps its formatting across physical lines', t => {
   assert.deepEqual(text, ['Before', 'after', 'end'])
   const article = new DOMParser().parseFromString(markdown(ed.value), 'text/html')
   assert.equal(article.querySelector('strong')?.textContent, text.join(''))
+})
+
+test('an indented divider after a completed span starts a new scene and list', t => {
+  const ed = editor(t, '')
+  for (const before of ['*Before*', '[Before](https://example.org)', '**Before**  ']) {
+    const source = before + '\n  ⁂\n3. Three\n4. Four'
+    ed.value = source
+    assert.equal(countWords(source), 3, source)
+    const body = new DOMParser().parseFromString(markdown(source), 'text/html').body
+    assert.deepEqual([...body.children].map(el => el.localName), ['p', 'hr', 'ol'])
+    assert.deepEqual(wordContent(source).chapters[0]?.blocks.map(b => b.kind), ['body', 'break', 'list', 'list'])
+    ed.setSelectionRange(source.length)
+    ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'insertParagraph', cancelable:true}))
+    assert.equal(ed.value, source + '\n5. ')
+    assert.equal(countWords(ed.value), 3)
+  }
 })
 
 test('nested, loose list items keep their exact prefixes through formatting and undo', t => {

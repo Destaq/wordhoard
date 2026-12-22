@@ -9,14 +9,14 @@
 
 :root{
  --paper:#fffefa;--ink:#252924;--muted:#686e66;--line:#e4e6df;--faint:#f6f7f3;--accent:#236e50;--soft:#e6f3eb;
- --mid:#b3daca;--button:#256b50;--serif:'Source Serif',Georgia,serif;--sans:'DM Sans',system-ui,sans-serif;--face:var(--serif);
+ --mid:#b3daca;--button:#256b50;--error:#b2482d;--serif:'Source Serif',Georgia,serif;--sans:'DM Sans',system-ui,sans-serif;--face:var(--serif);
  --width:55rem;--gutter:clamp(1.25rem,5vw,4rem);--dock:4.7rem;--size:1.3125rem;--leading:1.75;
  color-scheme:light;scroll-padding-bottom:6rem
 }
 :root[data-theme=cream]{--paper:#f8eed9;--ink:#3b3025;--line:#ded0b5;--muted:#756450;--faint:#f0e2c6;--soft:#e7e9ca;--accent:#45603a}
-:root[data-theme=night]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;color-scheme:dark}
+:root[data-theme=night]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--error:#f1967e;color-scheme:dark}
 @media(prefers-color-scheme:dark){
- :root[data-theme=auto]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;color-scheme:dark}
+ :root[data-theme=auto]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--error:#f1967e;color-scheme:dark}
 }
 [data-face=lora]{--face:'Lora',Georgia,serif}
 [data-face=sans]{--face:var(--sans)}
@@ -41,7 +41,7 @@ main:focus{outline:none}
 .skip{position:fixed;top:-100px;left:1rem;padding:1rem;color:var(--accent);background:var(--paper);z-index:10}
 .skip:focus{top:0}
 .icon{display:inline-block;width:1.16rem;height:1.16rem;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.ib,.btn,.text-btn,.back,.menu-btn,.mast-inner,nav,nav button,.actions,.page-top,.pref,.month-nav,.project-top,.project-top>div,.chapter-bar,.pin,.row,.chapter-row,.book-row,.dock-inner,#tools,#save,#wordcount,.month-pick,dialog header,.search,.tabs{display:flex;align-items:center}
+.ib,.btn,.text-btn,.back,.menu-btn,.mast-inner,nav,nav button,.actions,.page-top,.pref,.month-nav,.project-top,.project-top>div,.pin,.row,.chapter-row,.book-row,.dock-inner,#tools,#save,#wordcount,.month-pick,dialog header,.search,.tabs{display:flex;align-items:center}
 .ib,.btn,.text-btn,.back,.menu-btn,nav button,#save,#wordcount{justify-content:center;gap:.45rem}
 .ib{width:2.375rem;height:2.375rem;flex:none;border-radius:.55rem;color:var(--muted)}
 .ib:hover:not(:disabled),.menu-btn:hover:not(:disabled){background:var(--faint);color:var(--accent)}
@@ -85,15 +85,18 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 .day.selected{border:2px solid var(--accent);color:var(--accent);background:var(--soft);font-weight:750}
 .day.done.selected{color:white;background:var(--button);outline:1px solid var(--accent);outline-offset:1px}
 .day[aria-current]:not(.selected){border:1px solid var(--accent)}
-#editor,.prose,.sample{font:400 var(--size)/var(--leading) var(--face);word-break:normal;overflow-wrap:anywhere;tab-size:4}
+#editor,.chapter-copy,.prose{font:400 var(--size)/var(--leading) var(--face);word-break:normal;overflow-wrap:anywhere;tab-size:4}
 #editor{display:block;width:100%;position:relative;white-space:pre-wrap;padding:0 .06rem;caret-color:var(--accent);outline:none;-webkit-user-modify:read-write-plaintext-only}
 #editor[aria-readonly=true]{opacity:.55;caret-color:transparent;-webkit-user-modify:read-only}
 #editor:focus-visible{outline:none;box-shadow:-.55rem 0 0 -.5rem var(--soft)}
-#editor.blank::before{content:attr(data-placeholder);position:absolute;left:.06rem;top:0;pointer-events:none;color:color-mix(in srgb,var(--muted) 75%,var(--paper))}
-.write:has(#editor:not(.blank)){padding-bottom:52vh}
+#editor.blank::before{content:attr(data-placeholder);position:absolute;left:.06rem;top:0;pointer-events:none;color:var(--muted)}
+::placeholder{color:var(--muted);opacity:1}
+.write:has(#editor:not(.blank),.book){padding-bottom:52vh}
 .pin{font:italic 1.13rem/1.55 var(--serif);color:var(--muted);gap:.8rem;margin-bottom:1.6rem}
+.pin>span{min-width:0;overflow-wrap:anywhere}
 .pin .ib{margin-left:auto}
 .prose{white-space:normal}
+.prose :is(p,li,pre){unicode-bidi:plaintext}
 .prose p,.prose h1,.prose h2,.prose h3,.prose pre,.prose ul,.prose blockquote{margin:0 0 1.1em}
 .prose pre{white-space:pre-wrap}
 .prose blockquote{border-left:2px solid var(--mid);padding-left:1rem;color:var(--muted)}
@@ -107,12 +110,12 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 #save .icon{width:.9rem;height:.9rem}
 #wordcount{color:var(--ink);font-weight:590;font-variant-numeric:tabular-nums}
 #wordcount.complete,#wordcount:hover,#save:hover{color:var(--accent)}
-#save.error,[role=alert]{color:#b2482d}
+#save.error,[role=alert]{color:var(--error)}
 #tools{margin-left:auto;gap:.36rem}
 #tools .icon,#writer-more .icon{width:1.23rem;height:1.23rem}
 #writer-more{margin-left:-.75rem;margin-right:-.5rem}
 #tools[hidden]+#writer-more{margin-left:auto}
-.focusing :is(#mast,.day-top,.days,.project-top,.chapter-bar,.heading-wrap,#writer-more,#wordcount,#save:not(.error)){display:none}
+.focusing :is(#mast,.day-top,.days,.project-top,.heading-wrap,#writer-more,#wordcount,#save:not(.error)){display:none}
 .focusing .dock-inner{border-color:transparent}
 .focusing #tools{opacity:.2;transition:opacity .2s}
 .focusing #tools:hover,.focusing #tools:focus-within{opacity:1}
@@ -153,9 +156,7 @@ select:hover{border-color:color-mix(in srgb,var(--muted) 55%,var(--line))}
 .empty .art{width:6.25rem;margin:0 auto 1.65rem}
 .project-top{margin:0 0 1.5rem -.32rem}
 .project-top .back{color:var(--muted)}
-.chapter-bar{margin:1rem 0 1.8rem;gap:.75rem;min-width:0;padding-bottom:1.15rem;border-bottom:1px solid var(--line)}
-.chapter-bar .text-btn{min-width:0;text-align:left;overflow-wrap:anywhere}
-#chapterTotal{margin-left:auto;color:var(--muted);font-size:.875rem;flex:none}
+#chapterTotal{white-space:nowrap;color:var(--muted);font-size:.875rem;flex:none}
 .month-pick{justify-content:center;gap:.6rem;margin-bottom:1.3rem}
 .month-list{max-height:42vh;overflow:auto;margin:1.2rem 0}
 .month-list .row{padding-block:.8rem}
@@ -164,15 +165,14 @@ select:hover{border-color:color-mix(in srgb,var(--muted) 55%,var(--line))}
 .settings section{margin-top:2.5rem}
 .settings h2{margin-bottom:1rem}
 .settings h3{margin:1.8rem 0 1rem}
-.settings section>p:not(.pref,.sample){color:var(--muted);margin:1rem 0;max-width:65ch}
+.settings section>p:not(.pref){color:var(--muted);margin:1rem 0;max-width:65ch}
 .pref{border-bottom:1px solid var(--line);padding:.94rem 0;min-height:4rem}
 .pref small{display:block;margin-top:.15rem}
 .pref input[type=checkbox]{width:1.2rem;height:1.2rem;cursor:pointer;flex:none}
 #goal{width:7rem}
-.sample{padding:1.75rem 0;color:var(--ink)}
 kbd{font:500 .84rem/1.4 var(--sans);color:var(--muted)}
-.art{display:block;aspect-ratio:1;width:5.7rem;background-image:url('/collection.png');background-size:400% 400%;background-repeat:no-repeat}
-.art.second{background-image:url('/collection2.png')}
+.art{display:block;aspect-ratio:1;width:5.7rem;background-image:url('/collection.webp');background-size:400% 400%;background-repeat:no-repeat}
+.art.second{background-image:url('/collection2.webp')}
 .award-group{margin:2.25rem 0 3.25rem}
 .collection{display:grid;grid-template-columns:repeat(4,1fr);gap:2.25rem 1.6rem;margin-top:1.8rem}
 .badge{text-align:center}
@@ -188,6 +188,7 @@ dialog.wide{width:min(50rem,calc(100vw - 2rem))}
 dialog header{margin-bottom:1.25rem}
 #change-status:not(:empty){margin-bottom:1rem;overflow-wrap:anywhere}
 dialog h2{font-size:1.7rem}
+dialog h2:focus{outline:none}
 dialog header .ib{margin-right:-.45rem}
 dialog p{margin:.85rem 0 1rem}
 dialog .prose{margin-top:1.6rem}
@@ -285,20 +286,16 @@ dialog:has(.recovery) #change-status{margin:0}
  .tabs{gap:.9rem}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
-@media print{#mast,#dock,.project-top,.chapter-bar,.days,.day-top,.skip,#toast{display:none}body{background:white;color:black}dialog[open]{position:static;max-height:none;overflow:visible;box-shadow:none;border:0}body:has(dialog[open]) main,dialog header .ib,dialog .actions{display:none}}
+@media print{#mast,#dock,.project-top,.days,.day-top,.skip,#toast{display:none}body{background:white;color:black}dialog[open]{position:static;inset:auto;margin:0;max-height:none;overflow:visible;box-shadow:none;border:0}body:has(#modal[open]) main,dialog header .ib,dialog .actions{display:none}}
 
 
 /* Browse by date, jump between chapters and find passages */
 #editor:focus-visible{box-shadow:none}
-.trail,#neighbors,.find-row,.resume{display:flex;align-items:center}
+.trail,.find-row,.resume{display:flex;align-items:center}
 .trail{gap:.65rem}
 .project-top .trail{gap:1.25rem}
 .project-top .trail .text-btn{color:var(--muted)}
 .trail button:hover{color:var(--accent)}
-#neighbors:not(:empty){border-left:1px solid var(--line);padding-left:.6rem;gap:.12rem}
-#neighbors .ib{height:1.65rem;width:1.75rem}
-.chapter-bar .ib{flex-shrink:0}
-#chapterTotal[hidden]+#neighbors{margin-left:auto}
 .resume{max-width:45%;gap:.3rem;color:var(--accent);border-left:1px solid var(--line);padding:.12rem 0 .12rem .9rem;margin-left:.35rem;font-size:.88rem}
 .resume span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .resume:hover span{text-decoration:underline;text-underline-offset:.18em}
@@ -325,8 +322,6 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
  .row.hit{padding-left:1.2rem}
  .month-nav:has(.resume){flex-wrap:wrap}
  .resume{order:5;flex:1 0 100%;max-width:100%;margin-left:.48rem;padding-left:0;border-left:0}
- .chapter-bar{gap:.28rem;flex-wrap:wrap}
- #neighbors:not(:empty){padding-left:.25rem}
  .project-top .trail{gap:.7rem}
  .project-top .ib{width:2.25rem}
  .past-info .trail{gap:.1rem}
@@ -336,19 +331,31 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
 
 
 /* Live formatting: italics and bold show as formatting, never as asterisks. Heading and quote marks show faintly on the line being edited */
-#editor .mk{color:color-mix(in srgb,var(--muted) 62%,transparent);font-style:normal;font-weight:400;letter-spacing:0}
-#editor .ln:not(.on) .mk{display:none}
-#editor em{font-style:italic}
-#editor strong{font-weight:680}
-#editor del{text-decoration-thickness:.07em;color:var(--muted)}
-#editor code{font:.86em/1 ui-monospace,Menlo,monospace;background:var(--faint);border-radius:.25rem;padding:.08em .2em}
-#editor .h1,#editor .h2,#editor .h3{font-weight:650;letter-spacing:-.02em;line-height:1.3}
-#editor .h1{font-size:1.55em}
-#editor .h2{font-size:1.3em}
-#editor .h3{font-size:1.12em}
-#editor .quote{color:var(--muted);font-style:italic;border-left:2px solid var(--mid);padding-left:.9em}
-#editor .bullet{color:var(--accent)}
-#editor .break{text-align:center;color:var(--muted);letter-spacing:.4em}
+:is(#editor,.chapter-copy) .mk{color:color-mix(in srgb,var(--muted) 62%,transparent);font-style:normal;font-weight:400;letter-spacing:0}
+:is(#editor,.chapter-copy) .ln:not(.on) .mk{display:none}
+:is(#editor,.chapter-copy) em{font-style:italic}
+:is(#editor,.chapter-copy) strong{font-weight:680}
+:is(#editor,.chapter-copy) del{text-decoration-thickness:.07em;color:var(--muted)}
+:is(#editor,.chapter-copy) code{font:.86em/1 ui-monospace,Menlo,monospace;background:var(--faint);border-radius:.25rem;padding:.08em .2em}
+:is(#editor,.chapter-copy) .h1,:is(#editor,.chapter-copy) .h2,:is(#editor,.chapter-copy) .h3{font-weight:650;letter-spacing:-.02em;line-height:1.3}
+:is(#editor,.chapter-copy) .h1{font-size:1.55em}
+:is(#editor,.chapter-copy) .h2{font-size:1.3em}
+:is(#editor,.chapter-copy) .h3{font-size:1.12em}
+:is(#editor,.chapter-copy) .quote{color:var(--muted);font-style:italic;border-left:2px solid var(--mid);padding-left:.9em}
+:is(#editor,.chapter-copy) .bullet{color:var(--accent)}
+:is(#editor,.chapter-copy) .break{text-align:center;color:var(--muted);letter-spacing:.4em}
+
+/* Manuscript submission details */
+.export-title{overflow-wrap:anywhere;font:600 1.2rem/1.4 var(--serif)}
+dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
+.submission-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1.25rem}
+.submission-fields .address{grid-column:1/-1}
+.submission-fields :is(select,textarea){display:block;width:100%;margin:.5rem 0 1rem}
+.submission-fields textarea{border:1px solid var(--line);border-radius:.5rem;padding:.65rem .8rem;font:400 1rem/1.4 var(--sans);resize:vertical}
+.submission-fields textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.export-error{color:var(--ink);font-weight:550}
+.export-error:empty{margin:0}
+@media(max-width:620px){.submission-fields{grid-template-columns:minmax(0,1fr)}}
 
 /* On-device dictation */
 #dictate.tool-active .icon{fill:currentColor;width:1rem;height:1rem}
@@ -365,23 +372,27 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
 @media print{#dictation-preview{display:none}}
 
 /* Markdown, in the manuscript and in reading view */
-#editor .h4,#editor .h5,#editor .h6,.prose :is(h4,h5,h6){font-weight:650;line-height:1.45}
+:is(#editor,.chapter-copy) .h4,:is(#editor,.chapter-copy) .h5,:is(#editor,.chapter-copy) .h6,.prose :is(h4,h5,h6){font-weight:650;line-height:1.45}
 .prose :is(h4,h5,h6){margin:0 0 .85em}
-#editor .h4,.prose h4{font-size:1.06em}
-#editor .h5,.prose h5{font-size:1em}
-#editor .h6,.prose h6{font-size:.94em;color:var(--muted)}
-#editor .link,.prose a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
-#editor .url{font:.78em var(--sans);color:var(--muted);overflow-wrap:anywhere}
-#editor .note,.prose .footnotes{font-size:.9em;color:var(--muted)}
-#editor sup,.prose sup{font:600 .7em/0 var(--sans);color:var(--accent)}
+:is(#editor,.chapter-copy) .h4,.prose h4{font-size:1.06em}
+:is(#editor,.chapter-copy) .h5,.prose h5{font-size:1em}
+:is(#editor,.chapter-copy) .h6,.prose h6{font-size:.94em;color:var(--muted)}
+:is(#editor,.chapter-copy) .link,.prose a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
+:is(#editor,.chapter-copy) .url{font:.78em var(--sans);color:var(--muted);overflow-wrap:anywhere}
+:is(#editor,.chapter-copy) .note,.prose .footnotes{font-size:.9em;color:var(--muted)}
+:is(#editor,.chapter-copy) sup,.prose sup{font:600 .7em/0 var(--sans);color:var(--accent)}
 .prose .footnotes{border-top:1px solid var(--line);padding-top:1em;margin-top:2em;padding-left:1.6em}
-#editor .task input{width:1.15em;height:1.15em;vertical-align:-.15em;cursor:pointer}
-#editor .task.done,.prose li:has(>input:checked,>p>input:checked){color:var(--muted);text-decoration:line-through;text-decoration-thickness:.055em}
-.prose li:has(>input,>p>input){list-style:none}
-.prose input[type=checkbox]{accent-color:var(--accent);margin-left:-1.3em}
-#editor :is(.fence,.code,.table),.prose code{font:.86em/1.6 ui-monospace,Menlo,monospace}
-#editor :is(.fence,.code),.prose pre,.prose code{background:var(--faint)}
-#editor .fence,#editor .pipe{color:var(--muted)}
+:is(#editor,.chapter-copy) .task input{width:1.15em;height:1.15em;vertical-align:-.15em;cursor:pointer}
+:is(#editor,.chapter-copy) .task.done,.prose li:has(>input:checked,>p>input:checked){color:var(--muted);text-decoration:line-through;text-decoration-thickness:.055em}
+.prose ul>li:has(>input,>p>input){list-style:none}
+.prose ol:has(>li>.marker){padding-inline-start:3em}
+.prose li:has(>.marker){list-style:none;position:relative}
+.prose li>.marker{position:absolute;inset-inline-end:100%;padding-inline-end:.32em;white-space:nowrap}
+.prose input[type=checkbox]{accent-color:var(--accent)}
+.prose ul>li>input,.prose ul>li>p>input{margin-left:-1.3em}
+:is(#editor,.chapter-copy) :is(.fence,.code,.table),.prose code{font:.86em/1.6 ui-monospace,Menlo,monospace}
+:is(#editor,.chapter-copy) :is(.fence,.code),.prose pre,.prose code{background:var(--faint)}
+:is(#editor,.chapter-copy) .fence,:is(#editor,.chapter-copy) .pipe{color:var(--muted)}
 .prose pre{padding:.8em 1em;border-radius:.32rem}
 .prose table{display:block;overflow:auto;border-collapse:collapse;margin-bottom:1.1em}
 .prose td,.prose th{border:1px solid var(--line);padding:.32em .7em;min-width:5em}
@@ -397,11 +408,104 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
  :root[data-theme]{--ink:#222;--paper:white;--muted:#555;--line:#bbb;--accent:#235440;--faint:#f7f7f7;--mid:#d5eedf;color-scheme:light}
  #print-copy{display:block}
  .write:has(#print-copy){padding:0}
- .write :is(#editor,#pinned,.heading-wrap){display:none}
+ .write :is(#editor,#pinned,.heading-wrap,.book){display:none}
  dialog.wide[open]{width:100%;max-width:none;padding:0}
  .prose mark{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  .prose table{display:table;overflow:visible;width:100%;table-layout:fixed}
  .prose td,.prose th{min-width:0;padding:.25em}
  .prose :is(h1,h2,h3,h4,h5,h6){break-after:avoid}
- #editor .mk{display:none}
+ :is(#editor,.chapter-copy) .mk{display:none}
+}
+
+/* Navigation stays outside the writing column. */
+.mast-inner>[data-action=switch]{margin-right:-1.65rem}
+.mast-inner>[data-go=settings]:before{display:none}
+#writing-days{display:flex;align-items:center;gap:.35rem 1rem;flex-wrap:wrap;justify-content:space-between;min-height:1.65rem;font-size:.87rem;color:var(--muted);margin:0 0 1.65rem;font-variant-numeric:tabular-nums}
+#writing-days strong{color:var(--ink);font-weight:580}
+#writing-days .text-btn{font-size:inherit;min-height:1.65rem}
+#writing-days .icon{width:1rem}
+.write:has(#writing-days)  .days{margin-bottom:.8rem}
+.focusing #writing-days{display:none}
+.project-top [data-action=outline]{margin-right:.55rem;min-height:2.375rem;padding-inline:.55rem;border-radius:.5rem}
+.project-top [data-action=outline][aria-expanded=true]{background:var(--soft)}
+.outline{position:fixed;inset:0 auto 0 0;width:min(20rem,90vw);margin:0;height:100dvh;max-height:none;padding:1.3rem 1.2rem 2rem;border:none;border-right:1px solid var(--line);border-radius:0;overflow:auto;overscroll-behavior:contain}
+.outline header{margin:0}
+.outline h2{font-size:1.45rem}
+.outline h3{display:flex;justify-content:space-between;align-items:baseline;font:640 .88rem var(--sans);letter-spacing:0;margin-top:1.3rem;padding:.65rem .48rem;border-bottom:1px solid var(--line);margin-bottom:.4rem}
+.outline h3 span{color:var(--muted);font-weight:420;font-size:.82rem}
+.outline :is(.scene-list,.outline-chapters) button{width:100%;display:flex;align-items:baseline;justify-content:space-between;gap:.65rem;padding:.55rem .48rem;font:450 .92rem/1.45 var(--sans);text-align:left;border-radius:.4rem;overflow-wrap:anywhere}
+.outline small{color:inherit;font-size:.82rem;font-variant-numeric:tabular-nums;flex-shrink:0}
+.outline button:hover{background:var(--faint)}
+.outline button[aria-current]{background:var(--soft);color:var(--accent);font-weight:650}
+body:has(.outline:modal){overflow:hidden}
+@media(min-width:87rem){
+ .outline{inset:5.2rem auto calc(var(--dock) + 1rem) max(0px,50% - 46rem);width:min(17rem,calc(50% - 29rem));height:fit-content;max-height:calc(100dvh - 6.2rem - var(--dock));padding:0 .85rem 1.2rem;border:0;box-shadow:none}
+}
+#switch-query{width:100%;margin:.4rem 0 .7rem}
+#switch-results{max-height:45dvh;overflow-y:auto;overscroll-behavior:contain;padding:.2rem}
+#switch-results .row{padding:.72rem .58rem;gap:.8rem;border:0;border-radius:.45rem}
+#switch-results strong{font-size:1.06rem}
+#switch-results small{margin-top:.05rem}
+#switch-results [aria-selected=true]{background:var(--soft);color:var(--accent)}
+#switch-hint{margin-bottom:0}
+.browse-year{margin:2rem 0 .75rem}
+.browse-month{border-bottom:1px solid var(--line)}
+.browse-month summary{cursor:pointer;display:flex;align-items:center;gap:.8rem;padding:.95rem 0;list-style:none;font-weight:600}
+.browse-month summary::-webkit-details-marker{display:none}
+.browse-month summary small{margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.browse-month summary:hover,.browse-month[open] summary{color:var(--accent)}
+.browse-month[open] summary .icon{transform:rotate(180deg)}
+.browse-month .row{padding:.85rem .55rem}
+.browse-month .row:last-child{border-bottom:0}
+::highlight(match){background:color-mix(in srgb,var(--paper),var(--accent) 26%);color:var(--ink);text-decoration:underline}
+.match-layer span{position:absolute;pointer-events:none;background:var(--mid);opacity:.55;border-bottom:2px solid var(--accent)}
+@media(max-width:940px){
+ .mast-inner>[data-action=switch]{margin-right:-1.2rem}
+}
+@media(max-width:700px){
+ .mast-inner{gap:1rem}
+ .mast-inner>[data-action=switch]{margin-right:-1rem}
+ nav{gap:.8rem}
+}
+@media(max-width:620px){
+ .mast-inner{grid-template-columns:1fr auto auto;gap:0}
+ .mast-inner>[data-go=settings]{grid-area:1/3}
+ .mast-inner>[data-action=switch]{grid-area:1/2;margin-right:.18rem}
+ .mast-inner>[data-action=switch]:before{display:none}
+ .project-top{gap:.3rem;flex-wrap:wrap}
+ .project-top [data-action=outline]{margin-right:0;font-size:.86rem;padding-inline:.35rem}
+ #writing-days{font-size:.8rem;margin-bottom:1.2rem}
+ .browse-month summary{gap:.38rem;font-size:.95rem}
+ .browse-month summary small{font-size:.8rem}
+}
+@media print{#writing-days,.outline,.match-layer{display:none}}
+.rules{border-bottom:1px solid var(--line);padding-bottom:1rem;font-size:.875rem;line-height:1.55}
+.rules summary{width:max-content;cursor:pointer;font-weight:600}
+.rules ul{max-width:66ch;margin:.6rem 0 0;padding-left:1.2rem;color:var(--muted)}
+.rules li+li{margin-top:.35rem}
+
+/* A manuscript is one page. Only the chapter being written is an editor. */
+.write:has(.book){overflow-anchor:none}
+.project-top{position:sticky;top:0;z-index:3;background:var(--paper);padding-block:.5rem;margin-bottom:1rem}
+.project-top [data-action=chapters]{min-width:0;color:var(--accent)}
+.project-top [data-action=chapters] span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16rem}
+html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
+.write:has(.book) #writing-days{margin-top:.7rem}
+.book>section{margin-bottom:4.5rem}
+.book>section:last-of-type{margin-bottom:0}
+.book>section>h2{margin:0 0 1.4rem;font:650 1.3em/1.3 var(--serif)}
+.book>section>h2 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:100%}
+.book>section>h2 button:hover{color:var(--accent)}
+.book.single>section>h2{display:none}
+.chapter-copy{padding:0 .06rem;white-space:pre-wrap;cursor:text}
+.chapter-copy.blank::before{content:'Write something here…';float:left;height:0;color:var(--muted)}
+.new-chapter{margin-top:2.5rem;color:var(--muted)}
+.focusing .new-chapter{visibility:hidden}
+@media(max-width:620px){
+ .project-top{flex-wrap:nowrap}
+ .project-top .trail{min-width:0}
+ .project-top :is([data-go=today],#chapterTotal){display:none}
+ .project-top :is(.back,[data-action=outline]){font-size:0;gap:0}
+ .project-top>div:last-child{flex:none}
+ .project-top [data-action=chapters]{padding-inline:0}
 }

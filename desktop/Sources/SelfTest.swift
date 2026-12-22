@@ -53,6 +53,11 @@ private final class WebChecks: NSObject, WKNavigationDelegate {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            // Another app's window or a Space switch can occlude the probe,
+            // which makes WebKit report the page as hidden. Keep it on top
+            // and on every Space so visibility-gated features stay testable.
+            window.level = .floating
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
             window.contentView = view
             window.orderFrontRegardless()
             self.window = window

@@ -1,0 +1,24 @@
+#library-search{margin-top:1.5rem}
+#library-search .find-row{margin-bottom:.45rem}
+#library-search .search:focus-within{box-shadow:0 0 0 1px var(--accent)}
+.library-filters,#search-summary,.passages button{display:flex;gap:.65rem;align-items:center}
+#library-search select{min-width:0}
+#search-help{font-size:.82rem}
+#search-summary{justify-content:space-between;margin-top:1.45rem;color:var(--muted);font-size:.93rem}
+#search-summary .text-btn{min-height:2rem}
+.passages{padding:1rem 0;border-bottom:1px solid var(--line)}
+.passages button{text-align:left;width:100%;padding:.5rem;border-radius:.45rem}
+.passages button:hover{background:var(--faint)}
+.passages button span{flex:1;overflow-wrap:anywhere}
+.passages h2{font-size:1.2rem;letter-spacing:-.015em}
+.passages h2 .icon{color:var(--accent)}
+.passages small{font-family:var(--sans);letter-spacing:0;text-align:right}
+.passages .passage{font:1.06rem/1.55 var(--face);padding-left:2.35rem}
+.passage .icon{color:var(--muted)}
+.passages mark{background:color-mix(in srgb,var(--paper),var(--accent) 22%);color:var(--ink);font-weight:650}
+@media(max-width:620px){
+ .library-filters select{flex:1}
+ .passages h2 button{flex-wrap:wrap;gap:.25rem .55rem}
+ .passages small{flex-basis:100%;text-align:left;padding-left:1.75rem}
+ .passages .passage{padding-left:.5rem}
+}

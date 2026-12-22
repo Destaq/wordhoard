@@ -14,10 +14,12 @@ network failure cannot add its words twice. Including editedChapter or
 editedChapters keeps end-of-day copies independent of word totals.
 """
 import argparse
+from bisect import bisect_left
 from contextlib import closing, contextmanager
 from datetime import date
 import errno
 import fcntl
+from functools import lru_cache
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -35,14 +37,20 @@ import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+import spotify
+# Older Pythons may not know WebP, which the badge sheets use.
+mimetypes.add_type("image/webp", ".webp")
+
 PUBLIC = Path(__file__).resolve().parent / "public"
-LEGACY_FOLDER = "750 Words Local"
-RENAME_SWAP = 0x00000002  # Darwin <sys/stdio.h>
 DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+# Keep in sync with isSceneBreak in src/markdown.ts. Splitting consumes
+# the whole line, including the ornament.
+SCENE = re.compile(r"^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|#(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+)[ \t]*\r?$", re.M)
 ENTRY_PATH = re.compile(r"/api/entries/(" + DAY + r")")
 HISTORY = r"/revisions(?:/(list|[0-9]{1,16}))?"
 HISTORY_PATH = re.compile(ENTRY_PATH.pattern + HISTORY)
 CHAPTERS_PATH = re.compile(ENTRY_PATH.pattern + r"/chapters")
+CLOSE_PATH = re.compile(ENTRY_PATH.pattern + r"/close")
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 PROJECT_PATH = re.compile(r"/api/projects/(" + UUID4.pattern + r")")
 PROJECT_HISTORY_PATH = re.compile(PROJECT_PATH.pattern + HISTORY)
@@ -52,10 +60,32 @@ IMPORT_LIMIT = 64 * 1024 * 1024
 MAX_TIMESTAMP = 253402300799999  # final millisecond of year 9999
 MAX_DURATION = 366 * 86400000
 MAX_REVISION = 2**53 - 2
+DRAFT_ADJUSTMENTS = ("editGrowth", "joinedCuts", "joinedRewrites", "nonWriting", "remainingImport", "movedEntered", "movedGrowth")
 
 
 def dumps(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def invalid_constant(value):
+    raise ValueError("Invalid JSON number")
+
+
+class DamagedText(sqlite3.DatabaseError):
+    pass
+
+
+def stored_text(raw):
+    # sqlite3's default error includes the beginning of the private document.
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise DamagedText("The journal contains invalid UTF-8 text.") from None
+
+
+class ReadOnlyJournal(PermissionError):
+    def __init__(self):
+        super().__init__("journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard.")
 
 
 def checked_day(value):
@@ -78,6 +108,524 @@ def metadata(raw):
     }
 
 
+def offsets(values, limit):
+    if not isinstance(values, list):
+        raise ValueError("Expected a list of offsets")
+    previous = -1
+    for value in values:
+        previous = integer(value, limit, previous + 1)
+    return values
+
+
+def text_ranges(raw, doc, *fields):
+    keys = [key for key in fields if key in raw]
+    if not keys:
+        return
+    # The editor indexes text in UTF-16 code units, including surrogate pairs.
+    limit = len(doc["text"].encode("utf-16-le")) // 2
+    for key in keys:
+        doc[key] = offsets(raw[key], limit)
+        if len(doc[key]) % 2:
+            raise ValueError("Invalid text ranges")
+
+
+def token_spans(value, limit):
+    # Decimal gaps and signed lengths in UTF-16 units. A negative length
+    # continues the same word around Markdown; zero is allowed only for gaps.
+    if not isinstance(value, str):
+        raise ValueError("Invalid token spans")
+    if not value:
+        return []
+    fields = value.split(",")
+    if len(fields) % 2:
+        raise ValueError("Invalid token spans")
+    result = []
+    end = 0
+    for i in range(0, len(fields), 2):
+        gap, length = fields[i], fields[i+1]
+        if len(gap) > 8 or len(length) > 9:
+            raise ValueError("Invalid token span")
+        n, size = int(gap), int(length)
+        start = end + n
+        end = start + abs(size)
+        if str(n) != gap or str(size) != length or n < 0 or not size or end > limit:
+            raise ValueError("Invalid token span")
+        result.extend((start, end if size > 0 else -end))
+    if result[-1] < 0:
+        raise ValueError("Incomplete token span")
+    return result
+
+
+# Reuse validation for unchanged chapters. Only compact boundary strings
+# are cached, capped at 8 MiB; ownership always comes from the transaction.
+@lru_cache(maxsize=128)
+def validate_tokens(value, limit):
+    token_spans(value, limit)
+
+
+def encode_tokens(tokens):
+    fields = []
+    previous = 0
+    for i in range(0, len(tokens), 2):
+        start, end = tokens[i], tokens[i+1]
+        fields.extend((str(start - previous), str(end - start if end > 0 else end + start)))
+        previous = abs(end)
+    return ",".join(fields)
+
+
+def text_origins(raw, doc, *, chapter=False, indexed=False):
+    if "tokens" in raw:
+        tokens = raw["tokens"]
+        if not isinstance(raw.get("origins"), list) or not isinstance(tokens, str):
+            raise ValueError("Invalid token spans")
+        validate = validate_tokens if len(tokens) <= 65536 else token_spans
+        validate(tokens, len(doc["text"].encode("utf-16-le")) // 2)
+        doc["tokens"] = tokens
+    for field in ("ids", "sources") if chapter else ("ids",):
+        if field not in raw:
+            continue
+        runs, refs = raw.get("origins"), raw[field]
+        if not isinstance(runs, list) or not isinstance(refs, dict):
+            raise ValueError("Invalid origin IDs")
+        for index, value in refs.items():
+            if not re.fullmatch("0|[1-9][0-9]{0,7}", index) or int(index) >= len(runs):
+                raise ValueError("Invalid origin index")
+            if field == "ids":
+                if not isinstance(value, list) or len(value) != 2:
+                    raise ValueError("Invalid origin ID")
+                value, offset = value
+                integer(offset, 10**9)
+            checked_id(value)
+        doc[field] = refs
+    if "origins" not in raw:
+        return
+    # The covering index holds only the identity ranges of retained pages.
+    limit = TEXT_LIMIT if indexed else len(doc["text"].encode("utf-16-le")) // 2
+    runs = raw["origins"]
+    if chapter and isinstance(runs, str):
+        # The navigation build used one letter per visible word.
+        if len(runs) > 10**7 or not re.fullmatch("[bpteg]*", runs):
+            raise ValueError("Invalid word origins")
+    else:
+        if not isinstance(runs, list):
+            raise ValueError("Invalid word origins")
+        at = 0
+        for run in runs:
+            if not isinstance(run, list) or len(run) not in (3, 4) or integer(run[0], limit) != at:
+                raise ValueError("Invalid origin range")
+            at = integer(run[1], limit, at + 1)
+            if len(run) == 4:
+                if run[2] not in ("typed", "dictated", "short paste", "legacy"):
+                    raise ValueError("Invalid dated origin")
+                checked_day(run[3])
+            elif run[2] not in ("pasted", "imported", "legacy"):
+                raise ValueError("Invalid undated origin")
+        if not indexed and at != limit:
+            raise ValueError("Incomplete word origins")
+    doc["origins"] = runs
+
+
+def word_offsets(value):
+    if not isinstance(value, dict):
+        raise ValueError("Expected word offsets")
+    for key, values in value.items():
+        checked_id(key)
+        offsets(values, 10**9)
+    return value
+
+
+def claim_ranges(doc, claimed):
+    for index, (key, start) in doc.get("ids", {}).items():
+        run = doc["origins"][int(index)]
+        claimed.setdefault(key, []).append((start, start + run[1] - run[0]))
+
+
+def claim_document(doc, claimed):
+    # The same journal-wide check handles saves and restores. Fast path for
+    # unrelated insertions, including a fragmented Replace All in a long book.
+    own = {}
+    claim_ranges(doc, own)
+    for key, spans in own.items():
+        spans.sort()
+        if key in claimed or any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+            break
+    else:
+        claimed.update(own)
+        return False
+    runs, ids, sources = [], {}, {}
+    changed = False
+    for i, run in enumerate(doc["origins"]):
+        pair = doc["ids"].get(str(i))
+        key, start = pair or (None, 0)
+        cuts = [run[0]]
+        for left, right in sorted(claimed.get(key, ())):
+            a = max(cuts[-1], run[0] + left - start)
+            b = min(run[1], run[0] + right - start)
+            if a < b:
+                cuts.extend((a, b))
+        cuts.append(run[1])
+        for j, (a, b) in enumerate(zip(cuts, cuts[1:])):
+            if a == b:
+                continue
+            if j % 2 or start + a - run[0] > 10**9:
+                changed = True
+                runs.append([a, b, "pasted"])
+                continue
+            index = str(len(runs))
+            if pair:
+                offset = start + a - run[0]
+                ids[index] = [key, offset]
+                claimed.setdefault(key, []).append((offset, offset + b - a))
+            if str(i) in doc.get("sources", {}):
+                sources[index] = doc["sources"][str(i)]
+            runs.append([a, b, *run[2:]])
+    if changed:
+        doc.update(origins=runs, ids=ids)
+        if "sources" in doc:
+            doc["sources"] = sources
+    return changed
+
+
+def projection(doc, day, bank, historical=None, remaining=0):
+    # The editor supplies the visible UTF-16 spans of each qualified token.
+    # A negative end continues a word past Markdown delimiters. Recheck all
+    # those spans after removing overlapping claims, never just the start.
+    tokens = token_spans(doc.get("tokens", ""), len(doc["text"].encode("utf-16-le")) // 2)
+    runs = doc.get("origins", [])
+    keep, live, activity = [], {}, {}
+    written = i = begin = 0
+    valid = True
+    for j in range(0, len(tokens), 2):
+        at, end = tokens[j:j + 2]
+        while runs[i][1] <= at:
+            i += 1
+        if begin == j:
+            first = i
+            pair = doc.get("ids", {}).get(str(i))
+            birth = runs[i][3] if len(runs[i]) == 4 else None
+            valid = pair is not None and birth is not None
+        while valid:
+            run = runs[i]
+            valid = len(run) == 4 and run[3] == birth and run[2] != "legacy" and str(i) in doc["ids"]
+            if run[1] >= abs(end):
+                break
+            i += 1
+        if end < 0:
+            continue
+        if valid:
+            keep.extend(tokens[begin:j + 2])
+            key, start = pair
+            offset = start + tokens[begin] - runs[first][0]
+            eligible = offset <= 10**9 and (birth == day or offset in bank.get(key, ()))
+            if eligible and (birth == day or birth == historical and remaining > 0):
+                remaining -= 1
+                live.setdefault(key, []).append(offset)
+                source = doc.get("sources", {}).get(str(first), doc.get("id"))
+                activity[source] = activity.get(source, 0) + 1
+            if eligible:
+                written += 1
+        begin = j + 2
+    if len(keep) != len(tokens):
+        doc["tokens"] = encode_tokens(keep)
+    return written, {key: sorted(values) for key, values in live.items()}, activity
+
+
+def daily_projection(project, today):
+    credit = project.get("credit")
+    if credit and credit["date"] == today and "frozen" in project:
+        return max(0, credit["words"] - credit.get("base", 0))
+    return 0
+
+
+def closing_words(entry, projects):
+    words = dict(entry.get("live", {}))
+    for project in projects:
+        if project.get("credit", {}).get("date") != entry["date"]:
+            continue
+        for chapter in project["chapters"]:
+            credit = chapter.get("credit", {})
+            if credit.get("date") == entry["date"]:
+                for key, offsets in credit.get("live", {}).items():
+                    words[key] = sorted(set(words.get(key, ())).union(offsets))
+    return words
+
+
+def retained_document(section, key, body):
+    # Snapshot validation reports damage. An unreadable document must
+    # neither block an unrelated save nor be rewritten when a day closes.
+    try:
+        raw = json.loads(body.decode("utf-8"), parse_constant=invalid_constant)
+        identity, doc = backup_document(section, raw, stored=True)
+        if identity == (key,):
+            return doc
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
+def retained_projects(db, excluded=()):
+    skip = next(iter(excluded)) if len(excluded) == 1 else ""
+    for key, body in db.execute("SELECT id,CAST(body AS BLOB) FROM projects WHERE id<>? AND typeof(body)='text'", (skip,)):
+        if key not in excluded:
+            project = retained_document("projects", key, body)
+            if project:
+                yield project
+
+
+def freeze_entries(db, entries):
+    projects = list(retained_projects(db))
+    for entry in entries:
+        entry["survivors"] = closing_words(entry, projects)
+        db.execute("UPDATE entries SET body=? WHERE day=?", (dumps(entry), entry["date"]))
+
+
+# Old pages can receive writing from a merged book without gaining page runs.
+OPEN_DAY = """(json_type(body,'$.tokens')='text' OR CASE WHEN json_type(body,'$.manuscripts')='object'
+              THEN json_remove(json_extract(body,'$.manuscripts'),'$.legacy')<>'{}' END)
+              AND json_type(body,'$.survivors') IS NULL"""
+
+
+def close_days(db, active, before=None):
+    # A delayed save for an earlier date must leave today's page open.
+    rows = db.execute(f"""
+        SELECT day,CAST(body AS BLOB) FROM entries INDEXED BY open_credit_days
+        WHERE day NOT IN (?,?) AND typeof(body)='text' AND {OPEN_DAY}
+    """, (active, max(active, date.today().isoformat())))
+    pages = [page for day, body in rows if (page := retained_document("entries", day, body))]
+    if pages:
+        if before:
+            before(db)
+        freeze_entries(db, pages)
+
+
+class Ownership:
+    """One writer transaction. Retained documents win, then new pages and books."""
+
+    def __init__(self, db, days, keys, active):
+        self.db = db
+        self.claimed = {}
+        self.books = {}
+        self.active = active
+        self.history = {}
+        # Read just identity ranges from the covering index. Decode each
+        # record separately so an invalid byte cannot interrupt the scan.
+        for day, raw in db.execute("""
+            SELECT day,CAST(json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins')) AS BLOB)
+            FROM entries INDEXED BY page_origins WHERE json_type(body,'$.ids')='object'
+        """):
+            if day not in days:
+                page = {}
+                try:
+                    text_origins(json.loads(raw.decode("utf-8")), page, indexed=True)
+                except (ValueError, RecursionError):
+                    continue
+                claim_ranges(page, self.claimed)
+        for project in retained_projects(db, keys):
+            self.books[project["id"]] = project
+            for chapter in project["chapters"]:
+                claim_ranges(chapter, self.claimed)
+
+    def ledger(self, day, field, validate):
+        row = self.db.execute("""
+            SELECT CAST(json_extract(body,?) AS BLOB) FROM entries WHERE day=? AND json_type(body,?)='object'
+        """, (field, day, field)).fetchone()
+        try:
+            return validate(json.loads(row[0].decode("utf-8"))) if row else {}
+        except (ValueError, RecursionError):
+            return {}
+
+    def survivors(self, day):
+        if day not in self.history:
+            self.history[day] = self.ledger(day, "$.survivors", word_offsets)
+        return self.history[day]
+
+    def shares(self, day):
+        return self.ledger(day, "$.manuscripts", manuscript_totals)
+
+    def page(self, entry):
+        # A paired write replaces both documents atomically. The same
+        # precedence as a backup merge applies to conflicting new claims.
+        if not claim_document(entry, self.claimed):
+            return False
+        _, live, _ = projection(entry, self.active, {})
+        if "survivors" not in entry:
+            entry.update(live=live, pageWords=sum(map(len, live.values())))
+        return True
+
+    def book(self, project, prior=None):
+        self.books[project["id"]] = project
+        chapters = project["chapters"]
+        changed = project.pop("settled", False)
+        for c in chapters:
+            if claim_document(c, self.claimed):
+                changed = True
+        if "frozen" not in project or not any("tokens" in c for c in chapters):
+            return changed
+        # Only changed historical claims need the original closing snapshots.
+        def historical_runs(book):
+            for c in book["chapters"]:
+                for index, (key, start) in c.get("ids", {}).items():
+                    run = c["origins"][int(index)]
+                    if len(run) == 4 and run[3] != self.active:
+                        yield run[3], key, start, start + run[1] - run[0]
+
+        original = project.get("bank", {})
+        runs = list(historical_runs(project))
+        if (not changed and prior and self.active and original == prior.get("bank", {})
+                and prior.get("credit", {}).get("date") == self.active and runs == list(historical_runs(prior))):
+            return False
+        bank = {}
+        for date, key, start, end in runs:
+            offsets = self.survivors(date).get(key, ())
+            left, right = bisect_left(offsets, start), bisect_left(offsets, end)
+            if right > left:
+                bank.setdefault(key, []).extend(offsets[left:right])
+        for offsets in bank.values():
+            offsets.sort()
+        if bank != original:
+            changed = True
+            project["bank"] = bank
+        eligible = {key: set(offsets) for key, offsets in bank.items()}
+        # The bank follows a moved word. Historical activity stays with
+        # the manuscript credited by the accepted page at the close.
+        day = project.get("credit", {}).get("date")
+        share = self.shares(day).get(project["id"], 0) if day and day != self.active else 0
+        activity, total = {}, 0
+        for c in chapters:
+            if "tokens" not in c:
+                continue
+            credit = c.get("credit", {})
+            historical = day if self.active != day and credit.get("live") else None
+            written, live, attributed = projection(c, self.active, eligible, historical, share - total)
+            amount = min(c.get("frozen", 0) + written, 10**7)
+            if amount != c.get("written", 0):
+                changed = True
+                c["written"] = amount
+            if not credit or credit.get("date") != day:
+                continue
+            for key, n in attributed.items():
+                activity[key] = activity.get(key, 0) + n
+            n = sum(map(len, live.values()))
+            total += n
+            words = min(n + credit.get("base", 0), 10**7)
+            if live != credit.get("live", {}) or credit["words"] != words:
+                changed = True
+                credit.update(live=live, words=words)
+        if changed:
+            for c in chapters:
+                credit = c.get("credit", {})
+                if credit and credit.get("date") == project.get("credit", {}).get("date"):
+                    n = credit.get("baseActivity", credit.get("base", 0)) + activity.get(c["id"], 0)
+                    if "activity" in credit or n != credit["words"]:
+                        credit["activity"] = min(n, 10**7)
+            net = sum(max(0, c.get("written", 0) - c.get("frozen", 0)) for c in chapters)
+            project["written"] = min(10**7, project["frozen"] + net)
+            credit = project.get("credit", {})
+            if credit:
+                credit["words"] = min(credit.get("base", 0) + total, 10**7)
+        return changed
+
+    def daily(self, entry, previous, changed, *, importing=False):
+        if previous and "survivors" in previous:
+            # A rollback may change prose, never the closed day's history.
+            text = ("text", "title", "origins", "ids", "tokens")
+            protected = {k: v for k, v in previous.items() if k not in text}
+            protected.update((k, entry[k]) for k in text if k in entry)
+            changed = changed or protected != entry
+            entry.clear()
+            entry.update(protected)
+            return changed
+        books = {key: n for key, p in self.books.items() if (n := daily_projection(p, entry["date"]))}
+        legacy = entry.get("manuscripts", {}).get("legacy", 0) if "origins" in entry else entry["projectWords"]
+        if legacy:
+            books["legacy"] = legacy
+        if books != entry.get("manuscripts", {}) and ("origins" in entry or books.keys() - {"legacy"}):
+            changed = True
+            entry["manuscripts"] = books
+        if books and not legacy and not entry["text"]:
+            entry.update(origins=[], tokens="")
+        if changed and "origins" in entry:
+            entry["projectWords"] = min(sum(books.values()), 10**7)
+            count = entry.get("pageWords", 0) + entry.get("floor", 0) + entry["projectWords"] - legacy
+            if not importing:
+                # Live Markdown may still be waiting to confirm the peak.
+                count = min(count, entry["peakWords"])
+            peak = (previous or {}).get("peakWords", 0)
+            entry["peakWords"] = integer(max(peak, count), 10**7)
+            if count < entry["goal"]:
+                entry.update(completedAt=None, timeTo750Ms=None)
+                entry.pop("breaksAtGoal", None)
+                entry.update((k, previous[k]) for k in ("completedAt", "timeTo750Ms", "breaksAtGoal")
+                             if previous and k in previous)
+            elif entry["completedAt"] is None and peak < entry["goal"]:
+                entry.update(completedAt=int(time.time() * 1000), timeTo750Ms=entry["activeMs"], breaksAtGoal=entry["breaks"])
+        if "survivors" in entry:
+            frozen = closing_words(entry, self.books.values())
+            changed = changed or frozen != entry["survivors"]
+            entry["survivors"] = frozen
+        return changed
+
+
+def settle_save(db, entry, previous, project=None, current=None, repaired=False):
+    if not (entry and ("tokens" in entry or previous and "survivors" in previous) or
+            project and (project.get("settled") or any("tokens" in c for c in project["chapters"]))):
+        return False
+    day = entry["date"] if entry else date.today().isoformat()
+    closed = (previous and "survivors" in previous) if entry else db.execute(
+        "SELECT 1 FROM entries WHERE day=? AND json_type(body,'$.survivors')='object'", (day,)).fetchone()
+    # An old tab finishing a sealed date is not itself a clock change.
+    close_days(db, date.today().isoformat() if closed else day)
+    active = None if closed else day
+    owner = Ownership(db, {day} if entry else set(), {project["id"]} if project else set(), active)
+    changed = bool(entry and owner.page(entry))
+    adjusted = bool(project and owner.book(project, current))
+    if entry:
+        changed = owner.daily(entry, previous, changed or repaired)
+    return changed or adjusted
+
+
+def earned_data(raw):
+    if not isinstance(raw, dict) or len(raw) > 256:
+        raise ValueError("Invalid badges")
+    for key, day in raw.items():
+        if not re.fullmatch("[a-z][a-z0-9-]{0,63}", key):
+            raise ValueError("Invalid badge key")
+        checked_day(day)
+    return raw
+
+
+def uncredited(text):
+    end = len(text.encode("utf-16-le")) // 2
+    return {"origins": [[0, end, "pasted"]] if end else [], "tokens": ""}
+
+
+def save_entry(raw, day=None, *, stored=False):
+    if not isinstance(raw, dict) or not stored and "revision" not in raw:
+        raise ValueError("Missing revision")
+    try:
+        return entry_data(raw, day), False
+    except ValueError:
+        # Revalidate the page independently. Keep bad credit out of the
+        # archive and never infer typing from text with missing provenance.
+        fields = ("date", "text", "title", "revision", "updatedAt", "goal", "activeMs", "startedAt", "breaks")
+        page = entry_data({k: raw[k] for k in fields if k in raw}, day)
+        return dict(page, **uncredited(page["text"])), True
+
+
+def stored_entry(body):
+    return save_entry(json.loads(body, parse_constant=invalid_constant), stored=True)[0]
+
+
+def manuscript_totals(value):
+    if not isinstance(value, dict):
+        raise ValueError("Invalid manuscript totals")
+    for key, count in value.items():
+        if key != "legacy":
+            checked_id(key)
+        integer(count, 10**7, 1)
+    return value
+
+
 def entry_data(raw, day=None):
     """Keep only the supported fields and reject ambiguous or lossy inputs."""
     if not isinstance(raw, dict):
@@ -95,20 +643,21 @@ def entry_data(raw, day=None):
             return None
         return integer(value, maximum)
 
-    timeline = raw.get("timeline", [])
-    if not isinstance(timeline, list) or len(timeline) > 5000:
-        raise ValueError("Invalid timeline")
-    for pair in timeline:
-        if not isinstance(pair, list) or len(pair) != 2:
-            raise ValueError("Expected a time and word count")
-        integer(pair[0], MAX_TIMESTAMP)
-        integer(pair[1], 10**7)
+    def timeline(points):
+        if not isinstance(points, list) or len(points) > 5000:
+            raise ValueError("Invalid timeline")
+        for pair in points:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("Expected a time and word count")
+            integer(pair[0], MAX_TIMESTAMP)
+            integer(pair[1], 10**7)
+        return points
 
     entry = {
         "date": day, "text": text, **metadata(raw),
         "goal": integer(raw.get("goal", 750), 100000, 1),
         "projectWords": number("projectWords", 10**7),
-        "timeline": timeline,
+        "timeline": timeline(raw.get("timeline", [])),
         "activeMs": number("activeMs", MAX_DURATION),
         "breaks": number("breaks", 10**9),
         "completedAt": number("completedAt", MAX_TIMESTAMP, None),
@@ -116,15 +665,24 @@ def entry_data(raw, day=None):
         "startedAt": number("startedAt", MAX_TIMESTAMP, None),
         "peakWords": number("peakWords", 10**7),
     }
+    text_origins(raw, entry)
+    for key in ("survivors", "live"):
+        if key in raw:
+            entry[key] = word_offsets(raw[key])
+    text_ranges(raw, entry, "typed", "importRanges")
+    if "manuscripts" in raw:
+        entry["manuscripts"] = manuscript_totals(raw["manuscripts"])
     if "title" in raw:
         entry["title"] = title(raw)
+    if "badgeActiveMs" in raw:
+        entry["badgeActiveMs"] = number("badgeActiveMs", MAX_DURATION)
     if "breaksAtGoal" in raw:
         entry["breaksAtGoal"] = number("breaksAtGoal", 10**9)
-    for key in ("journalBulk", "projectDeficit", "legacyCredit", "entered", "projectEntered"):
+    for key in ("badgeTimeline", "sessionTimeline"):
         if key in raw:
-            entry[key] = number(key, 10**7)
-    if "projectGrowth" in raw:
-        entry["projectGrowth"] = integer(raw["projectGrowth"], 10**7, -10**7)
+            entry[key] = timeline(raw[key])
+    counts(raw, entry, ("floor", "pageWords", "journalBulk", "projectDeficit", "legacyCredit", "entered", "projectEntered",
+                        "nonWriting", "projectNonWriting", "badgePeak"), ("projectGrowth", "projectEdits", "journalEdits"))
     return entry
 
 
@@ -141,15 +699,45 @@ def title(raw, key="title"):
     return value
 
 
+def chapter_ids(ids, chapter_id):
+    if not isinstance(ids, list) or len(ids) > 10000 or any(checked_id(key) == chapter_id for key in ids):
+        raise ValueError("Invalid chapter IDs")
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate chapter ID")
+    return ids
+
+
+def split_info(split, chapter_id):
+    if not isinstance(split, dict) or split.get("from") == chapter_id:
+        raise ValueError("Invalid chapter split")
+    info = {
+        "from": checked_id(split.get("from")), "date": checked_day(split.get("date")),
+        "at": integer(split.get("at"), MAX_TIMESTAMP),
+        "before": integer(split.get("before"), 10**7),
+        "words": integer(split.get("words"), 10**7),
+    }
+    if "midWord" in split:
+        if type(split["midWord"]) is not bool:
+            raise ValueError("Invalid split boundary")
+        info["midWord"] = split["midWord"]
+    return info
+
+
+def counts(raw, doc, positive, signed=()):
+    for key in (*positive, *signed):
+        if key in raw:
+            doc[key] = integer(raw[key], 10**7, -10**7 if key in signed else 0)
+
+
 def credit_data(raw):
     if not isinstance(raw, dict):
         raise ValueError("Invalid manuscript credit")
     credit = {"date": checked_day(raw.get("date")), "words": integer(raw.get("words"), 10**7)}
-    for key in ("removed", "pasted", "cut", "entered"):
-        if key in raw:
-            credit[key] = integer(raw[key], 10**7)
-    if "growth" in raw:
-        credit["growth"] = integer(raw["growth"], 10**7, -10**7)
+    if "live" in raw:
+        credit["live"] = word_offsets(raw["live"])
+    counts(raw, credit, ("base", "baseActivity", "activity", "removed", "pasted", "cut", "entered", "imported",
+                         "remainingImport", "joinedCuts", "joinedRewrites", "chapterEntered", "nonWriting", "pastNonWriting"),
+           ("growth", "editGrowth", "chapterGrowth", "movedEntered", "movedGrowth"))
     for key, prefix, length in (("marks", "", 0), ("clipboard", "[0-9a-f]{16}:", 17)):
         if key in raw:
             value = raw[key]
@@ -159,7 +747,21 @@ def credit_data(raw):
     return credit
 
 
-def project_data(raw, project_id=None):
+def with_chapter(project, retired):
+    # Older stores allowed empty manuscripts. Pick the same stable UUID on
+    # both platforms without writing a new revision just for opening a book.
+    if project["chapters"] == []:
+        key = project["id"]
+        # The retired IDs still matter if repair dropped their counters.
+        rows = retired[:10000] if isinstance(retired, list) else []
+        removed = {c["id"] for c in rows if isinstance(c, dict) and isinstance(c.get("id"), str)}
+        while key in removed:
+            key = f"{(int(key[:4], 16) + 1) % 65536:04x}" + key[4:]
+        project["chapters"] = [{"id": key, "title": "", "text": ""}]
+    return project
+
+
+def project_data(raw, project_id=None, *, stored=False):
     if not isinstance(raw, dict):
         raise ValueError("Expected project")
     key = checked_id(raw.get("id"))
@@ -172,6 +774,7 @@ def project_data(raw, project_id=None):
         raise ValueError("Invalid chapters")
     seen = set()
     clean = []
+    repaired = False
     size = 0
     for chapter in chapters:
         if not isinstance(chapter, dict) or not isinstance(chapter.get("text"), str):
@@ -184,21 +787,56 @@ def project_data(raw, project_id=None):
         if size > PROJECT_LIMIT:
             raise ValueError("Manuscript too long")
         clean_chapter = {"id": chapter_id, "title": title(chapter), "text": chapter["text"]}
-        if "written" in chapter:
-            # Preserve legacy chapters with negative balances when reading backups.
-            clean_chapter["written"] = integer(chapter["written"], 10**7, -10**7)
-        if "credit" in chapter:
-            clean_chapter["credit"] = credit_data(chapter["credit"])
-        clean.append(clean_chapter)
+        if "split" in chapter:
+            clean_chapter["split"] = split_info(chapter["split"], chapter_id)
+        if "joinedIds" in chapter:
+            clean_chapter["joinedIds"] = chapter_ids(chapter["joinedIds"], chapter_id)
+        try:
+            fields = clean_chapter.copy()
+            text_origins(chapter, fields, chapter=True)
+            text_ranges(chapter, fields, "typed", "writing", "importRanges")
+            if "frozen" in chapter:
+                fields["frozen"] = integer(chapter["frozen"], 10**7)
+            if "written" in chapter:
+                # Preserve legacy chapters with negative balances when reading backups.
+                fields["written"] = integer(chapter["written"], 10**7, -10**7)
+            if "startedHere" in chapter:
+                if type(chapter["startedHere"]) is not bool:
+                    raise ValueError("Invalid chapter origin")
+                fields["startedHere"] = chapter["startedHere"]
+            if "firstPaste" in chapter:
+                paste = chapter["firstPaste"]
+                if not isinstance(paste, dict):
+                    raise ValueError("Invalid chapter origin")
+                fields["firstPaste"] = {
+                    "date": checked_day(paste.get("date")), "words": integer(paste.get("words"), 10**7),
+                }
+            if "credit" in chapter:
+                fields["credit"] = credit_data(chapter["credit"])
+        except ValueError:
+            if project_id is None and not stored:
+                raise
+            repaired = True
+            fields = dict(clean_chapter, **uncredited(chapter["text"]))
+        clean.append(fields)
+    if any("split" in c and c["split"]["from"] not in seen for c in clean):
+        raise ValueError("A split needs both chapters")
     project = {
         "id": key, "title": title(raw), "kind": raw["kind"], **metadata(raw),
         "chapters": clean, "archived": raw["archived"],
     }
-    if "removedChapters" in raw:
-        removed = raw["removedChapters"]
+    if "target" in raw:
+        target = raw["target"]
+        if not isinstance(target, dict) or target.get("mode") not in ("atLeast", "atMost"):
+            raise ValueError("Invalid project target")
+        project["target"] = {"words": integer(target.get("words"), 10**7, 1), "mode": target["mode"]}
+        if "deadline" in target:
+            project["target"]["deadline"] = checked_day(target["deadline"])
+
+    def removed_chapters(removed):
         if not isinstance(removed, list) or len(removed) > 10000:
             raise ValueError("Invalid removed chapters")
-        project["removedChapters"] = []
+        result = []
         for chapter in removed:
             if not isinstance(chapter, dict):
                 raise ValueError("Invalid removed chapter")
@@ -206,15 +844,122 @@ def project_data(raw, project_id=None):
             if chapter_id in seen:
                 raise ValueError("Duplicate chapter ID")
             seen.add(chapter_id)
-            project["removedChapters"].append({
+            result.append({
                 "id": chapter_id, "written": integer(chapter.get("written"), 10**7),
                 "credit": credit_data(chapter.get("credit")),
             })
-    if "credit" in raw:
-        project["credit"] = credit_data(raw["credit"])
-    if "written" in raw:
-        project["written"] = integer(raw["written"], 10**7)
-    return project
+        return result
+
+    def legacy_floors(floors):
+        if not isinstance(floors, dict):
+            raise ValueError("Invalid migrated chapter totals")
+        # A version can bring a previously joined or removed chapter back.
+        return {checked_id(key): credit_data(value) for key, value in floors.items()}
+
+    def words(value):
+        return integer(value, 10**7)
+
+    # Damage to one ledger must not discard the manuscript's migration marker.
+    for field, validate in (("removedChapters", removed_chapters), ("credit", credit_data), ("bank", word_offsets),
+                            ("legacyFloors", legacy_floors), ("written", words), ("frozen", words)):
+        if field in raw:
+            try:
+                project[field] = validate(raw[field])
+            except ValueError:
+                if project_id is None and not stored:
+                    raise
+                repaired = True
+    if repaired and not stored:
+        project["settled"] = True
+    return with_chapter(project, raw.get("removedChapters"))
+
+
+def draft_words(source, day):
+    credit = source.get("credit")
+    if not credit or credit["date"] != day:
+        return None
+    if "frozen" in source or isinstance(source.get("origins"), list):
+        return credit["words"]
+    if "chapters" not in source and "chapterEntered" in credit and "chapterGrowth" in credit:
+        return max(0, min(credit["chapterEntered"], credit["chapterGrowth"]))
+    entered = credit.get("entered", credit["words"]) - credit.get("nonWriting", 0)
+    return max(0, min(credit["words"], entered))
+
+
+def draft_ledger(chapter, day):
+    credit = chapter.get("credit", {})
+    if credit.get("date") != day:
+        return {}
+    if isinstance(chapter.get("origins"), list) or "entered" not in credit or "growth" not in credit:
+        ledger = {"chapterWords": draft_words(chapter, day)}
+        if "activity" in credit:
+            ledger["activity"] = credit["activity"]
+        return ledger
+    ledger = {key: credit[key] for key in ("entered", "growth", *DRAFT_ADJUSTMENTS) if key in credit}
+    # Translate old split and join snapshots to offsets from the one ledger.
+    if ("chapterEntered" in credit and "chapterGrowth" in credit and
+            "movedEntered" not in credit and "movedGrowth" not in credit):
+        entered = credit["entered"] - credit.get("nonWriting", 0) - credit["chapterEntered"]
+        growth = credit["growth"] - credit["chapterGrowth"]
+        if max(abs(entered), abs(growth)) > 10**7:
+            ledger["chapterWords"] = draft_words(chapter, day)
+        else:
+            if entered:
+                ledger["movedEntered"] = entered
+            if growth:
+                ledger["movedGrowth"] = growth
+    return ledger
+
+
+def dated_chapter(project, chapter, day, ledger=None):
+    draft = {
+        "date": day, "projectId": project["id"], "chapterId": chapter["id"],
+        "projectTitle": project["title"], "title": chapter["title"],
+        "text": chapter["text"], "updatedAt": project["updatedAt"],
+    }
+    draft.update(draft_ledger(chapter, day) if ledger is None else ledger)
+    if isinstance(chapter.get("origins"), list):
+        draft["origins"] = chapter["origins"]
+        draft.setdefault("chapterWords", 0)
+    for key in ("ids", "typed", "joinedIds"):
+        if key in chapter:
+            draft[key] = chapter[key]
+    words = draft_words(project, day)
+    if words is not None:
+        draft["projectWords"] = words
+    return draft
+
+
+def moved_boundaries(before, after, edited):
+    # A restored version can undo a split or join without carrying the
+    # forward operation's metadata. Compare each surviving chapter and its
+    # adjacent fragments, so an unrelated edit cannot hide a pure split.
+    shared = {c["id"] for c in before} & {c["id"] for c in after}
+
+    def groups(chapters):
+        result = {}
+        head = None
+        for chapter in chapters:
+            if chapter["id"] in shared:
+                head = chapter["id"]
+                result[head] = []
+            if head:
+                result[head].append(chapter)
+        return result
+
+    def prose(group):
+        return " ".join(SCENE.sub("", "\n".join(c["text"] for c in group)).split())
+
+    previous = groups(before)
+    structural = set()
+    for key, group in groups(after).items():
+        old = previous[key]
+        if len(old) == len(group) or prose(old) != prose(group):
+            continue
+        structural.update(c["id"] for c in group)
+        if any(c["id"] in edited for c in old):
+            structural.discard(key)
+    return structural
 
 
 def day_draft_data(raw):
@@ -225,21 +970,88 @@ def day_draft_data(raw):
     text = raw.get("text")
     if not isinstance(text, str) or len(text.encode("utf-8")) > PROJECT_LIMIT:
         raise ValueError("Invalid chapter text")
-    return {
+    total_only = raw.get("chapterId") == ""
+    draft = {
         "date": checked_day(raw.get("date")),
         "projectId": checked_id(raw.get("projectId")),
-        "chapterId": checked_id(raw.get("chapterId")),
+        "chapterId": "" if total_only else checked_id(raw.get("chapterId")),
         "projectTitle": title(raw, "projectTitle"),
         "title": title(raw),
         "text": text,
         "updatedAt": integer(raw.get("updatedAt"), MAX_TIMESTAMP),
     }
+    text_origins(raw, draft)
+    text_ranges(raw, draft, "typed")
+    if "entered" in raw or "growth" in raw:
+        draft["entered"] = integer(raw.get("entered"), 10**7)
+        draft["growth"] = integer(raw.get("growth"), 10**7, -10**7)
+    counts(raw, draft, ("activity", "projectSize", "joinedCuts", "joinedRewrites", "nonWriting", "remainingImport",
+                        "chapterWords", "projectWords"), ("editGrowth", "movedEntered", "movedGrowth"))
+    if "kind" in raw:
+        removal = "entered" in draft or ("origins" in draft and draft.get("chapterWords") == 0)
+        if raw["kind"] not in ("structure", "removal") or (
+                raw["kind"] == "removal" and (text or not removal or "projectSize" not in draft)):
+            raise ValueError("Invalid draft kind")
+        draft["kind"] = raw["kind"]
+    # Older backups included provenance on each side of a split.
+    if "split" in raw:
+        draft["split"] = split_info(raw["split"], draft["chapterId"])
+    for field in ("splitIds", "joinedIds"):
+        if field in raw:
+            draft[field] = chapter_ids(raw[field], draft["chapterId"])
+    if "chapterOrder" in raw:
+        draft["chapterOrder"] = chapter_ids(raw["chapterOrder"], "")
+    if total_only and (not draft.get("projectWords") or text or draft["title"] or
+                       draft.keys() - {"date", "projectId", "projectTitle", "chapterId", "title", "text",
+                                       "updatedAt", "projectWords"}):
+        raise ValueError("Invalid manuscript total")
+    return draft
+
+
+def stored_draft(raw):
+    try:
+        return day_draft_data(raw)
+    except ValueError:
+        if not isinstance(raw, dict):
+            raise
+        # Recheck the actual writing, identity and structural links. A
+        # malformed ledger must not imply that the writer typed the draft.
+        fields = ("date", "projectId", "chapterId", "projectTitle", "title", "text", "updatedAt",
+                  "kind", "split", "splitIds", "joinedIds", "chapterOrder")
+        draft = {k: raw[k] for k in fields if k in raw}
+        if draft.get("chapterId") == "":
+            # A legacy total has no prose. Validate its shape before
+            # dropping the unusable counter and the empty row with it.
+            day_draft_data(dict(draft, projectWords=1))
+            return None
+        if isinstance(draft.get("text"), str):
+            draft.update(origins=uncredited(draft["text"])["origins"], chapterWords=0)
+        if draft.get("kind") == "removal":
+            draft["projectSize"] = 0
+        return day_draft_data(draft)
 
 
 def saved_version(document):
     document["updatedAt"] = int(time.time() * 1000)
-    document["revision"] += 1
+    document["revision"] = integer(document["revision"] + 1, MAX_REVISION)
     return dumps(document)
+
+
+def replay(db, key, raw, current, activity=None):
+    # The last successful PUT is enough. A newer revision of either
+    # document is a real conflict, even if the save ID matches.
+    token = raw.get("saveId")
+    if not current or current["revision"] != raw["revision"] + 1 or not isinstance(token, str):
+        return False
+    if "activity" in raw and (not activity or activity["revision"] != raw["activity"]["revision"] + 1):
+        return False
+    return db.execute("SELECT 1 FROM settings WHERE name=? AND value=?", ("save:" + key, token)).fetchone()
+
+
+def remember_save(db, key, raw):
+    token = raw.get("saveId")
+    if isinstance(token, str) and UUID4.fullmatch(token):
+        db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", ("save:" + key, token))
 
 
 def stale(document, current):
@@ -250,13 +1062,14 @@ class GoalChanged(ValueError):
     pass
 
 
-class DifferentJournal(Exception):
-    pass
+class DifferentJournal(ValueError):
+    """Reject the request, including a pending Spotify sign-in, if the journal changed."""
 
 
 def placeholder(entry):
-    empty = ("text", "title", "projectWords", "journalBulk", "projectDeficit", "timeline", "activeMs",
-             "breaks", "peakWords", "legacyCredit", "entered", "projectEntered", "projectGrowth")
+    empty = ("text", "title", "floor", "manuscripts", "projectWords", "journalBulk", "projectDeficit", "timeline", "activeMs",
+             "breaks", "peakWords", "legacyCredit", "entered", "projectEntered", "projectGrowth", "projectEdits", "journalEdits",
+             "nonWriting", "projectNonWriting", "badgePeak", "badgeTimeline", "sessionTimeline", "badgeActiveMs")
     absent = ("startedAt", "completedAt", "timeTo750Ms", "breaksAtGoal")
     return not any(entry.get(k) for k in empty) and all(entry.get(k) is None for k in absent)
 
@@ -269,28 +1082,164 @@ def file_info(path, *, follow=False):
         return None
 
 
+# Each backup section has the same validator as its import. The database
+# keys must agree with the keys in the JSON even when integrity_check passes.
+BACKUP_SECTIONS = {
+    "entries": ("journal entry", entry_data, ("date",), "SELECT day,body FROM entries ORDER BY day"),
+    "projects": ("manuscript", project_data, ("id",), "SELECT id,body FROM projects"),
+    "dayDrafts": ("dated manuscript draft", day_draft_data, ("date", "projectId", "chapterId"),
+                  "SELECT day,projectId,chapterId,body FROM day_drafts ORDER BY day,projectId,rowid"),
+    "revisions": ("entry revision", entry_data, ("date", "revision"),
+                  "SELECT day,revision,body FROM revisions ORDER BY day,revision"),
+    "projectRevisions": ("manuscript revision", project_data, ("id", "revision"),
+                         "SELECT id,revision,body FROM project_revisions ORDER BY id,revision"),
+}
+
+
+class BackupDamage(Exception):
+    def __init__(self, label):
+        super().__init__(f"The {label} is damaged.")
+        self.label = label
+        self.warning = f"{self} Wordhoard kept your earlier backups."
+
+
+@contextmanager
+def checking_backup(label):
+    try:
+        yield
+    except (ValueError, TypeError, RecursionError, DamagedText):
+        raise BackupDamage(label) from None
+
+
+def backup_document(section, raw, *, stored=False):
+    _, validate, fields, _ = BACKUP_SECTIONS[section]
+    if not stored:
+        doc = validate(raw)
+    elif validate is entry_data:
+        doc, _ = save_entry(raw, stored=True)
+    elif validate is project_data:
+        doc = project_data(raw, stored=True)
+    else:
+        doc = stored_draft(raw)
+    # Early journal entries could lack timestamps. Manuscripts and archived
+    # versions always had both stamps. An early entry can be archived as zero.
+    if stored and section == "entries" and ("revision" in raw) != ("updatedAt" in raw):
+        raise ValueError("Missing version")
+    if section in ("revisions", "projectRevisions") or stored and section == "projects":
+        if "revision" not in raw or "updatedAt" not in raw or (section != "revisions" and not doc["revision"]):
+            raise ValueError("Missing version")
+    return tuple(raw[field] for field in fields), doc
+
+
+def backup_rows(db, section):
+    label, _, _, query = BACKUP_SECTIONS[section]
+    with checking_backup(label):
+        for *keys, body in db.execute(query):
+            if not isinstance(body, str):
+                raise ValueError("Expected JSON text")
+            raw = json.loads(body, parse_constant=invalid_constant)
+            identity, doc = backup_document(section, raw, stored=True)
+            if identity != tuple(keys):
+                raise ValueError("Mismatched document ID")
+            # Both backup formats must use the validated, repaired fields.
+            # In particular, never forward an old response or save ID.
+            if doc is not None:
+                yield doc
+
+
+def valid_snapshot(path):
+    # A truncated file, a folder or a well-formed but unusable backup must
+    # never suppress today's copy or count as the last known good one.
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        with path.open(encoding="utf-8") as file:
+            data = json.load(file, parse_constant=invalid_constant)
+        if not isinstance(data, dict) or "entries" not in data:
+            return False
+        if not (data["entries"] or data.get("projects") or data.get("dayDrafts")):
+            return False
+        version = integer(data.get("version", 1), 2, 1)
+        if version == 1 and data.keys() & {"goal", "revisions", "projectRevisions"}:
+            return False
+        earned_data(data.get("earned", {}))
+        if "goal" in data:
+            integer(data["goal"], 100000, 1)
+        parents = {}
+        for section in BACKUP_SECTIONS:
+            records = data.get(section, [])
+            if not isinstance(records, list):
+                return False
+            seen = set()
+            for raw in records:
+                identity, doc = backup_document(section, raw)
+                # Older imports take the first duplicate. Dated drafts
+                # follow the same rule even in version 2.
+                if version == 1 or section == "dayDrafts":
+                    continue
+                if identity in seen:
+                    return False
+                seen.add(identity)
+                if len(identity) == 1:
+                    parents[identity[0]] = max(1, doc["revision"])
+                elif len(identity) == 2 and identity[1] >= parents.get(identity[0], 0):
+                    return False
+        return True
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
+def snapshot_stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def keep_damaged(path):
+    path.rename(path.with_name(f"{path.name}.damaged-{uuid4()}"))
+
+
 def backup_files(folder):
     if file_info(folder) is None:
         return []
     return sorted(p for p in folder.iterdir() if re.fullmatch(DAY + r"\.json", p.name))
 
 
+def snapshot_sequence(path):
+    # The first JSON field travels with a renamed or copied snapshot. Read
+    # only its header, even when the journal contains years of writing.
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return 0
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
+            marker = re.match(rb'\{"snapshotSequence":([0-9]{1,16}),', file.read(40))
+    except OSError:
+        # Keep inaccessible copies out of rotation.
+        return None
+    return int(marker[1]) if marker else 0
+
+
+def latest_backup(folder):
+    # With no sequence markers, retain the original filename advice.
+    return max(((snapshot_sequence(p) or 0, p) for p in backup_files(folder)), default=(0, None))
+
+
 def existing_journal(path):
     info = file_info(path)
     if info is None:
-        copies = backup_files(path.parent / "backups")
+        _, newest = latest_backup(path.parent / "backups")
         sidecars = ("-wal", "-shm", "-journal")
-        if not copies and not any(file_info(path.with_name(path.name + suffix)) for suffix in sidecars):
+        if not newest and not any(file_info(path.with_name(path.name + suffix)) for suffix in sidecars):
             return False
         # Another launch may have published the journal and started a write.
         info = file_info(path)
         if info is None:
-            hint = f"Newest backup is backups/{copies[-1].name}." if copies else "Keep the SQLite temporary files."
+            hint = f"Newest backup is backups/{newest.name}." if newest else "Keep the SQLite temporary files."
             raise ValueError(f"Missing journal.sqlite3 in {path.parent}. {hint} Restore the journal before restarting.")
     if stat.S_ISLNK(info.st_mode):
         raise PermissionError("The journal database cannot be a symbolic link")
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
         raise ValueError(f"The journal at {path} is empty or is not a regular file.")
+    if not info.st_mode & stat.S_IWUSR:
+        raise ReadOnlyJournal()
     return True
 
 
@@ -331,18 +1280,18 @@ def check_journal_schema(db, path, *, opening=True):
     if opening:
         for day, body in db.execute("SELECT day,body FROM entries"):
             try:
-                if not isinstance(body, str) or entry_data(json.loads(body))["date"] != day:
+                if not isinstance(body, str) or stored_entry(body)["date"] != day:
                     raise error
             except (ValueError, RecursionError):
                 raise error from None
 
 
 class Journal:
-    def __init__(self, home, moved=False, *, public=None):
+    def __init__(self, home, *, public=None):
+        self._verified_snapshot = None
+        self._snapshot_failure = None
         self.imports = {}
         self.import_lock = threading.Lock()
-        self._moved = moved
-        self._notice_lock = threading.Lock()
         # A dangling link, even above a new directory, is not a fresh install.
         ancestor = home
         while file_info(ancestor) is None:
@@ -382,7 +1331,7 @@ class Journal:
             if existing:
                 check_journal_schema(db, path)
                 path.chmod(0o600)
-            db.executescript("""
+            db.executescript(f"""
                 CREATE TABLE IF NOT EXISTS entries (
                     day TEXT PRIMARY KEY, body TEXT NOT NULL
                 );
@@ -404,6 +1353,10 @@ class Journal:
                     id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
                     PRIMARY KEY (id,revision)
                 );
+                CREATE INDEX IF NOT EXISTS open_credit_days ON entries(day) WHERE {OPEN_DAY};
+                CREATE INDEX IF NOT EXISTS page_origins ON entries(day,
+                    json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins')))
+                    WHERE json_type(body,'$.ids')='object';
                 CREATE INDEX IF NOT EXISTS revisions_time
                     ON revisions(day,revision,json_extract(body,'$.updatedAt'));
                 CREATE INDEX IF NOT EXISTS project_revisions_time
@@ -433,12 +1386,17 @@ class Journal:
         with self.reader():
             return {"app": "wordhoard", "journalId": self.journal_id}
 
-    def connect(self, path=None, *, check_same_thread=True):
+    def connect(self, path=None, *, check_same_thread=True, writing=False):
         # A missing path during a later save must never create another database.
         path = path or self.path
-        if path.is_symlink():
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
             raise PermissionError("The journal database cannot be a symbolic link")
-        return sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15, check_same_thread=check_same_thread)
+        if writing and not mode & stat.S_IWUSR:
+            raise ReadOnlyJournal()
+        db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15, check_same_thread=check_same_thread)
+        db.text_factory = stored_text
+        return db
 
     @staticmethod
     def configured_goal(db):
@@ -455,22 +1413,38 @@ class Journal:
 
     @contextmanager
     def writer(self):
-        with closing(self.connect()) as db, db:
+        with closing(self.connect(writing=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             check_journal_schema(db, self.path, opening=False)
             self.check_identity(db)
             yield db
 
-    def settings(self, include_notice=False):
+    def settings(self):
         with self.reader() as db:
             goal = self.configured_goal(db)
+            earned = self.earned(db)
         result = {"goal": goal} if goal is not None else {}
-        if include_notice:
-            with self._notice_lock:
-                if self._moved:
-                    result["moved"] = True
-                    self._moved = False
+        if earned:
+            result["earned"] = earned
         return result
+
+    @staticmethod
+    def earned(db):
+        rows = db.execute("SELECT substr(name,7),value FROM settings WHERE name GLOB 'badge:*'")
+        return earned_data(dict(rows))
+
+    @staticmethod
+    def add_badges(db, earned, table="settings"):
+        # The first date survives a concurrent writer, a recount or a restore.
+        db.executemany(f"INSERT OR IGNORE INTO {table}(name,value) VALUES (?,?)",
+                       (("badge:" + key, day) for key, day in earned_data(earned).items()))
+
+    def save_badges(self, raw):
+        if not isinstance(raw, dict):
+            raise ValueError("Expected badges")
+        with self.writer() as db:
+            self.add_badges(db, raw.get("earned"))
+            return {"earned": self.earned(db)}
 
     def changed_goal(self, db, raw, entry, current):
         # A blank day has no revision to invalidate when another window sets a goal.
@@ -484,6 +1458,7 @@ class Journal:
         if not isinstance(raw, dict):
             raise ValueError("Expected settings")
         goal = integer(raw.get("goal"), 100000, 1)
+        notice = {}
         dated = "date" in raw or "revision" in raw
         day = checked_day(raw.get("date")) if dated else date.today().isoformat()
         revision = integer(raw.get("revision"), MAX_REVISION) if dated else 0
@@ -491,15 +1466,15 @@ class Journal:
             entry = self.current_entry(db, day)
             if revision != (entry["revision"] if entry else 0):
                 return 409, {"entry": entry}
-            if entry and entry["goal"] != goal:
-                self.snapshot(db)
+            if entry and "survivors" not in entry and entry["goal"] != goal:
+                notice = self.snapshot(db)
                 # A peak may still earn the new goal, but its timing is unknown.
                 previous = entry
                 entry = dict(entry, goal=goal, completedAt=None, timeTo750Ms=None)
                 entry.pop("breaksAtGoal", None)
                 self.write_entry(db, entry, previous)
             db.execute("INSERT OR REPLACE INTO settings (name,value) VALUES ('goal',?)", (goal,))
-        return 200, {"goal": goal, "entry": entry} if dated else {"goal": goal}
+        return 200, {"goal": goal, "entry": entry, **notice} if dated else {"goal": goal, **notice}
 
     def history(self, key, selection, project=False):
         table, column = ("project_revisions", "id") if project else ("revisions", "day")
@@ -514,8 +1489,8 @@ class Journal:
             rows = db.execute(sql + " AND revision=?", (key, selection)) if selection else db.execute(
                 sql + " ORDER BY revision DESC", (key,))
             if project:
-                return {"projects": [json.loads(body) for (body,) in rows]}
-            return {"entries": [entry_data(json.loads(body)) for (body,) in rows]}
+                return {"projects": [project_data(json.loads(body), key, stored=True) for (body,) in rows]}
+            return {"entries": [stored_entry(body) for (body,) in rows]}
 
     def read(self, day=None, selection=None):
         if day is not None:
@@ -527,42 +1502,64 @@ class Journal:
     def all_entries(db):
         rows = db.execute("SELECT body FROM entries ORDER BY day DESC")
         # Older journals have no timeline, project credit or custom goal.
-        return [entry_data(json.loads(body)) for (body,) in rows]
+        return [stored_entry(body) for (body,) in rows]
 
     def projects(self, project_id=None, selection=None):
         if project_id is not None:
             return self.history(checked_id(project_id), selection, project=True)
         with self.reader() as db:
-            return {"projects": self.all_projects(db)}
-
-    @staticmethod
-    def all_projects(db):
-        projects = [json.loads(body) for (body,) in db.execute("SELECT body FROM projects")]
-        projects.sort(key=lambda project: project["updatedAt"], reverse=True)
-        return projects
+            result = {"projects": []}
+            for key, body in db.execute("SELECT id,body FROM projects"):
+                raw = json.loads(body)
+                if not isinstance(raw, dict) or raw.get("id") != key:
+                    result["backupWarning"] = "A manuscript has a damaged ID. Wordhoard left it unopened."
+                    continue
+                result["projects"].append(project_data(raw, key, stored=True))
+            result["projects"].sort(key=lambda project: project["updatedAt"], reverse=True)
+            return result
 
     @staticmethod
     def all_drafts(db):
         # A save inserts drafts in manuscript order. Keep that order for ties
         # in history and in backups, which import replays in array order.
-        rows = db.execute("SELECT body FROM day_drafts ORDER BY day,projectId,rowid")
-        return [json.loads(body) for (body,) in rows]
+        return list(backup_rows(db, "dayDrafts"))
+
+    def backup_settings(self, db):
+        settings = {"version": 2}
+        with checking_backup("daily goal"):
+            goal = self.configured_goal(db)
+            if goal is not None:
+                settings["goal"] = integer(goal, 100000, 1)
+        with checking_backup("badge record"):
+            earned = self.earned(db)
+            if earned:
+                settings["earned"] = earned
+        return settings
 
     def backup(self):
         # A concurrent save must appear in every section or in none of them.
         with self.reader() as db:
-            return {"entries": self.all_entries(db), "projects": self.all_projects(db),
-                    "dayDrafts": self.all_drafts(db)}
+            result = self.backup_settings(db)
+            for section in BACKUP_SECTIONS:
+                result[section] = list(backup_rows(db, section))
+            result["entries"].reverse()
+            result["projects"].sort(key=lambda project: project["updatedAt"], reverse=True)
+            for history, documents, key in (("revisions", "entries", "date"), ("projectRevisions", "projects", "id")):
+                parents = {doc[key]: doc["revision"] for doc in result[documents]}
+                if any(row["revision"] >= parents.get(row[key], 0) for row in result[history]):
+                    raise BackupDamage(BACKUP_SECTIONS[history][0])
+            return result
 
     def day_drafts(self, day=None):
         with self.reader() as db:
             if day is None:
                 return {"dayDrafts": self.all_drafts(db)}
             rows = db.execute(
-                "SELECT body FROM day_drafts WHERE day=? ORDER BY projectId,rowid",
+                "SELECT body FROM day_drafts WHERE day=? AND chapterId<>'' AND json_extract(body,'$.kind') IS NOT 'removal' "
+                "ORDER BY projectId,rowid",
                 (checked_day(day),),
             )
-            chapters = [json.loads(body) for (body,) in rows]
+            chapters = [draft for body, in rows if (draft := stored_draft(json.loads(body)))]
             for chapter in chapters:
                 del chapter["date"]
             chapters.sort(key=lambda c: c["updatedAt"])
@@ -575,46 +1572,291 @@ class Journal:
             (draft["date"], draft["projectId"], draft["chapterId"], dumps(draft)),
         )
 
+    def write_drafts(self, db, day, project, current, selected, size, replace, joined):
+        prior = {c["id"]: c for c in current["chapters"]} if current else {}
+        project_id = project["id"]
+        structural = set()
+
+        if replace and current:
+            removed = prior.keys() - {c["id"] for c in project["chapters"]}
+            # Keep a real edit's date even if a later title change replaces the copy.
+            kinds = dict(db.execute("SELECT chapterId,json_extract(body,'$.kind') FROM day_drafts "
+                                    "WHERE day=? AND projectId=? AND json_valid(body)", (day, project_id)))
+            if joined:
+                if removed != {joined} or not selected.issubset(prior):
+                    raise ValueError("Invalid joined chapter")
+                pair = selected | removed
+                # Even an untouched chapter can bring a shared definition
+                # into the survivor. Keep its new text for later references.
+                if pair.isdisjoint(kinds) and not any("]:" in prior[key]["text"] for key in pair):
+                    return
+                if all(kinds.get(key, "absent") is not None for key in pair):
+                    structural.update(selected)
+            else:
+                for c in project["chapters"]:
+                    key = c["id"]
+                    if key in prior and prior[key]["text"] == c["text"]:
+                        structural.add(key)
+                    split = c.get("split")
+                    if key not in prior and split and split["date"] == day:
+                        structural.update((key, split["from"]))
+                edited = {key for key, kind in kinds.items() if kind is None}
+                structural.update(moved_boundaries(current["chapters"], project["chapters"], edited))
+                structural.difference_update(edited)
+            db.executemany("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId=? AND json_valid(body)",
+                           ((day, project_id, key) for key in removed))
+
+        words = draft_words(project, day)
+        modern = "frozen" in project
+        removals = project.get("removedChapters", []) if size is not None and not modern else []
+        if modern and size is not None and not selected:
+            # Modern books have no running deletion balances. A standalone
+            # deletion retires the live credit but keeps any readable draft.
+            removed = prior.keys() - {c["id"] for c in project["chapters"]}
+            removals = [{"id": key} for key in prior if key in removed]
+        # Today's real draft or a zero balance supersedes a restored total.
+        if words is not None and (selected or removals or not words):
+            db.execute("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId='' AND json_valid(body)", (day, project_id))
+        if not selected and size is None:
+            # Older clients sent no removal ledger. Preserve the dated prose
+            # and correct only the balances they actually saved.
+            removed = prior.keys() - {c["id"] for c in project["chapters"]}
+            if removed and words is not None:
+                db.executemany("""
+                    UPDATE day_drafts SET body=json_set(body,'$.chapterWords',0)
+                    WHERE day=? AND projectId=? AND chapterId=? AND json_valid(body)
+                """, ((day, project_id, key) for key in removed))
+                db.execute("""
+                    UPDATE day_drafts SET body=json_set(body,'$.projectWords',?)
+                    WHERE rowid=(SELECT rowid FROM day_drafts WHERE day=? AND projectId=? AND json_valid(body)
+                                 ORDER BY json_extract(body,'$.updatedAt') DESC,rowid DESC LIMIT 1)
+                """, (words, day, project_id))
+            return
+
+        # A deletion keeps the last readable copy, if one exists. Otherwise
+        # record the balance alone. A restored split has already transferred
+        # both balances to the survivor and has no removedChapters counter.
+        for removed in removals:
+            key = removed["id"]
+            ledger = {"chapterWords": 0} if modern else draft_ledger(removed, day)
+            if key not in prior or not modern and "entered" not in ledger:
+                continue
+            row = db.execute("SELECT CASE WHEN json_valid(body) THEN body END FROM day_drafts "
+                             "WHERE day=? AND projectId=? AND chapterId=?",
+                             (day, project_id, key)).fetchone()
+            if row and row[0] is None:
+                continue
+            draft = json.loads(row[0]) if row else {
+                "date": day, "projectId": project_id, "chapterId": key, "kind": "removal",
+                "projectTitle": project["title"], "title": prior[key]["title"], "text": "",
+            }
+            if not row and modern:
+                draft["origins"] = []
+            for name in ("chapterOrder", "chapterWords", "activity", "entered", "growth", *DRAFT_ADJUSTMENTS):
+                draft.pop(name, None)
+            draft.update(ledger, updatedAt=project["updatedAt"], projectSize=size)
+            if words is not None:
+                draft["projectWords"] = words
+            self.write_day_draft(db, draft)
+        for chapter in project["chapters"]:
+            key = chapter["id"]
+            ledger = draft_ledger(chapter, day)
+            # A reference definition can change another chapter's visible word count.
+            if key not in selected:
+                if not ledger or key not in prior:
+                    continue
+                previous = draft_ledger(prior[key], day)
+                if previous == ledger or not previous and ledger == {"chapterWords": 0}:
+                    continue
+            draft = dated_chapter(project, chapter, day, ledger)
+            if key in structural:
+                draft["kind"] = "structure"
+            if size is not None:
+                draft["projectSize"] = size
+                if not ledger and "origins" not in draft:
+                    draft.update(entered=0, growth=0)
+            self.write_day_draft(db, draft)
+
+    def backfill(self, db, current, project, today):
+        # Old drafts saved only the prose. Capture the last available
+        # counters when their dates roll over, without replacing dated text.
+        def day(item):
+            return item.get("credit", {}).get("date")
+
+        book_day = day(current)
+        rolling = book_day and book_day != today and book_day != day(project)
+        dates = {c["id"]: day(c) for c in project["chapters"]}
+        changed = False
+        for chapter in current["chapters"]:
+            date = day(chapter)
+            if not date or date == today:
+                continue
+            if date == dates.get(chapter["id"]) and not (rolling and date == book_day):
+                continue
+            keys = (date, current["id"], chapter["id"])
+            # A damaged historical copy must neither block the new day's
+            # writing nor be overwritten by a reconstructed chapter.
+            row = db.execute("""
+                SELECT CASE WHEN json_valid(body) THEN coalesce(json_type(body,'$.entered'),
+                    json_type(body,'$.chapterWords')) ELSE 'damaged' END FROM day_drafts
+                WHERE day=? AND projectId=? AND chapterId=?
+            """, keys).fetchone()
+            if row and row[0] == "damaged":
+                continue
+            if row is None:
+                # Updating the manuscript total can stamp untouched chapters
+                # too. Don't invent an edit or supersede a deletion's size.
+                credit = chapter["credit"]
+                if isinstance(chapter.get("origins"), list) and not credit["words"] and not credit.get("activity"):
+                    continue
+                self.write_day_draft(db, dated_chapter(current, chapter, date))
+                changed = True
+            elif row[0] is None:
+                db.execute("""
+                    UPDATE day_drafts SET body=json_patch(body,?)
+                    WHERE day=? AND projectId=? AND chapterId=?
+                """, (dumps(draft_ledger(chapter, date)), *keys))
+                changed = True
+            # A legacy import may already have a final chapterWords count
+            # without the zero input that distinguishes it from typed prose.
+            credit = chapter["credit"]
+            if (not chapter.get("written") and not chapter.get("typed") and
+                    credit.get("entered") == 0 and credit.get("growth", 0) > 0):
+                if db.execute("""
+                    UPDATE day_drafts SET body=json_set(body,'$.typed',json_array())
+                    WHERE day=? AND projectId=? AND chapterId=? AND json_type(body,'$.typed') IS NULL
+                """, keys).rowcount:
+                    changed = True
+        if rolling:
+            keys = (book_day, current["id"])
+            words = draft_words(current, book_day)
+            if db.execute("""
+                UPDATE day_drafts SET body=json_set(body,'$.projectWords',?)
+                WHERE day=? AND projectId=? AND json_valid(body) AND json_type(body,'$.projectWords') IS NULL
+            """, (words, *keys)).rowcount:
+                changed = True
+            # Early books may have only a total. An empty chapter key keeps
+            # that credit without dating a chapter the writer never touched.
+            if words and not db.execute(
+                "SELECT 1 FROM day_drafts WHERE day=? AND projectId=? LIMIT 1", keys
+            ).fetchone():
+                self.write_day_draft(db, dated_chapter(current, {"id": "", "title": "", "text": ""}, book_day))
+                changed = True
+        return changed
+
     def snapshot(self, db):
-        """Called inside the write transaction, before the first change."""
+        """Only the first change of the day needs to read the entire journal."""
         folder = self.home / "backups"
         target = folder / (date.today().isoformat() + ".json")
-        if folder.is_symlink() or target.is_symlink():
+        info = file_info(target)
+        if folder.is_symlink() or info and stat.S_ISLNK(info.st_mode):
             raise PermissionError("Journal backups cannot be symbolic links")
-        if target.exists() or not db.execute(
+        if info and (self._verified_snapshot == snapshot_stamp(info) or valid_snapshot(target)):
+            self._verified_snapshot = snapshot_stamp(info)
+            return {}
+        # Give repairs a chance to take effect without copying a damaged
+        # journal again on every autosave. Full exports always retry.
+        if self._snapshot_failure:
+            failed, retry, warning = self._snapshot_failure
+            if failed == target and time.monotonic() < retry:
+                return {"backupWarning": warning}
+            self._snapshot_failure = None
+        if not db.execute(
             "SELECT 1 FROM entries UNION ALL SELECT 1 FROM projects UNION ALL SELECT 1 FROM day_drafts LIMIT 1"
         ).fetchone():
-            return
+            return {}
         folder.mkdir(mode=0o700, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=folder)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                sections = [
-                    ('{"entries":[', "SELECT body FROM entries ORDER BY day"),
-                    ('],"projects":[', "SELECT body FROM projects ORDER BY id"),
-                ]
-                if db.execute("SELECT 1 FROM day_drafts LIMIT 1").fetchone():
-                    sections.append(('],"dayDrafts":[', "SELECT body FROM day_drafts ORDER BY day,projectId,rowid"))
-                for prefix, query in sections:
-                    file.write(prefix)
-                    for i, (body,) in enumerate(db.execute(query)):
-                        if i:
-                            file.write(",")
-                        file.write(body)
-                file.write("]}\n")
+            if not self.write_snapshot(db, target, info):
+                return {}
+            self._verified_snapshot = snapshot_stamp(target.lstat())
+            damaged = self.prune_snapshots(folder, target)
+        except BackupDamage as error:
+            if error.label != "automatic backup":
+                self._snapshot_failure = target, time.monotonic() + 60, error.warning
+            return {"backupWarning": error.warning}
+        if info:
+            return {"backupWarning": "Wordhoard found a problem with today's automatic backup. It kept the damaged file and made a new copy."}
+        if damaged:
+            return {"backupWarning": BackupDamage("automatic backup").warning}
+        return {}
+
+    def write_snapshot(self, db, target, previous):
+        # Validate each stored document while streaming. Read the synced file
+        # back in full and compare with that validated stream before publishing.
+        fd, tmp = tempfile.mkstemp(dir=target.parent)
+        try:
+            with os.fdopen(fd, "w+b") as file:
+                expected = hashlib.sha256()
+
+                def write(text):
+                    data = text.encode("utf-8")
+                    expected.update(data)
+                    file.write(data)
+
+                sequence, _ = latest_backup(target.parent)
+                write(dumps({"snapshotSequence": sequence + 1, **self.backup_settings(db)})[:-1])
+                has_writing = False
+                for section in ("entries", "projects", "dayDrafts"):
+                    if section == "dayDrafts" and not db.execute("SELECT 1 FROM day_drafts LIMIT 1").fetchone():
+                        continue
+                    write(f',"{section}":[')
+                    for index, doc in enumerate(backup_rows(db, section)):
+                        has_writing = True
+                        if index:
+                            write(",")
+                        write(dumps(doc))
+                    write("]")
+                if not has_writing:
+                    return False
+                write("}\n")
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(tmp, target)
+                file.seek(0)
+                actual = hashlib.sha256()
+                for block in iter(lambda: file.read(1024 * 1024), b""):
+                    actual.update(block)
+                if actual.digest() != expected.digest():
+                    raise BackupDamage("automatic backup")
+            if previous:
+                keep_damaged(target)
+            os.link(tmp, target)  # Never overwrite a copy that appeared while we wrote.
+            return True
         finally:
             Path(tmp).unlink(missing_ok=True)
-        copies = [p for p in backup_files(folder) if p not in self._protected_backups]
-        for old in copies[:-14]:
-            old.unlink()
+
+    def prune_snapshots(self, folder, target):
+        copies = [p for p in backup_files(folder) if p != target and p not in self._protected_backups]
+        if len(copies) <= 13:
+            return False
+
+        # Only legacy, unnumbered copies retain their old rotation order.
+        numbers = {path: snapshot_sequence(path) for path in copies}
+        copies = [p for p in copies if numbers[p] is not None]
+        copies.sort(key=lambda p: (numbers[p], 0 if numbers[p] else p.lstat().st_mtime_ns, p.name))
+        damaged = False
+        # Protect one verified previous copy even if every other file is bad.
+        while len(copies) > 13:
+            if valid_snapshot(copies[-1]):
+                break
+            keep_damaged(copies.pop())
+            damaged = True
+        for old in copies[:-13]:
+            if valid_snapshot(old):
+                old.unlink()
+            else:
+                keep_damaged(old)
+                damaged = True
+        return damaged
 
     @staticmethod
     def current_entry(db, day):
         row = db.execute("SELECT body FROM entries WHERE day=?", (day,)).fetchone()
-        return entry_data(json.loads(row[0])) if row else None
+        entry = stored_entry(row[0]) if row else None
+        # Closing the day and changing a goal write by the document's date.
+        if entry and entry["date"] != day:
+            raise ValueError("Mismatched entry date")
+        return entry
 
     @staticmethod
     def archive(db, key, revision, body, project=False):
@@ -643,29 +1885,48 @@ class Journal:
     @staticmethod
     def write_entry(db, entry, current):
         day = entry["date"]
-        if current and (current["text"] != entry["text"] or current.get("title") != entry.get("title")):
+        if current and any(current.get(key) != entry.get(key) for key in ("text", "title", "origins", "ids")):
             Journal.archive(db, day, current["revision"], dumps(current))
         db.execute("INSERT OR REPLACE INTO entries (day,body) VALUES (?,?)", (day, saved_version(entry)))
 
+    def close_day(self, day, raw):
+        if raw != {}:
+            raise ValueError("Only the saved projection can close a day")
+        with self.writer() as db:
+            notice = {}
+            entry = self.current_entry(db, checked_day(day))
+            if entry and "survivors" not in entry and ("tokens" in entry or entry.get("manuscripts", {}).keys() - {"legacy"}):
+                notice = self.snapshot(db)
+                freeze_entries(db, [entry])
+            return {"survivors": entry and entry.get("survivors"), **notice}
+
     def save(self, day, raw):
-        entry = entry_data(raw, day)
-        if "revision" not in raw:
-            raise ValueError("Missing revision")
+        entry, repaired = save_entry(raw, day)
         with self.writer() as db:
             current = self.current_entry(db, day)
             if stale(entry, current):
+                if replay(db, day, raw, current):
+                    return 200, dict(current, settled=True)
                 return 409, {"entry": current}
             goal = self.changed_goal(db, raw, entry, current)
             if goal is not None:
                 return 412, {"goal": goal}
-            self.snapshot(db)
+            notice = self.snapshot(db)
+            changed = settle_save(db, entry, current, repaired=repaired)
             self.write_entry(db, entry, current)
+            remember_save(db, day, raw)
+            if changed:
+                entry["settled"] = True
+        entry.update(notice)
         return 200, entry
 
     def save_project(self, project_id, raw):
         project = project_data(raw, project_id)
-        activity = entry_data(raw["activity"]) if "activity" in raw else None
-        edited = []
+        activity, repaired = save_entry(raw["activity"]) if "activity" in raw else (None, False)
+        size = raw.get("projectSize")
+        if "projectSize" in raw and (type(size) is not int or not 0 <= size <= 10**7):
+            size, project["settled"] = None, True
+        selected = set()
         if "editedChapter" in raw or "editedChapters" in raw:
             if "editedChapter" in raw and "editedChapters" in raw:
                 raise ValueError("Ambiguous edited chapters")
@@ -673,16 +1934,25 @@ class Journal:
             if activity is None or not isinstance(ids, list) or not 1 <= len(ids) <= len(project["chapters"]):
                 raise ValueError("Expected edited chapters and daily activity")
             selected = {checked_id(key) for key in ids}
-            edited = [c for c in project["chapters"] if c["id"] in selected]
-            if len(edited) != len(ids):
+            if len(selected) != len(ids) or not selected.issubset(c["id"] for c in project["chapters"]):
                 raise ValueError("Invalid or duplicate edited chapter")
-        if "revision" not in raw or (activity and "revision" not in raw["activity"]):
+        replace = "editedChapters" in raw
+        joined = checked_id(raw["joinedChapter"]) if "joinedChapter" in raw else None
+        if joined and (not replace or len(selected) != 1 or joined in selected):
+            raise ValueError("Invalid joined chapter")
+        if "revision" not in raw:
             raise ValueError("Missing revision")
         with self.writer() as db:
             row = db.execute("SELECT body FROM projects WHERE id=?", (project_id,)).fetchone()
-            current = json.loads(row[0]) if row else None
+            current = project_data(json.loads(row[0]), project_id, stored=True) if row else None
+            if joined and not current:
+                raise ValueError("A join requires a saved project")
             previous = self.current_entry(db, activity["date"]) if activity else None
             if stale(project, current) or (activity and stale(activity, previous)):
+                if replay(db, project_id, raw, current, previous):
+                    if activity:
+                        current["activity"] = previous
+                    return 200, dict(current, settled=True)
                 conflict = {"project": current}
                 if activity:
                     conflict["entry"] = previous
@@ -690,51 +1960,64 @@ class Journal:
             goal = self.changed_goal(db, raw, activity, previous)
             if goal is not None:
                 return 412, {"goal": goal}
-            self.snapshot(db)
+            notice = self.snapshot(db)
+            changed = settle_save(db, activity, previous, project, current, repaired)
+            backfilled = current and self.backfill(db, current, project, activity and activity["date"])
             if current:
                 self.archive(db, project_id, current["revision"], row[0], project=True)
             db.execute("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", (project_id, saved_version(project)))
             if activity:
                 self.write_entry(db, activity, previous)
-                # Restores replace the affected drafts together. A chapter
-                # deletion sends only activity and keeps the last dated copy.
-                if current and "editedChapters" in raw:
-                    removed = {c["id"] for c in current["chapters"]} - {c["id"] for c in project["chapters"]}
-                    db.executemany("DELETE FROM day_drafts WHERE day=? AND projectId=? AND chapterId=?",
-                                   ((activity["date"], project_id, key) for key in removed))
-                for chapter in edited:
-                    self.write_day_draft(db, {
-                        "date": activity["date"], "projectId": project_id, "chapterId": chapter["id"],
-                        "projectTitle": project["title"], "title": chapter["title"],
-                        "text": chapter["text"], "updatedAt": project["updatedAt"],
-                    })
+                if not previous or "survivors" not in previous:
+                    self.write_drafts(db, activity["date"], project, current, selected, size, replace, joined)
                 project["activity"] = activity  # Response only. Never copy journal text into a manuscript.
+            # Store one order per book and day, even when only the order changed.
+            order = [c["id"] for c in project["chapters"]]
+            reordered = current and order != [c["id"] for c in current["chapters"]]
+            if (activity or reordered) and (not previous or "survivors" not in previous):
+                day = activity["date"] if activity else date.today().isoformat()
+                db.execute("""
+                    UPDATE day_drafts SET body=json_patch(body,?)
+                    WHERE rowid=(SELECT rowid FROM day_drafts WHERE day=? AND projectId=? AND chapterId<>''
+                                 ORDER BY rowid LIMIT 1) AND json_valid(body)
+                """, (dumps({"chapterOrder": order}), day, project_id))
+            remember_save(db, project_id, raw)
+            if changed:
+                project["settled"] = True
+            if backfilled:
+                project["backfilled"] = True
+        project.update(notice)
         return 200, project
 
-    def import_connection(self, key, index, total):
+    def import_connection(self, key, index, total, version):
         # One request at a time owns each connection. Its private TEMP tables
         # survive between batches without leaving a transaction or lock open.
         with self.import_lock:
             prior = self.imports.pop(key, None)
         if prior:
-            db, next_index, expected, timer = prior
+            db, next_index, expected, timer, format_version = prior
             timer.cancel()
-            if index and (index, total) == (next_index, expected):
+            if index and (index, total, version) == (next_index, expected, format_version):
                 return db
             db.close()
         if index:
             raise ValueError("Missing or out-of-order import batch")
         db = self.connect(check_same_thread=False)
         try:
-            for table in ("entries", "projects", "day_drafts"):
+            tables = ["entries", "projects", "day_drafts"]
+            if version == 2:
+                tables.extend(["revisions", "project_revisions"])
+                db.execute("CREATE TEMP TABLE incoming_goal (value INTEGER)")
+            for table in tables:
                 db.execute(f"CREATE TEMP TABLE incoming_{table} AS SELECT * FROM {table} LIMIT 0")
+            db.execute("CREATE TEMP TABLE incoming_badges (name TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE INDEX temp.incoming_days ON incoming_entries(day)")
             return db
         except sqlite3.Error:
             db.close()
             raise
 
-    def keep_import(self, key, db, index, total):
+    def keep_import(self, key, db, index, total, version):
         def expire():
             with self.import_lock:
                 pending = self.imports.get(key)
@@ -747,8 +2030,36 @@ class Journal:
         with self.import_lock:
             if key in self.imports:
                 raise ValueError("Duplicate import batch")
-            self.imports[key] = db, index + 1, total, timer
+            self.imports[key] = db, index + 1, total, timer, version
             timer.start()
+
+    @staticmethod
+    def stage_history(db, data):
+        if "goal" in data:
+            if db.execute("SELECT 1 FROM incoming_goal").fetchone():
+                raise ValueError("Duplicate daily goal")
+            db.execute("INSERT INTO incoming_goal VALUES (?)", (integer(data["goal"], 100000, 1),))
+        for section, table in (("revisions", "revisions"), ("projectRevisions", "project_revisions")):
+            versions = data.get(section, [])
+            if not isinstance(versions, list):
+                raise ValueError("Expected version history")
+            for raw in versions:
+                identity, doc = backup_document(section, raw)
+                db.execute(f"INSERT INTO incoming_{table} VALUES (?,?,?)", (*identity, dumps(doc)))
+
+    @staticmethod
+    def check_history(db):
+        # A version and its current document can arrive in different batches.
+        # Check the complete set before taking the writer lock.
+        for table, parent, key in (("revisions", "entries", "day"), ("project_revisions", "projects", "id")):
+            for name, fields in ((parent, key), (table, key + ",revision")):
+                if db.execute(f"SELECT 1 FROM incoming_{name} GROUP BY {fields} HAVING count(*)>1 LIMIT 1").fetchone():
+                    raise ValueError("Duplicate backup record")
+            if db.execute(f"""
+                SELECT 1 FROM incoming_{table} h LEFT JOIN incoming_{parent} p USING({key})
+                WHERE p.rowid IS NULL OR h.revision>=json_extract(p.body,'$.revision') LIMIT 1
+            """).fetchone():
+                raise ValueError("Invalid version history")
 
     def import_entries(self, data):
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
@@ -757,6 +2068,14 @@ class Journal:
             raise ValueError("Expected projects array")
         if not isinstance(data.get("dayDrafts", []), list):
             raise ValueError("Expected dayDrafts array")
+        version = integer(data.get("version", 1), 2, 1)
+        if version == 1 and data.keys() & {"goal", "revisions", "projectRevisions"}:
+            raise ValueError("Expected a version 2 backup")
+
+        def restored_revision(document):
+            # Reserve the upper half of the revision range for future saves.
+            return max(1, integer(document["revision"], MAX_REVISION // 2)) if version == 2 else 1
+
         key, index, total = None, 0, 1
         if "batch" in data:
             batch = data["batch"]
@@ -766,85 +2085,200 @@ class Journal:
             total = integer(batch.get("total"), MAX_REVISION, 1)
             index = integer(batch.get("index"), total - 1)
 
-        db = self.import_connection(key, index, total)
+        db = self.import_connection(key, index, total, version)
         try:
             with db:
+                if "earned" in data:
+                    self.add_badges(db, data["earned"], "incoming_badges")
+                if version == 2:
+                    self.stage_history(db, data)
                 for raw in data["entries"]:
                     entry = entry_data(raw)
-                    entry["revision"] = 1
+                    entry["revision"] = restored_revision(entry)
                     # An inferred goal must still match at publication. An
                     # explicit goal from a backup always belongs to that day.
-                    if "goal" not in raw:
+                    if version == 1 and "goal" not in raw:
                         del entry["goal"]
-                    elif raw.get("plainText") is True:
+                    elif version == 1 and raw.get("plainText") is True:
                         entry["expectedGoal"] = entry.pop("goal")
                     db.execute("INSERT INTO incoming_entries (day,body) VALUES (?,?)", (entry["date"], dumps(entry)))
                 for raw in data.get("projects", []):
                     project = project_data(raw)
-                    project["revision"] = 1
+                    project["revision"] = restored_revision(project)
                     db.execute("INSERT INTO incoming_projects (id,body) VALUES (?,?)", (project["id"], dumps(project)))
                 for raw in data.get("dayDrafts", []):
                     draft = day_draft_data(raw)
                     db.execute("INSERT INTO incoming_day_drafts (day,projectId,chapterId,body) VALUES (?,?,?,?)",
                                (draft["date"], draft["projectId"], draft["chapterId"], dumps(draft)))
             if index + 1 < total:
-                self.keep_import(key, db, index, total)
+                self.keep_import(key, db, index, total, version)
                 db = None
                 return dict(imported=0, skipped=0, projectsImported=0, projectsSkipped=0,
                             dayDraftsImported=0, dayDraftsSkipped=0)
 
-            return self.publish_import(db, "projects" in data or bool(key), "dayDrafts" in data or bool(key))
+            if version == 2:
+                self.check_history(db)
+            return self.publish_import(db, version, "projects" in data or bool(key), "dayDrafts" in data or bool(key))
         finally:
             if db is not None:
                 db.close()
 
-    def publish_import(self, db, projects, drafts):
+    def publish_import(self, db, version, projects, drafts):
         # Recheck duplicates under the writer lock, including any changes
         # made while uploading. Snapshot once, before the first new row.
-        changed = False
+        notice = None
+
+        def snapshot(db):
+            nonlocal notice
+            if notice is None:
+                notice = self.snapshot(db)
 
         def publish(table, keys):
-            nonlocal changed
             count = db.execute(f"SELECT count(*) FROM incoming_{table}").fetchone()[0]
             if not count:
                 return 0, 0
-            if not changed:
+            if notice is None:
                 unseen = f"""
                     SELECT 1 FROM incoming_{table} LEFT JOIN {table} USING ({keys})
                     WHERE {table}.rowid IS NULL LIMIT 1
                 """
                 if not db.execute(unseen).fetchone():
                     return 0, count
-                self.snapshot(db)
-                changed = True
+                snapshot(db)
             added = db.execute(f"""
                 INSERT INTO {table} ({keys},body) SELECT {keys},body FROM incoming_{table} ORDER BY rowid
                 ON CONFLICT ({keys}) DO NOTHING
             """).rowcount
             return added, count - added
 
+        if not self.path.lstat().st_mode & stat.S_IWUSR:
+            raise ReadOnlyJournal()
         with db:
             db.execute("BEGIN IMMEDIATE")
             check_journal_schema(db, self.path, opening=False)
             self.check_identity(db)
-            replacements = self.import_days(db)
+            today = date.today().isoformat()
+            close_days(db, today, snapshot)
+            if version == 2:
+                # A local document owns its whole history, including gaps left
+                # by retention. Never mix in versions from a different copy.
+                db.execute("DELETE FROM incoming_revisions WHERE day IN (SELECT day FROM entries)")
+                db.execute("DELETE FROM incoming_project_revisions WHERE id IN (SELECT id FROM projects)")
+                goal = db.execute("SELECT value FROM incoming_goal").fetchone()
+                if goal and self.configured_goal(db) is None:
+                    snapshot(db)
+                    db.execute("INSERT INTO settings (name,value) VALUES ('goal',?)", goal)
+            replacements = self.import_days(db) if version == 1 else []
             if replacements:
-                self.snapshot(db)
-                changed = True
+                snapshot(db)
                 for day, revision, goal in replacements:
                     db.execute("""
                         UPDATE incoming_entries
                         SET body=json_remove(json_set(body,'$.revision',?,'$.goal',?),'$.expectedGoal')
                         WHERE day=?
-                    """, (revision + 1, goal, day))
+                    """, (integer(revision + 1, MAX_REVISION), goal, day))
                     db.execute("DELETE FROM entries WHERE day=?", (day,))
+            accepted = [key for key, in db.execute("SELECT id FROM incoming_projects EXCEPT SELECT id FROM projects")]
+            days = {day for day, in db.execute("SELECT day FROM incoming_entries EXCEPT SELECT day FROM entries")}
             imported, skipped = publish("entries", "day")
             report = dict(imported=imported, skipped=skipped)
             if projects:
                 report["projectsImported"], report["projectsSkipped"] = publish("projects", "id")
+            if version == 2:
+                publish("revisions", "day,revision")
+                publish("project_revisions", "id,revision")
+            if accepted or days or drafts:
+                ignored = self.reconcile_import(db, today, accepted, days)
             if drafts:
+                # An incoming branch cannot set the order of a retained day.
+                db.execute("""
+                    UPDATE incoming_day_drafts AS d SET body=json_remove(body,'$.chapterOrder')
+                    WHERE json_type(body,'$.chapterOrder') IS NOT NULL AND EXISTS
+                        (SELECT 1 FROM day_drafts WHERE day=d.day AND projectId=d.projectId)
+                """)
                 report["dayDraftsImported"], report["dayDraftsSkipped"] = publish("day_drafts", "day,projectId,chapterId")
-            return report
+                report["dayDraftsSkipped"] += ignored
+            if db.execute("SELECT 1 FROM incoming_badges LIMIT 1").fetchone():
+                report["badgesImported"] = db.execute(
+                    "INSERT OR IGNORE INTO settings SELECT name,value FROM incoming_badges"
+                ).rowcount
+                if report["badgesImported"]:
+                    self.earned(db)  # The merged record must fit in a backup.
+            return {**report, **(notice or {})}
+
+    def reconcile_import(self, db, today, accepted, days):
+        close_days(db, today)
+        current = self.current_entry(db, today)
+        incoming = dict(current) if current else None
+        active = None if current and "survivors" in current else today
+        owner = Ownership(db, days, accepted, active)
+        changed = False
+        for day in sorted(days):
+            page = incoming if day == today else self.current_entry(db, day)
+            if owner.page(page):
+                if day == today:
+                    changed = True
+                if day != today or not active:
+                    db.execute("UPDATE entries SET body=? WHERE day=?", (dumps(page), day))
+        # An intact book's earlier drafts keep their running totals.
+        intact = set(accepted)
+        for key in accepted:
+            book = json.loads(db.execute("SELECT body FROM projects WHERE id=?", (key,)).fetchone()[0])
+            if owner.book(book):
+                intact.remove(key)
+                db.execute("UPDATE projects SET body=? WHERE id=?", (dumps(book), key))
+        if active and (accepted or today in days and "origins" in current):
+            entry = incoming or entry_data(dict(date=today, text="", origins=[], tokens="",
+                                                goal=self.configured_goal(db) or 750))
+            # The just-published page cannot prove a peak reached only
+            # through a manuscript whose ownership the merge rejected.
+            if owner.daily(entry, None if today in days else current, changed, importing=True):
+                self.write_entry(db, entry, current)
+        # Dated prose always survives. A rejected branch cannot contribute
+        # another chapter's activity or vocabulary to the accepted history.
+        ignored = 0
+        rows = db.execute("""
+            SELECT d.body FROM incoming_day_drafts d LEFT JOIN entries e USING(day)
+            WHERE json_type(d.body,'$.origins')='array' OR json_type(e.body,'$.tokens')='text'
+        """).fetchall()
+        for body, in rows:
+            draft = json.loads(body)
+            day, key, chapter = draft["date"], draft["projectId"], draft["chapterId"]
+            book = owner.books.get(key)
+            if day in days and (key in intact or key in accepted and (day != active or "origins" not in draft)):
+                continue
+            if not chapter:
+                # A rejected total-only row has no readable prose.
+                ignored += db.execute("""
+                    DELETE FROM incoming_day_drafts WHERE day=? AND projectId=? AND chapterId=''
+                """, (day, key)).rowcount
+                continue
+            match = next((c for c in book["chapters"] if c["id"] == chapter), None) if book else None
+            if ("origins" in draft and match and book.get("credit", {}).get("date") == day and match["text"] == draft["text"]
+                    and (key in accepted or match.get("ids") == draft.get("ids"))):
+                ledger = draft_ledger(match, day)
+                draft.update(chapterWords=ledger.get("chapterWords", 0), projectWords=book["credit"]["words"])
+                for field in ("ids", "origins"):
+                    draft.pop(field, None)
+                    if field in match:
+                        draft[field] = match[field]
+                if "activity" in ledger:
+                    draft["activity"] = ledger["activity"]
+                else:
+                    draft.pop("activity", None)
+            else:
+                draft.update(chapterWords=0, activity=0, kind="structure")
+                # A later timestamp must not replace a retained running
+                # manuscript total with this rejected chapter's zero.
+                shares = owner.shares(day)
+                if key in shares or "legacy" in shares:
+                    draft.pop("projectWords", None)
+                else:
+                    draft["projectWords"] = 0
+            db.execute("""
+                UPDATE incoming_day_drafts SET body=? WHERE day=? AND projectId=? AND chapterId=?
+            """, (dumps(draft), day, key, chapter))
+        return ignored
 
     def import_days(self, db):
         # Resolve inferred goals and fill structural placeholders under the
@@ -860,7 +2294,7 @@ class Journal:
             incoming = json.loads(body)
             day = incoming["date"]
             current = self.current_entry(db, day)
-            if current and (not placeholder(current) or placeholder(incoming)):
+            if current and ("survivors" in current or not placeholder(current) or placeholder(incoming)):
                 continue
             goal = incoming.get("goal")
             if goal is None:
@@ -881,12 +2315,13 @@ class LocalServer(ThreadingHTTPServer):
         self._journal = None
         self._open_lock = threading.Lock()
         self.key = secrets.token_hex(32)
+        self.spotify = spotify.Spotify()
         # An older server may still own the port. Bind before touching the journal.
         super().__init__(("127.0.0.1", port), Handler)
         try:
             if self._default_home:
-                # Finish migration before publishing the launch key. A folder
-                # conflict must still reach the launcher with both paths.
+                # Open the journal before publishing the launch key, so the
+                # launcher can show recovery advice.
                 self._journal = open_journal(self.public)
             else:
                 check_outside_public(home.resolve(), self.public)
@@ -950,10 +2385,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", (
-            "default-src 'self'; connect-src 'self'; base-uri 'none'; "
+            "default-src 'self'; connect-src 'self' https://accounts.spotify.com https://api.spotify.com; "
+            "base-uri 'none'; "
             "frame-ancestors 'none'; form-action 'none'; object-src 'none'; "
             "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
-            "img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:"
+            "img-src 'self' data: blob: https://i.scdn.co; media-src 'self' blob: data:; worker-src 'self' blob:"
         ))
         self.end_headers()
         if self.command != "HEAD":
@@ -994,6 +2430,17 @@ class Handler(BaseHTTPRequestHandler):
         return file.read_bytes(), mime
 
     def dispatch(self):
+        # Spotify navigates here from another origin and cannot send a launch
+        # key. Only this exact GET may use a pending, single-use state instead.
+        if self.command == "GET" and self.path.partition("?")[0] == spotify.CALLBACK:
+            hosts = self.headers.get_all("Host", [])
+            # BaseHTTPRequestHandler normalizes request targets starting with //.
+            if hosts != [f"127.0.0.1:{self.server.server_port}"] or self.requestline.split()[1] != self.path:
+                return self.reply(403, {"error": "Only local access is allowed."})
+            connected, home = self.server.spotify.callback(self.path.partition("?")[2], self.server)
+            if not connected:
+                return self.reply(400, spotify.ERROR_PAGE.format(home=home).encode(), "text/html; charset=utf-8")
+            return self.reply(303, b"", "text/plain", {"Location": home})
         if not self.trusted():
             return self.reply(403, {"error": "Only same-origin local access is allowed."})
         try:
@@ -1007,8 +2454,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.command in ("GET", "HEAD"):
                 if path == "/api/health":
                     return self.reply(200, self.server.journal.health())
+                if self.command == "GET" and path == "/api/spotify/status":
+                    return self.reply(200, self.server.spotify.status(self.server.journal))
                 if path == "/api/settings":
-                    return self.reply(200, self.server.journal.settings(include_notice=self.command == "GET"))
+                    return self.reply(200, self.server.journal.settings())
                 if path == "/api/backup":
                     return self.reply(200, self.server.journal.backup())
                 if path == "/api/entries":
@@ -1032,24 +2481,48 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_asset(*asset)
             else:
                 save = ENTRY_PATH.fullmatch(path) if self.command == "PUT" else None
+                close_day = CLOSE_PATH.fullmatch(path) if self.command == "PUT" else None
                 manuscript = PROJECT_PATH.fullmatch(path) if self.command == "PUT" else None
                 importing = self.command == "POST" and path == "/api/import"
                 settings = self.command == "PUT" and path == "/api/settings"
-                if save or manuscript or importing or settings:
+                music = self.command == "POST" and path in (
+                    "/api/spotify/connect", "/api/spotify/token", "/api/spotify/disconnect")
+                badges = self.command == "PUT" and path == "/api/badges"
+                if save or close_day or manuscript or importing or settings or music or badges:
                     if self.headers.get_content_type() != "application/json":
                         return self.reply(415, {"error": "Send application/json."})
                     if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                         return self.reply(400, {"error": "Expected one Content-Length."})
-                    size = int(self.headers["Content-Length"])
+                    length = self.headers["Content-Length"].strip(" \t")
+                    if not re.fullmatch("[0-9]+", length):
+                        raise ValueError("Invalid content length")
+                    size = int(length)
                     limit = 6 * TEXT_LIMIT + 256 * 1024 if save else IMPORT_LIMIT
-                    if size < 0 or size > (4096 if settings else limit):
+                    if badges:
+                        limit = 32 * 1024
+                    if size < 0 or size > (4096 if settings or music or close_day else limit):
                         return self.reply(413, {"error": "Request too large."})
                     raw = self.rfile.read(size)
                     if len(raw) != size:
                         raise ValueError("Truncated request")
-                    data = json.loads(raw.decode("utf-8"))
+                    data = json.loads(raw.decode("utf-8"), parse_constant=invalid_constant)
+                    if music:
+                        if not isinstance(data, dict):
+                            raise ValueError("Expected Spotify settings")
+                        service = self.server.spotify
+                        if path == "/api/spotify/connect":
+                            self.server.journal.health()
+                            return self.reply(200, service.connect(data.get("clientId"), self.server.server_port,
+                                                                   self.headers["Host"].startswith("localhost:")))
+                        if path == "/api/spotify/token":
+                            return self.reply(*service.token(self.server.journal))
+                        return self.reply(200, service.disconnect(self.server.journal))
                     if settings:
                         return self.reply(*self.server.journal.set_goal(data))
+                    if badges:
+                        return self.reply(200, self.server.journal.save_badges(data))
+                    if close_day:
+                        return self.reply(200, self.server.journal.close_day(close_day[1], data))
                     if save:
                         return self.reply(*self.server.journal.save(save[1], data))
                     if manuscript:
@@ -1064,111 +2537,19 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "Invalid JSON, date or field values."})
         except (ConnectionError, TimeoutError):
             self.close_connection = True
+        except BackupDamage as error:
+            message = f"{error} Wordhoard could not make a backup." if path == "/api/backup" else error.warning
+            self.reply(500, {"error": message, "backupWarning": error.warning})
+        except ReadOnlyJournal as error:
+            self.reply(500, {"error": str(error)})
         except (OSError, sqlite3.Error):
-            self.reply(500, {"error": "Could not read or write the local files."})
+            self.reply(500, {"error": "Wordhoard couldn’t read or write the local files."})
 
     do_GET = do_HEAD = do_PUT = do_POST = do_OPTIONS = dispatch
 
 
-def check_previous_journal(old):
-    path = old / "journal.sqlite3"
-    if not existing_journal(path):
-        return
-    # Read the live WAL, too. SQLite can skip CHECK constraints in read-only
-    # mode, so open without CREATE and restrict this connection to queries.
-    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15)) as db:
-        db.execute("PRAGMA query_only=ON")
-        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise sqlite3.DatabaseError(f"Journal integrity check failed at {path}.")
-        check_journal_schema(db, path)
-
-
-def swap_folders(old, home):
-    try:
-        import ctypes
-        renamex_np = ctypes.CDLL(None, use_errno=True).renamex_np
-    except (ImportError, AttributeError):
-        raise OSError(errno.ENOTSUP, "renamex_np is unavailable") from None
-    renamex_np.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-    renamex_np.restype = ctypes.c_int
-    if renamex_np(os.fsencode(old), os.fsencode(home), RENAME_SWAP) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code))
-
-
-def is_self_link(home, info):
-    return info is not None and stat.S_ISLNK(info.st_mode) and os.readlink(home) == home.name
-
-
-def checked_folder(folder, public):
-    directory = folder.stat()
-    if not stat.S_ISDIR(directory.st_mode):
-        raise ValueError(f"Expected a journal folder at {folder}.")
-    if directory.st_mode & 0o077:
-        raise PermissionError("The journal directory must be private (mode 700)")
-    target = folder.resolve(strict=True)
-    check_outside_public(target, public)
-    check_previous_journal(target)
-    return target
-
-
-def move_folder(old, home, public=None):
-    conflict = ("Found two journal folders. Wordhoard opened neither. "
-                f"Check both paths before restarting.\n{old}\n{home}")
-    previous, current = file_info(old), file_info(home)
-    if previous is not None and stat.S_ISDIR(previous.st_mode) and is_self_link(home, current):
-        home.unlink()  # A crash left the swap unperformed. Start over under the lock.
-        current = None
-    if current is not None and previous is not None:
-        target = file_info(old, follow=True)
-        current = file_info(home, follow=True)
-        if (target is None or current is None or not stat.S_ISDIR(current.st_mode)
-                or not os.path.samestat(current, target)):
-            raise ValueError(conflict)
-        return home, False
-    if previous is None:
-        # An older app ignores our lock. Reserve its name before publishing a database.
-        if current is None:
-            check_outside_public(home.parent.resolve(strict=True), public)
-            home.mkdir(mode=0o700)
-        else:
-            checked_folder(home, public)
-        try:
-            os.symlink(home.name, old)
-        except FileExistsError:
-            raise ValueError(conflict) from None
-        return home, False
-
-    linked = stat.S_ISLNK(previous.st_mode)
-    target = checked_folder(old, public)
-
-    def fallback(error):
-        if file_info(home) is not None or not os.path.samestat(previous, old.lstat()):
-            raise error
-        print(f"Wordhoard could not rename the journal folder. Using the previous folder. {error}", file=sys.stderr)
-        return old, False
-
-    # Older copies ignore our lock. A gap at the old name could break SQLite
-    # journal deletion or let a fresh launch create a second database. Prepare
-    # the relative link at the unused new name, where it points to itself.
-    # One atomic swap keeps the old name working for open files and new connections.
-    try:
-        os.symlink(target if linked else home.name, home)
-    except OSError as error:
-        return fallback(error)
-    if linked:  # Both links now point to the writer's chosen location.
-        return home, False
-    try:
-        swap_folders(old, home)
-    except OSError as error:
-        if is_self_link(home, file_info(home)):
-            home.unlink()
-        return fallback(error)
-    return home, True
-
-
 def launch_home():
-    # Discover the launch key without opening or migrating a journal.
+    # Discover the launch key without opening a journal.
     if "WORDS_HOME" in os.environ:
         if not os.environ["WORDS_HOME"]:
             raise ValueError("Set WORDS_HOME to a private folder or unset it.")
@@ -1177,21 +2558,7 @@ def launch_home():
 
 
 def open_journal(public=None):
-    home = launch_home()
-    if "WORDS_HOME" in os.environ:
-        return Journal(home, public=public)
-
-    support = home.parent
-    support.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Both versions lock the same parent through initialization. A retry cannot
-    # rename the folder between a failed attempt and opening the previous path.
-    fd = os.open(support, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        home, moved = move_folder(support / LEGACY_FOLDER, home, public)
-        return Journal(home, moved=moved, public=public)
-    finally:
-        os.close(fd)
+    return Journal(launch_home(), public=public)
 
 
 def launch_url(port, key):
@@ -1210,7 +2577,7 @@ def launch_files(home, port, create=False):
             if create:
                 if inside_public(folder.resolve(), PUBLIC):
                     continue
-                # Never create the new journal name after a failed swap.
+                # Never create the journal folder just to hold a key.
                 if folder == runtime:
                     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = folder.lstat()

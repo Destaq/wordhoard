@@ -73,8 +73,8 @@ h1 {font-size:clamp(3rem,6vw,5rem);line-height:1.08;letter-spacing:-.046em}
 h1 em {margin-left:.06em;font-weight:520;color:var(--accent);letter-spacing:-.045em}
 .intro,.night p,.closing h2 + p {max-width:34em;margin:1.25rem auto 0;text-wrap:balance}
 .intro {font-size:1.1875rem;line-height:1.55}
-.demo {max-width:56rem;margin:3.25rem auto 0;position:relative}
-.robin {position:absolute;right:4%;width:min(14%,8rem);bottom:calc(100% - 1.05rem);pointer-events:none}
+.demo {max-width:56rem;margin:6rem auto 0;position:relative}
+.robin {position:absolute;right:4%;width:min(12.5%,7rem);bottom:calc(100% - 1.05rem);pointer-events:none;transform-origin:50% 100%}
 .sheet {text-align:left;padding:2rem clamp(1.25rem,5vw,4rem) 0}
 .sheet h2 {font-size:clamp(1.45rem,3vw,2.25rem);font-weight:680;letter-spacing:-.032em;line-height:1.2}
 .strip,.month {display:grid;gap:.25rem}
@@ -182,6 +182,7 @@ footer a {display:inline-block;text-decoration:underline;text-decoration-color:v
 footer > a,footer > span {margin-inline:.4rem}
 
 /* First-earn celebration, shared by the live page and the field guide */
+#show,#editor,.earned-card a,.earned-card button {scroll-margin-block:8px}
 .earned-card {
   position:fixed;left:50%;bottom:max(1rem,env(safe-area-inset-bottom));z-index:11;
   display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:1rem;align-items:center;text-align:left;
@@ -191,8 +192,11 @@ footer > a,footer > span {margin-inline:.4rem}
   transform:translateX(-50%);animation:earned-in .5s cubic-bezier(.2,.9,.25,1.15) both;
 }
 .earned-card.above {bottom:auto;top:max(1rem,env(safe-area-inset-top))}
+.earned-card.inline {position:static;transform:none;width:min(27rem,100%);margin:1rem auto;animation-name:earned-fade}
 .earned-card.leaving {animation:earned-out .26s ease-in both;pointer-events:none}
+.earned-card.inline.leaving {animation-name:earned-fade-out}
 .earned-card img {width:4.4rem;animation:earned-pop .75s .1s cubic-bezier(.2,.9,.3,1.35) both}
+.earned-text {overflow-wrap:anywhere}
 .earned-eyebrow {font-size:.72rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
 .earned-text h2 {margin:.1rem 0 .2rem;font:600 1.22rem/1.25 var(--serif);letter-spacing:-.03em}
 .earned-description {margin:0 0 .35rem;color:var(--muted);font-size:.88rem;line-height:1.4}
@@ -285,6 +289,9 @@ footer > a,footer > span {margin-inline:.4rem}
   .birds {grid-template-columns:repeat(2,1fr)}
   .strip {gap:2px}
   .strip span {font-size:.55rem}
+  .earned-card {grid-template-columns:1fr auto;gap:.5rem;padding:.75rem}
+  .earned-card img {width:2.375rem}
+  .earned-text {grid-area:2/1/3/-1}
 }
 @media (prefers-reduced-motion:reduce) {
   a,button {transition:none}

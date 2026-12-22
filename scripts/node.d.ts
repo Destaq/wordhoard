@@ -2,12 +2,13 @@
 // by the test harness and build script need declarations.
 declare module 'node:test' {
   export interface TestContext {
-    mock: { timers: { enable(options: {apis: ['Date'], now: Date}): void, tick(ms: number): void } }
+    mock: { timers: { enable(options: {apis: ['Date'], now: Date} | {apis: ['setTimeout']}): void, tick(ms: number): void } }
     test(name: string, run: (t: TestContext) => void | Promise<void>): Promise<void>
     diagnostic(message: string): void
     after(cleanup: () => void | Promise<void>): void
   }
   export function test(name: string, run: (t: TestContext) => void | Promise<void>): void
+  export function test(name: string, options: {skip: boolean}, run: (t: TestContext) => void | Promise<void>): void
   export default test
 }
 
@@ -38,18 +39,26 @@ declare module 'node:url' {
   export function fileURLToPath(url: URL): string
 }
 declare module 'node:fs/promises' {
-  export function readFile(path: URL, encoding: 'utf8'): Promise<string>
+  export function readFile(path: URL | string, encoding: 'utf8'): Promise<string>
+  export function readFile(path: string): Promise<Uint8Array>
+  export function writeFile(path: string, data: string): Promise<void>
   export function mkdtemp(prefix: string): Promise<string>
   export function rm(path: string, options: {recursive: boolean, force: boolean}): Promise<void>
   export function mkdir(path: string, options: {recursive: true}): Promise<string | undefined>
   export function copyFile(from: string, to: string): Promise<void>
+  export function symlink(target: string, path: string, type: 'dir'): Promise<void>
   export function utimes(path: string, atime: number, mtime: number): Promise<void>
 }
 declare module 'node:process' {
   export function exit(code: number): never
+  export function threadCpuUsage(previous?: {user:number,system:number}): {user:number,system:number}
   export const env: Record<string, string | undefined>
 }
 declare module 'node:child_process' {
+  export function execFileSync(command: string, args: string[], options: {encoding: 'utf8'}): string
+  export function spawnSync(command: string, args: string[], options: {input?: Uint8Array, encoding: 'utf8'}): {
+    status: number | null, error?: Error, stdout: string, stderr: string
+  }
   export function spawnSync(command: string, args: string[], options: {
     input: string, encoding: 'utf8', timeout: number, killSignal: string, env: Record<string, string | undefined>
   }): {
@@ -69,12 +78,30 @@ declare module 'node:readline' {
   export interface Interface extends AsyncIterable<string> { close(): void }
   export function createInterface(options: {input: import('node:child_process').Readable}): Interface
 }
+declare module 'node:worker_threads' {
+  export class Worker {
+    constructor(url: URL)
+    postMessage(data: unknown): void
+    terminate(): Promise<number>
+  }
+  export const parentPort: {
+    once<T>(event: 'message', listener: (data: T) => void): void
+    on<T>(event: 'message', listener: (data: T) => void): void
+    postMessage(data: unknown): void
+  } | null
+}
 declare module 'node:events' {
+  export function once<T>(source: import('node:worker_threads').Worker, event: 'message'): Promise<[T]>
   export function once(source: import('node:readline').Interface, event: 'line', options?: {signal: AbortSignal}): Promise<[string]>
   export function once(source: import('node:child_process').ChildProcess, event: 'close'): Promise<[number | null, string | null]>
   export function once(source: EventTarget, event: string, options?: {signal: AbortSignal}): Promise<[Event]>
 }
 declare module 'node:fs' {
   export function globSync(patterns: string[]): string[]
+  export function existsSync(path: string): boolean
   export function statSync(path: string, options: {throwIfNoEntry: false}): {mtimeMs: number, isFile(): boolean} | undefined
+}
+declare module 'node:crypto' {
+  export interface Hash { update(data: string | Uint8Array): Hash, digest(encoding: 'hex'): string }
+  export function createHash(algorithm: 'sha256'): Hash
 }

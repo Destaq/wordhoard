@@ -450,3 +450,4 @@
 .ins-balance .below { bottom:auto; top:50%; background:var(--muted); border-radius:0 0 2px 2px; }
 .ins-balance b { position:absolute; top:calc(100% + .4rem); left:50%; transform:translateX(-50%); font-weight:400; }
 .ins-balance span:hover i { opacity:.7; }
+.ins-calendar+.ins-note{margin-bottom:1rem}

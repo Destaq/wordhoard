@@ -1,0 +1,56 @@
+.craft-pov, .craft-lines { list-style:none; padding:0; margin:0; overflow-wrap:anywhere; }
+.craft-pov {
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(4.8rem,1fr));
+  gap:1.2rem .45rem;
+  padding:.45rem 0 1.25rem;
+}
+.craft-pov li {
+  border-top:4px solid var(--line);
+  padding:.35rem .16rem 0;
+  font:1rem/1.3 var(--serif);
+}
+.craft-pov li[data-person=first] { border-color:var(--accent); }
+.craft-pov li[data-person=second] { border-color:var(--accent); border-style:double none none; }
+.craft-pov li[data-person=third] { border-color:var(--muted); }
+.craft-pov small { display:flex; justify-content:space-between; font:500 .82rem/1.55 var(--sans); }
+.craft-pov b { font-weight:600; }
+.ins-fold .craft-cast { margin-top:1.5rem; }
+.craft-pairs ol[tabindex] { max-height:15rem; overflow:auto; padding-right:.5rem; }
+.craft-pairs ol:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+.craft-lines li {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:baseline;
+  padding:1rem 0;
+  gap:.55rem;
+}
+.craft-lines li+li { border-top:1px solid var(--line); }
+.craft-lines b { font-size:.92rem; font-weight:600; }
+.craft-lines p {
+  grid-column:1/-1;
+  display:grid;
+  grid-template-columns:4.5rem minmax(0,1fr);
+  align-items:baseline;
+  font:1.05rem/1.6 var(--serif);
+}
+.craft-lines p small { font-family:var(--sans); }
+.craft-echoes .ins-dist>div { grid-template-columns:minmax(0,2fr) minmax(0,3fr); column-gap:.75rem; }
+.craft-echoes .ins-link { display:block; text-align:left; overflow-wrap:anywhere; margin-bottom:.25rem; }
+@container stats (max-width: 32rem) {
+  .craft-lines p { grid-template-columns:minmax(0,1fr); }
+}
+
+.density-scroll { overflow-x:auto; scroll-padding-inline-start:3.5rem; }
+.craft-density .ins-balance { min-width:calc(3.5rem + var(--parts)*1.6rem); margin-bottom:2.1rem; }
+.craft-density .ins-balance>div:first-child { position:sticky; left:0; z-index:1; background:var(--paper); }
+.craft-density .ins-balance button { flex:1; position:relative; max-width:3rem; }
+.craft-density .ins-balance button:focus-visible { outline-offset:-2px; }
+.craft-density .ins-balance button:is(:hover,:focus-visible) i { background:var(--ink); }
+.craft-density .ins-balance i { min-height:3px; }
+.craft-density .level { transform:translateY(50%); }
+.craft-density .density-skip b { text-decoration:line-through; }
+.density-preview { font-size:.9rem; color:var(--muted); overflow-wrap:anywhere; }
+.density-table { max-height:none; }
+.density-table th:first-child { width:48%; }
+.density-table caption { font:600 1.1rem var(--serif); text-align:left; }

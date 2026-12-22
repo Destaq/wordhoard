@@ -24,6 +24,7 @@ private final class TestCenter: ReminderCenter {
     var pending: [String: UNNotificationRequest] = [:]
     var removedDelivered = Set<String>()
     var queries = 0
+    var allowed = true
     var cancellations: [Bool] = []
     var cancelledStreak: (beforeSave: Bool, queries: Int)?
     var duringAuthorization: (() async throws -> Void)?
@@ -32,7 +33,7 @@ private final class TestCenter: ReminderCenter {
         cancellations.append(defaults.enabled)
         pending.removeAll()
     }
-    func permitted() async -> Bool { queries += 1; return true }
+    func permitted() async -> Bool { queries += 1; return allowed }
     func pendingNotificationRequests() async -> [UNNotificationRequest] { queries += 1; return Array(pending.values) }
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
         try await duringAuthorization?()
@@ -52,6 +53,34 @@ private final class TestCenter: ReminderCenter {
     func removeDeliveredNotifications(withIdentifiers identifiers: [String]) {
         removedDelivered.formUnion(identifiers)
     }
+}
+
+@MainActor
+func testDeclinedNotifications() async throws {
+    let center = TestCenter()
+    center.defaults.enabled = false
+    center.allowed = false
+    center.duringAuthorization = { throw UNError(.notificationsNotAllowed) }
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    reminders.update(words: 0, goal: 750, streak: 0, day: "2026-03-28", met: false, wrote: false)
+    let declined = try await reminders.configure(enabled: true, minutes: 1140, nudge: false)
+    precondition(declined["reminder"] as? Bool == true && declined["denied"] as? Bool == true)
+    precondition(declined["reminderError"] as? Bool == false)
+    precondition(center.defaults.enabled && center.pending.isEmpty)
+
+    // Allowing it in System Settings is enough. No need to turn it on again.
+    center.allowed = true
+    let allowed = try await reminders.configure(enabled: true, minutes: 1140, nudge: false)
+    precondition(allowed["denied"] as? Bool == false && !center.pending.isEmpty)
+
+    // Other failures still leave the reminder off.
+    center.defaults.enabled = false
+    center.duringAuthorization = { throw CancellationError() }
+    do {
+        _ = try await reminders.configure(enabled: true, minutes: 1140, nudge: false)
+        preconditionFailure()
+    } catch is CancellationError {}
+    precondition(!center.defaults.enabled)
 }
 
 @MainActor
@@ -93,12 +122,56 @@ func testReminderCancellation() async throws {
     let hourUTC = Int(Date.now.timeIntervalSince1970 / 3600) % 24
     NSTimeZone.default = TimeZone(secondsFromGMT: (12 - hourUTC) * 3600)!
     let day = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: NSTimeZone.default).year().month().day())
+    await testReminderFailures(day)
     try await testLateAddition(day, words: 750)
     try await testLateAddition(day, words: 748)
     try await testDisableStreak(day, minutes: 1140)
     try await testDisableStreak(day, minutes: 21 * 60 + 30)
     try await testFirstWordAtLaunch(day, minutes: 1140)
     try await testFirstWordAtLaunch(day, minutes: 21 * 60 + 30)
+}
+
+@MainActor
+private func testReminderFailures(_ day: String) async {
+    let center = TestCenter()
+    let reminders = Reminders(center: center, defaults: center.defaults) {}
+    func write(_ words: Int) async {
+        reminders.update(words: words, goal: 750, streak: 0, day: day, met: false, wrote: words > 0)
+        await reminders.finish()
+    }
+    center.duringAdd = {
+        center.duringAdd = nil
+        throw URLError(.timedOut)
+    }
+    reminders.launch()
+    await write(0)
+    precondition(center.pending.count == 30, "A timed-out add needs an immediate retry")
+    await write(1)
+    precondition(center.pending.count == 30, "A failed first add lost the rest of the schedule")
+    precondition(center.pending["reminder.daily.\(day)"]?.content.body == "1 of 750 words so far.")
+
+    // Lose part of the schedule at the center, then fail every replacement.
+    guard let missing = center.pending.keys.first(where: { !$0.hasSuffix(day) }) else { preconditionFailure() }
+    center.pending[missing] = nil
+    center.duringAdd = { throw URLError(.timedOut) }
+    var changes = 0
+    let relaunched = Reminders(center: center, defaults: center.defaults, scheduleChanged: { changes += 1 }) {}
+    relaunched.launch()
+    relaunched.update(words: 1, goal: 750, streak: 0, day: day, met: false, wrote: true)
+    await relaunched.finish()
+    let failed = await relaunched.settings()
+    precondition(failed["reminderError"] as? Bool == true && failed["denied"] as? Bool == false)
+    precondition(changes == 1)
+
+    // Normal typing must retry the missing date as well as today's progress.
+    var additions = 0
+    center.duringAdd = { additions += 1 }
+    relaunched.update(words: 2, goal: 750, streak: 0, day: day, met: false, wrote: true)
+    await relaunched.finish()
+    let recovered = await relaunched.settings()
+    precondition(recovered["reminderError"] as? Bool == false && changes == 2)
+    precondition(additions == 2 && center.pending[missing] != nil && center.pending.count == 30)
+    precondition(center.pending["reminder.daily.\(day)"]?.content.body == "2 of 750 words so far.")
 }
 
 @MainActor

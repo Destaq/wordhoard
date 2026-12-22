@@ -27,7 +27,7 @@ class LauncherTest(unittest.TestCase):
             /usr/bin/nohup() {
                 case "$child" in
                     bind|other) echo "Address already in use" >&2; return 75 ;;
-                    fail) echo "Found two journal folders" >&2; return 1 ;;
+                    fail) echo "Missing journal.sqlite3" >&2; return 1 ;;
                 esac
             }
             kill() { [[ "$child" == live ]]; }
@@ -55,15 +55,15 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual(result.stdout.strip(), URL)
                 self.assertEqual(result.stderr, "")
 
-    def test_live_child_waits_for_migration_lock(self):
+    def test_live_child_waits_for_journal_check(self):
         result = self.launch(URL, 61, "live")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), URL)
 
-    def test_failed_migration_stops_polling(self):
+    def test_failed_journal_check_stops_polling(self):
         result = self.launch(URL, 10, "fail")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Found two journal folders", result.stderr)
+        self.assertIn("Missing journal.sqlite3", result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_failed_start_reports_error(self):

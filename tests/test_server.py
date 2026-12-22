@@ -48,7 +48,7 @@ class StartupTest(unittest.TestCase):
                 journal = server.Journal(home)
             journal.save(DAY, {"text": "First", "revision": 0})
             for day in range(1, 15):
-                (backups / f"2001-01-{day:02d}.json").write_text("{}")
+                (backups / f"2001-01-{day:02d}.json").write_text('{"entries":[{"date":"2000-01-01","text":"First"}],"projects":[]}')
             journal.save(DAY, {"text": "Second", "revision": 1})
             self.assertEqual(original.read_text(), "recovered")
             self.assertFalse((backups / "2001-01-01.json").exists())
@@ -159,7 +159,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", PATH + "/revisions/list")["versions"][-1],
                          {"revision": 1, "updatedAt": initial["updatedAt"]})
         backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()), {"entries": [initial], "projects": []})
+        self.assertEqual(json.loads(backup.read_text()),
+                         {"snapshotSequence": 1, "version": 2, "entries": [initial], "projects": []})
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
 
     def test_bad_snapshot_location_does_not_lose_content(self):
@@ -203,9 +204,7 @@ class ServerTest(unittest.TestCase):
         saved = self.request("PUT", PATH, data)
         self.assertEqual(saved, dict(data, updatedAt=saved["updatedAt"], revision=2))
         for change in [
-            {"goal": 0}, {"goal": True}, {"goal": 100001}, {"goal": 2.5}, {"projectWords": -1},
-            {"timeline": [[111, True]]}, {"timeline": [[-1, 0]]}, {"timeline": ["oops"]},
-            {"timeline": [[0, 0]] * 5001}, {"timeline": [[15, 20, 25]]}, {"timeline": None},
+            {"goal": 0}, {"goal": True}, {"goal": 100001}, {"goal": 2.5},
         ]:
             self.request("PUT", PATH, dict(old, **change), status=400)
         self.assertEqual(self.request("GET", "/api/entries"), {"entries": [saved]})
@@ -221,7 +220,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(server.Journal(self.home).projects(), {"projects": [edited]})
         self.assertEqual(self.request("GET", MANUSCRIPT + "/revisions"), {"projects": [first]})
         backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()), {"entries": [], "projects": [first]})
+        self.assertEqual(json.loads(backup.read_text()),
+                         {"snapshotSequence": 1, "version": 2, "entries": [], "projects": [first]})
         restored = self.request("PUT", MANUSCRIPT, dict(first, revision=edited["revision"]))
         for i in range(22):
             restored = self.request("PUT", MANUSCRIPT, dict(restored, title=str(i)))
@@ -259,7 +259,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", MANUSCRIPT + "/revisions"), {"projects": [first]})
         self.assertEqual(self.request("GET", PATH + "/revisions"), {"entries": [entry]})
         backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()), {"entries": [entry], "projects": [first]})
+        self.assertEqual(json.loads(backup.read_text()),
+                         {"snapshotSequence": 1, "version": 2, "entries": [entry], "projects": [first]})
 
     def test_atomic_activity_storage_failure(self):
         first = self.request("PUT", MANUSCRIPT, PROJECT)
@@ -292,6 +293,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/projects"), {"projects": [dict(PROJECT, revision=1)]})
         self.assertEqual(self.request("POST", "/api/import", {"entries": []}), {"imported": 0, "skipped": 0})
 
+    def test_split_import_requires_a_source_and_allows_reordering(self):
+        left, right = PROJECT["chapters"]
+        split = {"from": left["id"], "date": DAY, "at": 1, "before": 3, "words": 2}
+        project = dict(PROJECT, chapters=[dict(right, split=split)])
+        batch = {"entries": [], "projects": [project]}
+        self.request("POST", "/api/import", batch, status=400)
+        project["chapters"].append(left)
+        self.assertEqual(self.request("POST", "/api/import", batch)["projectsImported"], 1)
+        note = {"date": DAY, "text": "", "revision": 0}
+        self.request("PUT", MANUSCRIPT, dict(project, revision=1, editedChapter=right["id"], activity=note))
+
     def test_title_and_project_credit_survive_backup_and_import(self):
         credit = {"date": DAY, "words": 7}
         entry = {"date": DAY, "title": "Čtvrtek", "revision": 0, "projectWords": 7, "text": "Thoughts"}
@@ -303,7 +315,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", PATH + "/revisions")["entries"], [first])
         backup = self.home / "backups" / (date.today().isoformat() + ".json")
         snapshot = json.loads(backup.read_text())
-        self.assertEqual(snapshot, {"entries": [first], "projects": [project]})
+        self.assertEqual(snapshot, {"snapshotSequence": 1, "version": 2, "entries": [first], "projects": [project]})
         restored = server.Journal(self.home / "restored")
         restored.import_entries(snapshot)
         self.assertEqual(restored.read(), {"entries": [first]})
@@ -325,6 +337,7 @@ class ServerTest(unittest.TestCase):
         expected = {
             "projectId": first["id"], "projectTitle": first["title"], "chapterId": one["id"],
             "title": one["title"], "text": one["text"], "updatedAt": first["updatedAt"],
+            "chapterOrder": [one["id"], two["id"]],
         }
         self.assertEqual(self.request("GET", PATH + "/chapters"), {"chapters": [expected]})
         revised = dict(one, text="Last edit of the day.", title="Opening")
@@ -349,6 +362,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([d["date"] for d in all_days], [DAY, DAY, tomorrow["date"]])
         self.assertEqual(server.Journal(self.home).day_drafts(), {"dayDrafts": all_days})
 
+    def test_dated_drafts_keep_only_same_day_credit(self):
+        chapter = dict(PROJECT["chapters"][0], credit={"date": DAY, "words": 0, "growth": 500})
+        note = {"date": DAY, "text": "", "revision": 0, "projectWords": 200}
+        project = dict(PROJECT, chapters=[chapter], credit={"date": DAY, "words": 100, "entered": 130, "nonWriting": 15})
+        saved = self.request("PUT", MANUSCRIPT, dict(project, editedChapter=chapter["id"], activity=note))
+        tomorrow = dict(note, date="2024-03-01")
+        self.request("PUT", MANUSCRIPT, dict(saved, editedChapter=chapter["id"], activity=tomorrow))
+        first, second = self.request("GET", "/api/day-drafts")["dayDrafts"]
+        self.assertEqual(first["chapterWords"], 0)
+        self.assertEqual(first["projectWords"], 100)
+        self.assertNotIn("chapterWords", second)
+        self.assertNotIn("projectWords", second)
+
     def test_chapter_backup_and_import_ignore_duplicates(self):
         chapter = PROJECT["chapters"][0]
         note = {"date": DAY, "text": "", "revision": 0}
@@ -359,7 +385,8 @@ class ServerTest(unittest.TestCase):
         self.request("PUT", PATH, dict(entry, text="After backup"))
         backup = self.home / "backups" / (date.today().isoformat() + ".json")
         snapshot = json.loads(backup.read_text())
-        self.assertEqual(snapshot, {"entries": [entry], "projects": [project], "dayDrafts": drafts})
+        self.assertEqual(snapshot, {"snapshotSequence": 1, "version": 2, "entries": [entry],
+                                    "projects": [project], "dayDrafts": drafts})
         restored = server.Journal(self.home / "restored")
         self.assertEqual(restored.import_entries(snapshot)["dayDraftsImported"], 1)
         self.assertEqual(restored.day_drafts(), {"dayDrafts": drafts})
@@ -387,7 +414,7 @@ class ServerTest(unittest.TestCase):
         }
         for change in [
             {"date": "2023-02-29"}, {"chapterId": None}, {"projectId": "bad"}, {"projectTitle": "a" * 4097},
-            {"updatedAt": True}, {"title": 1}, {"text": None},
+            {"updatedAt": True}, {"title": 1}, {"text": None}, {"chapterWords": False}, {"projectWords": -1},
         ]:
             self.request("POST", "/api/import", {
                 "entries": [note], "projects": [PROJECT], "dayDrafts": [item, dict(item, **change)],
@@ -415,14 +442,19 @@ class ServerTest(unittest.TestCase):
 
     def test_invalid_credit_and_title(self):
         valid = {"date": DAY, "words": 0}
+        book = PROJECT
         for credit in [None, [], {}, {"words": 0}, {"date": DAY}, dict(valid, date="2023-02-29"),
+                       dict(valid, nonWriting=-1), dict(valid, pastNonWriting=10**7 + 1),
                        dict(valid, words=10**7 + 1), dict(valid, words=-1), dict(valid, words=True)]:
-            self.request("PUT", MANUSCRIPT, dict(PROJECT, credit=credit), status=400)
+            book = self.request("PUT", MANUSCRIPT, dict(book, credit=credit))
+            self.assertTrue(book["settled"])
+            self.assertNotIn("credit", book)
+            self.assertEqual(book["chapters"], PROJECT["chapters"])
         for value in [False, 1, None, "ů" * 2049]:
             self.request("PUT", PATH, {"text": "", "revision": 0, "title": value}, status=400)
         data = {"text": "", "revision": 0, "title": "ů" * 2048}
         self.assertEqual(self.request("PUT", PATH, data)["title"], data["title"])
-        self.assertEqual(self.request("PUT", MANUSCRIPT, dict(PROJECT, credit=valid))["credit"], valid)
+        self.assertEqual(self.request("PUT", MANUSCRIPT, dict(book, credit=valid))["credit"], valid)
 
     def test_invalid_projects(self):
         chapter = PROJECT["chapters"][0]
@@ -484,38 +516,25 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(token.exists())
         self.assertEqual(target.read_text(), "The desk")
 
-    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS renamex_np")
-    def test_default_launch_moves_the_journal_before_publishing_the_key(self):
+    def test_default_launch_opens_the_journal_before_publishing_the_key(self):
         with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True):
             home = server.launch_home()
-            old = home.parent / server.LEGACY_FOLDER
-            journal = server.Journal(old)
-            journal.save(DAY, {"text": "Before", "revision": 0})
+            server.Journal(home).save(DAY, {"text": "Before", "revision": 0})
             self.home = None
+            with patch.object(server, "open_journal", side_effect=ValueError("Missing journal")):
+                with self.assertRaisesRegex(ValueError, "Missing journal"):
+                    server.LocalServer(0, public=self.httpd.public)
             self.start(self.httpd.public)
             with server.published_url(self.httpd) as url:
-                self.assertTrue(old.is_symlink())
-                self.assertTrue(old.samefile(home))
                 self.assertEqual(server.running_url(home, self.port), url)
                 self.assertEqual(self.call("GET", "/api/settings", authenticated=False)[0], 403)
-                self.request("HEAD", "/api/settings")
-                self.assertEqual(self.request("GET", "/api/settings"), {"moved": True})
                 self.assertEqual(self.request("GET", "/api/settings"), {})
                 self.assertEqual(self.request("GET", "/api/entries")["entries"][0]["text"], "Before")
 
-    def test_launch_key_never_creates_a_second_folder_after_failed_swap(self):
-        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=True), \
-                patch.object(server, "swap_folders", side_effect=OSError("Swap unsupported")), \
-                patch.object(sys, "stderr"):
-            home = server.launch_home()
-            old = home.parent / server.LEGACY_FOLDER
-            server.Journal(old)
-            self.home = None
-            self.start(self.httpd.public)
-            with server.published_url(self.httpd) as url:
-                self.assertFalse(os.path.lexists(home))
-                self.assertEqual(server.running_url(home, self.port), url)
-                self.assertTrue(self.httpd.journal.home.samefile(old))
+    def test_launch_key_never_creates_the_journal_folder(self):
+        with server.published_url(self.httpd) as url:
+            self.assertFalse(self.home.exists())
+            self.assertEqual(server.running_url(self.home, self.port), url)
 
     def test_reopen_after_repairing_journal_permissions(self):
         self.home = self.home.with_name("shared")
@@ -617,7 +636,7 @@ class ServerTest(unittest.TestCase):
         for update in [
             {"date": "2024-02-27"}, {"revision": False}, {"revision": -1},
             {"text": None}, {"text": "\udfff"}, {"activeMs": -2}, {"breaks": 0.3},
-            {"startedAt": {}}, {"completedAt": "none"}, {"peakWords": 10**25},
+            {"startedAt": {}},
         ]:
             self.request("PUT", PATH, dict(valid, **update), status=400)
         self.request("PUT", PATH, {"text": "no revision"}, status=400)
@@ -627,6 +646,19 @@ class ServerTest(unittest.TestCase):
         self.request("PUT", "/api/entries/2023-02-29", valid, status=400)
         self.request("POST", "/api/import", {"entries": "hello"}, status=400)
         self.assertEqual(self.request("GET", "/api/entries"), {"entries": []})
+
+    def test_repair_invalid_credit(self):
+        valid = {"revision": 0, "text": "first"}
+        for update in [
+            {"completedAt": "none"}, {"peakWords": 10**25}, {"projectWords": -1},
+            {"timeline": [[111, True]]}, {"timeline": [[-1, 0]]}, {"timeline": ["oops"]},
+            {"timeline": [[0, 0]] * 5001}, {"timeline": [[15, 20, 25]]}, {"timeline": None},
+            {"nonWriting": False}, {"badgePeak": -1}, {"projectNonWriting": -1},
+            {"badgeTimeline": [[1, False]]}, {"badgeTimeline": None},
+        ]:
+            valid = self.request("PUT", PATH, dict(valid, **update))
+            self.assertTrue(valid["settled"])
+            self.assertEqual(valid["text"], "first")
 
     def test_isolated_command_line(self):
         home = self.home / "isolated"

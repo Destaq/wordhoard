@@ -11,7 +11,7 @@ if [[ ! -f public/js/app.js || -n "$(find src -type f -newer public/js/app.js -p
         exit 1
     fi
     if ! npm run build; then
-        echo "Wordhoard could not build the writing desk. Check the errors above." >&2
+        echo "Wordhoard couldn’t build the app. Check the errors above." >&2
         exit 1
     fi
 fi
@@ -19,12 +19,12 @@ launch_url() {
     /usr/bin/python3 -B "$PWD/server.py" --launch-url
 }
 if ! url=$(launch_url); then
-    # Show startup errors, including both paths if the journal folders conflict.
+    # Show startup errors, including advice on recovering a missing journal.
     log=$(mktemp -t wordhoard)
     trap 'rm -f "$log"' EXIT
     /usr/bin/nohup /usr/bin/python3 -B "$PWD/server.py" </dev/null >/dev/null 2>"$log" &
     pid=$!
-    # A live child may still be waiting for the migration lock.
+    # A live child may still be checking the journal.
     deadline=
     until url=$(launch_url); do
         if [[ -z "$deadline" ]] && ! kill -0 "$pid" 2>/dev/null; then

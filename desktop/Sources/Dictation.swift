@@ -271,7 +271,7 @@ private func microphoneTap(from source: AVAudioFormat, to format: AVAudioFormat,
         do {
             guard let chunk = try dictationBuffer(buffer, using: converter) else { return }
             if case .dropped = input.yield(AnalyzerInput(buffer: chunk)) {
-                input.finish(throwing: DictationError("Speech processing fell behind. Please start dictation again."))
+                input.finish(throwing: DictationError("Dictation couldn’t keep up. Start it again."))
             }
         } catch {
             input.finish(throwing: error)
@@ -285,7 +285,7 @@ func dictationBuffer(_ source: AVAudioPCMBuffer, using converter: AVAudioConvert
     let frames = ceil(Double(source.frameLength) * format.sampleRate / source.format.sampleRate)
     guard source.format == converter.inputFormat,
           let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
-        throw DictationError("Couldn’t read microphone audio. Try starting dictation again.")
+        throw DictationError("Couldn’t hear the microphone. Restart dictation.")
     }
     var consumed = false
     var error: NSError?
@@ -297,6 +297,6 @@ func dictationBuffer(_ source: AVAudioPCMBuffer, using converter: AVAudioConvert
         return source
     }
     if let error { throw error }
-    guard status != .error else { throw DictationError("Couldn’t convert microphone audio.") }
+    guard status != .error else { throw DictationError("Couldn’t process audio from the microphone.") }
     return buffer.frameLength > 0 ? buffer : nil
 }
