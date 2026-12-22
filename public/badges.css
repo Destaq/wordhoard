@@ -56,10 +56,10 @@
 /* First-earn celebration */
 .earned-card{position:fixed;left:50%;bottom:calc(var(--dock) + 1rem);z-index:11;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.35rem 1rem;align-items:center;width:min(27rem,calc(100vw - 2rem));padding:1rem .75rem 1rem 1.1rem;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:.9rem;box-shadow:0 22px 50px -20px rgb(0 0 0/.38),0 2px 6px rgb(0 0 0/.06);transform:translateX(-50%);animation:earned-in .5s cubic-bezier(.2,.9,.25,1.15) both}
 .earned-card.leaving{animation:earned-out .26s ease-in both}
-.earned-art{display:flex;align-items:center}
+.earned-art{display:flex;align-items:center;gap:.7rem}
 .earned-art .art{width:4.4rem;animation:earned-pop .75s .1s cubic-bezier(.2,.9,.3,1.35) both}
-.earned-art.many .art{width:3.1rem}
-.earned-art.many .art+.art{margin-left:-.9rem}
+.earned-art.many .art{width:3rem}
+@media (max-width:30rem){.earned-art{gap:.45rem}.earned-art.many .art{width:2.3rem}}
 .earned-art .art:nth-child(2){animation-delay:.2s}
 .earned-art .art:nth-child(3){animation-delay:.3s}
 .earned-eyebrow{margin:0;font-size:.72rem;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
