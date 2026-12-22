@@ -254,7 +254,7 @@ test('Settings uses the right redirect and only local requests carry the launch 
   modal.open = true
   returned.openPanel()
   await tick()
-  assert.match(node('.modal-body').innerHTML,/Playlist for daily pages/)
+  assert.match(node('.modal-body').innerHTML,/Music for daily pages/)
   assert.match(node('.spotify-track').innerHTML,/&lt;Rain&gt;.*Music/)
   assert.match(node('#spotify-device').innerHTML,/Mac.*Phone/)
   const picker = node('#spotify-playlist')
@@ -449,7 +449,7 @@ for (const source of ['playlist','phone']) {
     Object.assign(document,{hidden:true})
     const other = setupSpotify(false)
     const stopped = Promise.withResolvers<void>()
-    other.bindAmbience(stopped.resolve)
+    other.bindAmbience(stopped.resolve,()=>{})
     Object.assign(document,{hidden:false})
     const tab = setupSpotify(false)
     tab.view('daily')
@@ -469,7 +469,7 @@ test('the storage fallback ignores an older poll from another tab but accepts fr
   local.set('ink:spotify-linked','true')
   const rain = setupSpotify(false), tab = setupSpotify(false)
   let stops = 0
-  rain.bindAmbience(()=>stops++)
+  rain.bindAmbience(()=>stops++,()=>{})
   tab.view('daily')
   await tick()
   tab.edit('insertText',false)
@@ -498,7 +498,7 @@ test('a poll during Rain’s pending pause cannot cancel Rain, but a queued Play
   const key = 'ink:spotify-playing'
   const deliver = () => window.dispatchEvent(Object.assign(new Event('storage'),{key,newValue:local.get(key)}))
   let stops = 0
-  rain.bindAmbience(()=>stops++)
+  rain.bindAmbience(()=>stops++,()=>{})
   tab.view('daily')
   await tick()
   const pause = Promise.withResolvers<void>()

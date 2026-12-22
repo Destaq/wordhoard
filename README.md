@@ -7,8 +7,9 @@
 <p align="center"><em>Write every day. Finish the book.</em></p>
 
 <p align="center">
-  <a href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.zip"><strong>Download for Mac</strong></a> ·
-  <a href="https://wordhoard.simonilincev.com">Website</a>
+  <a href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg"><strong>Download for Mac</strong></a> ·
+  <a href="https://wordhoard.simonilincev.com">Website</a> ·
+  <a href="https://wordhoard.simonilincev.com/guide">Guide</a>
 </p>
 
 <picture>
@@ -46,13 +47,13 @@ Spotify needs an internet connection. To control playback you also need Spotify 
 1. In Wordhoard, open **Settings → Spotify → Set up Spotify**. Copy the redirect URI.
 2. In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), choose **Create app**. Name the app, select **Web API** and paste the redirect URI into the app settings.
 3. Save the app. Copy its **Client ID** into Wordhoard and choose **Connect**. Finish signing in through your browser.
-4. Open Spotify on the device you want to listen on. In Wordhoard, go to **Write → Ambient sounds**. You can choose one playlist for daily pages and a different one for each manuscript.
+4. Open Spotify on the device you want to listen on. In Wordhoard, go to **Write → Ambient sounds**. Pick one of your playlists, search Spotify, or paste a link to a playlist, album or artist. Daily pages and each manuscript can have their own.
 
 The Mac app needs port 43821 during sign-in. The browser version uses the port Wordhoard runs on (7500 by default).
 
-In Settings you can start playback when you type and pause it when you leave Write or reach your goal.
+In Settings you can play your music when you start typing and pause it when you leave Write or reach your goal.
 
-Spotify plays the audio on your device. Wordhoard sends playback requests to Spotify and keeps your writing local. The Mac app saves the refresh token in Keychain. The browser version saves it in the local, unencrypted SQLite database. Wordhoard leaves tokens out of exports and daily backups. Disconnect in Settings to remove the saved token.
+Spotify plays the audio on your device. Wordhoard sends your playback requests and music searches to Spotify and keeps your writing local. The Mac app saves the refresh token in Keychain. The browser version saves it in the local, unencrypted SQLite database. Wordhoard leaves tokens out of exports and daily backups. Disconnect in Settings to remove the saved token.
 
 ## Run from source
 

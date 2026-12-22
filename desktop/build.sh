@@ -37,7 +37,6 @@ executable="$contents/MacOS/Wordhoard"
 notarize() {
     # Exclude local ad-hoc builds before anything is submitted to Apple.
     codesign --verify --strict -R='anchor apple generic' "$app"
-    # Only publish the archive rebuilt after stapling the ticket.
     archive="$TMPDIR/Wordhoard.zip"
     rm -f "$archive"
     ditto -c -k --keepParent "$app" "$archive"
@@ -45,9 +44,30 @@ notarize() {
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     rm "$archive"
-    ditto -c -k --keepParent "$app" "$archive"
-    mv "$archive" build/Wordhoard.zip
-    echo "Ready to upload $PWD/build/Wordhoard.zip"
+
+    # Staple the image as well, so both it and the installed app open offline.
+    image="$TMPDIR/Wordhoard.dmg"
+    disk_image "$image"
+    codesign --force --timestamp --sign "$(codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1)" "$image"
+    xcrun notarytool submit "$image" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$image"
+    xcrun stapler validate "$image"
+    mv "$image" build/Wordhoard.dmg
+    echo "Ready to upload $PWD/build/Wordhoard.dmg"
+}
+
+# dmg/DS_Store holds the window size, icon positions and background. It
+# refers to the volume by name, so keep "Wordhoard".
+disk_image() {
+    local folder="$TMPDIR/dmg"
+    rm -rf "$folder" "$1"
+    mkdir -p "$folder"
+    ditto "$app" "$folder/Wordhoard.app"
+    ln -s /Applications "$folder/Applications"
+    cp dmg/background.tiff "$folder/.background.tiff"
+    cp dmg/DS_Store "$folder/.DS_Store"
+    hdiutil create -quiet -volname Wordhoard -srcfolder "$folder" -fs HFS+ -format UDZO "$1"
+    rm -rf "$folder"
 }
 
 # Allow a separate submission after testing an existing Developer ID build.

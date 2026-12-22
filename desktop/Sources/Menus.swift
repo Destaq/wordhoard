@@ -63,7 +63,8 @@ extension AppDelegate {
         window.item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
 
         let help = menu("Help")
-        help.item("Wordhoard Help", #selector(showReadme), "?").target = self
+        help.item("Wordhoard Guide", #selector(showGuide), "?").target = self
+        help.item("Technical Notes", #selector(showReadme)).target = self
         NSApp.mainMenu = bar
         NSApp.windowsMenu = window
         NSApp.helpMenu = help
@@ -77,6 +78,9 @@ extension AppDelegate {
     @objc private func zoomIn(_ sender: NSMenuItem) { webView.pageZoom = min(2, webView.pageZoom + 0.1) }
     @objc private func zoomOut(_ sender: NSMenuItem) { webView.pageZoom = max(0.5, webView.pageZoom - 0.1) }
 
+    @objc private func showGuide(_ sender: NSMenuItem) {
+        NSWorkspace.shared.open(URL(string: "https://wordhoard.simonilincev.com/guide")!)
+    }
     @objc private func showReadme(_ sender: NSMenuItem) {
         if let url = Bundle.main.url(forResource: "README", withExtension: "md") {
             NSWorkspace.shared.open(url)

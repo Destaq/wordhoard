@@ -1,7 +1,7 @@
-import {SpotifyError, type SpotifyApi, type Device, type Playback, type Playlist} from './spotify-api.ts'
+import {SpotifyError, type SpotifyApi, type Device, type Match, type Playback, type Playlist} from './spotify-api.ts'
 import {isRecord} from './types.ts'
 
-type Remote = Pick<SpotifyApi,'playback'|'devices'|'playlists'|'control'|'transfer'|'close'>
+type Remote = Pick<SpotifyApi,'playback'|'devices'|'playlists'|'find'|'control'|'transfer'|'close'>
 type Action = 'play'|'pause'|'previous'|'next'
 interface Options { typing: boolean, leave: boolean, goal: boolean }
 interface Hooks {
@@ -280,6 +280,16 @@ export function spotifySession(saved: unknown, hooks: Hooks, restoring=false) {
     get playlists() { return playlists },
     get message() { return !online ? offline : controlError || pollError || listError || deviceError },
     get retryLists() { return online && !loading && !!(listError || deviceError) },
+    async find(query: string): Promise<Match[]> {
+      const remote = api
+      if (!remote) return []
+      try { return await remote.find(query) }
+      catch (error) {
+        // A late failure from a replaced connection mustn't expire the new one.
+        if (api!==remote) return []
+        throw new Error(failed(error))
+      }
+    },
     sync(value: unknown) {
       preferences(value)
       hooks.update()

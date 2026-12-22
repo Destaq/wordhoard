@@ -1,4 +1,4 @@
-import {SpotifyApi, SpotifyError, type Playlist} from './spotify-api.ts'
+import {SpotifyApi, SpotifyError, type Match, type Playlist} from './spotify-api.ts'
 import {spotifySession} from './spotify.ts'
 import {differentJournal, localRequest, persistLaunchKey, SaveError} from './store.ts'
 import {isRecord} from './types.ts'
@@ -42,12 +42,18 @@ function panelMarkup(daily: boolean) {
       </div>
     </div>
     <label hidden>Device<select id="spotify-device"></select></label>
-    <label for="spotify-playlist">Playlist for ${daily ? 'daily pages' : 'this manuscript'}</label>
+    <label for="spotify-playlist">Music for ${daily ? 'daily pages' : 'this manuscript'}</label>
     <div class="spotify-picker">
       <select id="spotify-playlist" disabled><option>Loading playlists…</option></select>
-      ${ib('spotify-start','play','Start playlist','disabled')}
+      ${ib('spotify-start','play','Play this music','disabled')}
     </div>
-    <p class="hint" role="status"></p>
+    <form id="spotify-search">
+      <input type="search" id="spotify-query" aria-label="Search Spotify" placeholder="Search Spotify or paste a link" autocomplete="off" spellcheck="false">
+      <button class="btn">Search</button>
+    </form>
+    <p class="hint" id="spotify-found" role="status"></p>
+    <ul id="spotify-matches"></ul>
+    <p class="hint" id="spotify-message" role="status"></p>
     ${btn('spotify-retry','Reload devices and playlists','','text-btn','hidden')}
   </section>`
 }
@@ -55,8 +61,9 @@ function panelMarkup(daily: boolean) {
 export function setupSpotify(desktop: boolean) {
   let state: 'ready'|'checking'|'pending'|'expired'|'unknown'|'disconnecting' = 'ready'
   let clientId = '', error = ''
-  let checking: number | undefined, attempt = 0
+  let checking: number | undefined, attempt = 0, searches = 0
   let stopAmbience: (()=>void) | undefined
+  let showPlaying: (()=>void) | undefined
   // A hidden tab may still be playing or loading a sound, with polling off.
   function onPlayback(message: unknown) {
     if (message==='play' || (typeof message==='number' && session.acceptsPoll(message))) stopAmbience?.()
@@ -107,6 +114,7 @@ export function setupSpotify(desktop: boolean) {
   }
 
   function update() {
+    showPlaying?.()
     const name = session.offer?.name ?? ''
     if (offer.dataset.name!==name) {
       offer.dataset.name = name
@@ -149,7 +157,7 @@ export function setupSpotify(desktop: boolean) {
     } else picker.innerHTML = session.retryLists ? '<option>Playlists unavailable</option>' : '<option>Loading playlists…</option>'
     $<HTMLButtonElement>('[data-action="spotify-start"]',section).disabled = !session.choice
     $('[data-action="spotify-retry"]',section).hidden = !session.retryLists
-    const status = $('[role="status"]',section)
+    const status = $('#spotify-message',section)
     if (status.textContent!==session.message) status.textContent = session.message
   }
 
@@ -186,8 +194,8 @@ export function setupSpotify(desktop: boolean) {
     const guide = '<small><a href="https://developer.spotify.com/documentation/web-api/concepts/apps" target="_blank" rel="noopener noreferrer">Spotify’s guide</a></small>'
     settings.innerHTML = `<h2>Spotify</h2>
       ${pending ? '<p>Finish signing in with Spotify in your browser.</p>' : session.connected ?
-        `<p>Keep Spotify open on your device. In Write, open Ambient sounds to choose a playlist.</p>
-        ${toggle('typing','Start the playlist when I start typing')}
+        `<p>Keep Spotify open on your device. In Write, open Ambient sounds to choose your music.</p>
+        ${toggle('typing','Play my music when I start typing')}
         ${toggle('leave','Pause when I leave Write')}
         ${toggle('goal','Pause when I reach my daily goal')}
         <details><summary>Connection details</summary><p>Redirect URI for the ${dashboard}</p>${uri}${guide}</details>` :
@@ -310,7 +318,7 @@ export function setupSpotify(desktop: boolean) {
       if (result.connected===true && !error) {
         remember(linked,true)
         session.connect(new SpotifyApi(getToken))
-        if (returning || wasPending) tell('Spotify connected. Choose a playlist in Ambient sounds.',5000)
+        if (returning || wasPending) tell('Spotify connected. Choose your music in Ambient sounds.',5000)
         if (modal.open && modal.querySelector('.tool-tracks')) {
           panel()?.remove()
           openPanel()
@@ -349,13 +357,50 @@ export function setupSpotify(desktop: boolean) {
     }
   }
 
+  function choose(match: Match) {
+    session.choose({id:match.id,name:match.name})
+    $('#spotify-matches',modal).innerHTML = ''
+    $('#spotify-found',modal).textContent = match.name+' selected.'
+    $<HTMLInputElement>('#spotify-query',modal).value = ''
+    $<HTMLButtonElement>('[data-action="spotify-start"]',modal).focus()
+  }
+
+  async function search(form: HTMLFormElement) {
+    const query = $<HTMLInputElement>('#spotify-query',form).value.trim()
+    if (!query) return
+    const box = $('#spotify-matches',modal), found = $('#spotify-found',modal), current = ++searches
+    box.innerHTML = ''
+    found.textContent = 'Searching…'
+    try {
+      const matches = await session.find(query)
+      if (current!==searches || !box.isConnected) return
+      const [first] = matches
+      // A pasted link already names exactly what to play.
+      if (first && matches.length===1 && /^(https?:|spotify:)/i.test(query)) return choose(first)
+      found.textContent = first ? matches.length+(matches.length===1 ? ' result' : ' results') : 'No results.'
+      box.innerHTML = matches.map((match,i)=>`<li><button type="button" data-match="${i}">
+        <span>${escape(match.name)}</span><small>${escape(match.detail)}</small></button></li>`).join('')
+      for (const button of box.querySelectorAll<HTMLButtonElement>('[data-match]')) {
+        const match = matches[Number(button.dataset.match)]
+        if (match) button.onclick = () => choose(match)
+      }
+    } catch (reason) {
+      if (current===searches && box.isConnected) found.textContent = reason instanceof Error ? reason.message : unavailable
+    }
+  }
+
   function openPanel() {
     if (!session.connected && state!=='expired' && state!=='unknown') return
     $('.modal-body',modal).insertAdjacentHTML('afterbegin',panelMarkup(session.writing==='daily'))
     const device = $<HTMLSelectElement>('#spotify-device',modal)
     device.onchange = () => { if (device.value) void session.control('transfer',device.value) }
     const lists = $<HTMLSelectElement>('#spotify-playlist',modal)
-    lists.onchange = () => session.choose(session.playlists?.find(item=>item.id===lists.value))
+    lists.onchange = () => {
+      const current = session.choice
+      session.choose(current?.id===lists.value ? current : session.playlists?.find(item=>item.id===lists.value))
+    }
+    const form = $<HTMLFormElement>('#spotify-search',modal)
+    form.onsubmit = event => { event.preventDefault(); void search(form) }
     activity()
   }
 
@@ -397,7 +442,8 @@ export function setupSpotify(desktop: boolean) {
 
   return {
     view:session.view, edit:session.edit, goalReached:session.goalReached, beforeAmbience:session.beforeAmbience,
-    bindAmbience(stop: ()=>void) { stopAmbience = stop },
+    bindAmbience(stop: ()=>void,changed: ()=>void) { stopAmbience = stop; showPlaying = changed },
+    get playing() { return session.connected && session.track?.playing ? session.track.title || 'Spotify' : '' },
     settings(section: HTMLElement) { settings = section; renderSettings() },
     openPanel,
     command(action: string) {

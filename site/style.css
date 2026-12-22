@@ -108,6 +108,21 @@ progress::-moz-progress-bar {background:var(--accent)}
 figcaption,.example {font-size:.9rem;color:var(--muted);text-wrap:balance}
 figcaption {margin-top:1.25rem}
 
+/* Guide */
+.manual {width:min(90%,42rem);margin-inline:auto;padding-block:clamp(3rem,5vw,4.5rem) var(--space)}
+.manual h1 {font-size:clamp(2.5rem,5vw,3.5rem);text-align:left}
+.manual h2 {font-size:1.75rem;letter-spacing:-.03em}
+.manual section {margin-top:3.25rem;scroll-margin-top:1.5rem}
+.manual p,.manual pre {margin-top:1rem}
+.manual pre {font:1.0625rem/1.6 var(--serif);white-space:pre-wrap;background:var(--faint);padding:1.25rem 1.5rem;border-radius:8px}
+.manual code,.manual kbd {font:500 .9em/1.4 var(--sans);background:var(--faint);border:1px solid var(--line);border-radius:5px;padding:.1em .4em;white-space:nowrap}
+.contents {list-style:none;margin-top:1.75rem;columns:2;column-gap:2rem;font-size:1rem}
+.contents li {break-inside:avoid;margin-bottom:.6rem}
+.contents a {color:var(--accent);text-underline-offset:.2em}
+.keys {margin-top:1rem}
+.keys div {display:flex;flex-wrap:wrap;justify-content:space-between;gap:.25rem 1.5rem;padding-block:.6rem;border-bottom:1px solid var(--line)}
+@media (max-width:30rem) {.contents {columns:1}}
+
 /* Facing pages */
 .feature,.privacy {
   display:grid;grid-template-columns:minmax(0,42fr) minmax(0,58fr);align-items:center;

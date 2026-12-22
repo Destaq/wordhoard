@@ -1395,7 +1395,9 @@ function settings(){
     <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
     <p class="pref">Outline<kbd>${mod} + ${extra} + O</kbd></p>
     <p class="pref">Previous / next scene<kbd>${mod} + ${option} + ↑ / ↓</kbd></p>
+    <p class="pref">New scene<kbd>--- on its own line</kbd></p>
     <p class="pref">Previous / next chapter<kbd>${mod} + ${option} + ← / →</kbd></p>
+    <p class="pref">New chapter<kbd>${mod} + ${option} + Enter</kbd></p>
     <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Replace<kbd>${mod} + ${extra} + F</kbd></p>
     <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p>${desktop?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`;
   showNativeSettings(main);
@@ -1905,6 +1907,11 @@ document.addEventListener('keydown',ev=>{
       const {project,chapter}=active, delta=key==='arrowleft'?-1:1;
       const dest=project.chapters[project.chapters.indexOf(chapter)+delta];
       if(dest)go('project',{id:project.id,chapter:dest.id}).catch(report);
+      return;
+    }
+    if(key==='enter'){
+      ev.preventDefault();
+      if(!ev.repeat)chapterChange('add-chapter').catch(report);
       return;
     }
   }

@@ -32,10 +32,10 @@ async function copy(file: string, target = file) {
   await mkdir(join(path, '..'), {recursive: true})
   await copyFile(join(site, file), path)
 }
-for (const file of ['index.html', 'style.css', '_headers', 'favicon.ico', 'favicon-192.png', 'apple-touch-icon.png', 'og.png']) await copy(file)
+for (const file of ['index.html', 'guide.html', 'style.css', '_headers', 'favicon.ico', 'favicon-192.png', 'apple-touch-icon.png', 'og.png']) await copy(file)
 for (const file of assets) await copy(file, file.replace('assets/', versioned))
 
-const pages = ['index.html', 'style.css', ...globSync([join(dist, 'js/*.js')]).map(file => file.slice(dist.length))]
+const pages = ['index.html', 'guide.html', 'style.css', ...globSync([join(dist, 'js/*.js')]).map(file => file.slice(dist.length))]
 for (const page of pages) {
   const path = join(dist, page)
   const text = (await readFile(path, 'utf8')).replaceAll('assets/', versioned)

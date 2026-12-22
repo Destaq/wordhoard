@@ -8,7 +8,7 @@ import { createPlaylist, createRecording, type Player } from './ambience.ts'
 import type { setupSpotify } from './spotify-ui.ts'
 
 interface ToolOptions {
-  spotify?: Pick<ReturnType<typeof setupSpotify>, 'openPanel' | 'bindAmbience' | 'beforeAmbience'>
+  spotify?: Pick<ReturnType<typeof setupSpotify>, 'openPanel' | 'bindAmbience' | 'beforeAmbience' | 'playing'>
   getTotal(day: string): number
   setPrompt(text: string): void
 }
@@ -421,8 +421,9 @@ function ambience(spotify: ToolOptions['spotify']) {
 
   function update() {
     const button = $('[data-action="tool-sounds"]')
-    button.classList.toggle('tool-active', !!active)
-    button.title = active ? 'Ambient sounds, playing ' + active.sound.title : 'Ambient sounds'
+    const playing = active?.sound.title || spotify?.playing
+    button.classList.toggle('tool-active', !!playing)
+    button.title = playing ? 'Ambient sounds, playing ' + playing : 'Ambient sounds'
     button.setAttribute('aria-label', button.title)
     for (const item of modal.querySelectorAll<HTMLButtonElement>('[data-track]')) {
       const sound = sounds[Number(item.dataset.track)]
@@ -443,7 +444,7 @@ function ambience(spotify: ToolOptions['spotify']) {
   }
 
   window.addEventListener('pagehide', stop)
-  spotify?.bindAmbience(stop)
+  spotify?.bindAmbience(stop, update)
   return {
     sounds() {
       popup('Ambient sounds', `

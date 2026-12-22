@@ -2,7 +2,11 @@ import {isList,isRecord} from './types.ts'
 
 export interface Playback { playing: boolean, title: string, artist: string, cover: string, deviceId: string }
 export interface Device { id: string, name: string, active: boolean }
+// Saved choices from version 1.0 hold a bare playlist ID. Albums and artists
+// add their kind, for example "album:4aawyAB9vmqN3uQ7FjRGTy".
 export interface Playlist { id: string, name: string }
+export interface Match extends Playlist { detail: string }
+type Kind = 'playlist' | 'album' | 'artist'
 type Access = {accessToken: string, expiresIn: number}
 type Cached = {value: string, until: number}
 type Failure = 'reconnect' | 'premium' | 'device' | 'notFound' | 'offline' | 'rate' | 'other'
@@ -21,6 +25,16 @@ const reconnect=()=>new SpotifyError('reconnect','Reconnect Spotify in Settings.
 const failed=()=>new SpotifyError('other','The Spotify request failed. Try again.')
 const limited=(seconds: number)=>new SpotifyError('rate','Spotify is busy. Try again later.',seconds)
 const text=(s: unknown)=>typeof s==='string'?s:''
+const contextId=(kind: Kind,id: string)=>kind==='playlist'?id:kind+':'+id
+const contextUri=(id: string)=>'spotify:'+(id.includes(':')?id:'playlist:'+id)
+const names=(items: unknown)=>isList(items)?items.filter(isRecord).map(a=>text(a.name)).filter(Boolean).join(', '):''
+const label={playlist:'Playlist',album:'Album',artist:'Artist'}
+
+function linked(query: string): {kind: Kind, id: string} | undefined {
+  const match=/^(?:https?:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?|spotify:)(playlist|album|artist)[/:]([A-Za-z0-9]+)(?:[/?#].*)?$/i.exec(query)
+  const kind=match?.[1]?.toLowerCase(), id=match?.[2]
+  return id && (kind==='playlist' || kind==='album' || kind==='artist')?{kind,id}:undefined
+}
 
 function retryDelay(header: string | null) {
   if(!header)return 60
@@ -51,6 +65,7 @@ async function result(response: Response,read: boolean) {
   // confirms it's safe to start ambient sounds after a failed pause.
   if(reason==='NO_ACTIVE_DEVICE' || (response.status===404 && !read))
     throw new SpotifyError(reason==='NO_ACTIVE_DEVICE'?'device':'notFound','Open Spotify on a device, then try again')
+  if(response.status>=500)throw new SpotifyError('offline','Spotify isn’t responding. Try again.')
   throw failed()
 }
 
@@ -64,9 +79,11 @@ export class SpotifyApi {
   private cached?: Cached
   private refreshing?: Promise<Cached>
   private retryAt=0
+  private readonly pauses: number[]
 
-  constructor(getToken: ()=>Promise<Access>, send=fetch.bind(globalThis)) {
+  constructor(getToken: ()=>Promise<Access>, send=fetch.bind(globalThis), pauses=[600,1800]) {
     this.getToken=getToken
+    this.pauses=pauses
     this.send=send
   }
 
@@ -95,7 +112,20 @@ export class SpotifyApi {
     return this.refreshing
   }
 
+  // The first request after sign-in or sleep can fail before the connection
+  // settles. Reads are safe to repeat. A repeated Next would skip two tracks.
   private async request(path: string,method='GET',body?: object) {
+    for(let attempt=0; ;attempt++){
+      try{return await this.attempt(path,method,body)}
+      catch(error){
+        const wait=this.pauses[attempt]
+        if(method!=='GET' || this.closed || wait===undefined || !(error instanceof SpotifyError) || error.kind!=='offline')throw error
+        await new Promise(resolve=>setTimeout(resolve,wait))
+      }
+    }
+  }
+
+  private async attempt(path: string,method: string,body?: object) {
     for(let attempt=0; ;attempt++){
       this.check()
       const controller=new AbortController()
@@ -107,7 +137,7 @@ export class SpotifyApi {
         timer=setTimeout(()=>controller.abort(),15000)
         const headers=new Headers({Authorization:'Bearer '+token.value})
         if(body)headers.set('Content-Type','application/json')
-        const response=await this.send('https://api.spotify.com/v1/me'+path,{
+        const response=await this.send('https://api.spotify.com/v1'+path,{
           method,headers,body:body?JSON.stringify(body):undefined,signal:controller.signal,
           credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',
         })
@@ -132,12 +162,11 @@ export class SpotifyApi {
   }
 
   async playback(): Promise<Playback> {
-    const data=await this.request('/player')
+    const data=await this.request('/me/player')
     if(data===null)return {playing:false,title:'',artist:'',cover:'',deviceId:''}
     if(typeof data.is_playing!=='boolean')throw failed()
     const item=isRecord(data.item)?data.item:{}
-    const artist=isList(item.artists)?item.artists.filter(isRecord).map(a=>text(a.name)).filter(Boolean).join(', '):
-      isRecord(item.show)?text(item.show.name):''
+    const artist=names(item.artists) || (isRecord(item.show)?text(item.show.name):'')
     return {
       playing:data.is_playing,title:text(item.name),artist,
       cover:cover(isRecord(item.album)?item.album.images:item.images),
@@ -146,7 +175,7 @@ export class SpotifyApi {
   }
 
   async devices(): Promise<Device[]> {
-    const data=await this.request('/player/devices')
+    const data=await this.request('/me/player/devices')
     if(!isList(data?.devices))throw failed()
     const devices: Device[]=[]
     for(const item of data.devices){
@@ -157,17 +186,14 @@ export class SpotifyApi {
   }
 
   async playlists(): Promise<Playlist[]> {
-    const me=await this.request('')
-    if(typeof me?.id!=='string' || !me.id)throw failed()
     const playlists: Playlist[]=[]
-    // This endpoint also includes followed playlists. Count every item for
-    // pagination, but only offer the writer's own. Never follow a returned URL.
+    // This includes playlists the writer follows. Count every item for
+    // pagination, even the empty ones. Never follow a returned URL.
     for(let offset=0;offset<=100000;){
-      const page=await this.request('/playlists?limit=50&offset='+offset)
+      const page=await this.request('/me/playlists?limit=50&offset='+offset)
       if(!isList(page?.items))throw failed()
       for(const item of page.items){
-        if(isRecord(item) && isRecord(item.owner) && item.owner.id===me.id &&
-           typeof item.id==='string' && item.id && typeof item.name==='string')
+        if(isRecord(item) && typeof item.id==='string' && item.id && typeof item.name==='string')
           playlists.push({id:item.id,name:item.name})
       }
       if(!page.next || !page.items.length)break
@@ -176,15 +202,45 @@ export class SpotifyApi {
     return playlists
   }
 
+  // Search Spotify, or look up a pasted share link.
+  async find(query: string): Promise<Match[]> {
+    query=query.trim()
+    if(!query)return []
+    const link=linked(query)
+    if(link){
+      const {kind,id}=link
+      let name=''
+      try{name=text((await this.request('/'+kind+'s/'+id))?.name)}
+      catch(error){
+        // Spotify hides Discover Weekly and its other own playlists from
+        // small apps, but the link may still play.
+        if(!(error instanceof SpotifyError) || error.kind!=='other')throw error
+      }
+      return [{id:contextId(kind,id),name:name || label[kind]+' from link',detail:label[kind]}]
+    }
+    const data=await this.request('/search?type=playlist,album,artist&limit=5&q='+encodeURIComponent(query))
+    const matches: Match[]=[]
+    for(const kind of ['playlist','album','artist'] as const){
+      const page=data?.[kind+'s']
+      if(!isRecord(page) || !isList(page.items))continue
+      for(const item of page.items){
+        if(!isRecord(item) || typeof item.id!=='string' || !item.id || typeof item.name!=='string')continue
+        const by=kind==='album'?names(item.artists):isRecord(item.owner)?text(item.owner.display_name):''
+        matches.push({id:contextId(kind,item.id),name:item.name,detail:label[kind]+(by?' · '+by:'')})
+      }
+    }
+    return matches
+  }
+
   async control(action: 'play'|'pause'|'next'|'previous',deviceId?: string,playlistId?: string) {
     const target=deviceId?'?device_id='+encodeURIComponent(deviceId):''
     const method=action==='play' || action==='pause'?'PUT':'POST'
-    const body=action==='play' && playlistId?{context_uri:'spotify:playlist:'+playlistId}:undefined
-    await this.request('/player/'+action+target,method,body)
+    const body=action==='play' && playlistId?{context_uri:contextUri(playlistId)}:undefined
+    await this.request('/me/player/'+action+target,method,body)
   }
 
   async transfer(deviceId: string) {
     // Leaving play unset preserves the current playing or paused state.
-    await this.request('/player','PUT',{device_ids:[deviceId]})
+    await this.request('/me/player','PUT',{device_ids:[deviceId]})
   }
 }

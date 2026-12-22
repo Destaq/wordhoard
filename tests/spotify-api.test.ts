@@ -4,7 +4,8 @@ import {SpotifyApi,SpotifyError} from '../src/spotify-api.ts'
 
 const empty=()=>new Response(null,{status:204})
 const error=(status: number,reason='')=>Response.json({error:{reason}},{status})
-const root='https://api.spotify.com/v1/me'
+const base='https://api.spotify.com/v1'
+const root=base+'/me'
 
 function fixture(...responses: Response[]) {
   const calls: {url: string, options: RequestInit}[]=[]
@@ -14,7 +15,7 @@ function fixture(...responses: Response[]) {
     const response=responses.shift()
     if(!response)throw new TypeError('Offline')
     return response
-  })
+  },[0,0])
   return {api,calls,get tokens(){return tokens}}
 }
 
@@ -70,16 +71,58 @@ test('Premium and no-device errors leave now playing available and only allow Sp
   await failure(api.playback(),'offline')
 })
 
-test('lists available devices and only owned playlists across pages, ignoring returned URLs', async()=>{
+test('lists available devices with owned and followed playlists across pages, ignoring returned URLs', async()=>{
   const {api,calls}=fixture(Response.json({devices:[
     {id:'A',name:'Phone',is_active:true},{id:'B',name:'Mac'},{id:'C',is_restricted:true,name:'Speaker'},{id:null},
-  ]}),Response.json({id:'writer'}),Response.json({items:[
+  ]}),Response.json({items:[
     {id:'1',name:'First',owner:{id:'writer'}},{id:'2',name:'Followed',owner:{id:'someone'}},null,
   ],next:'https://example.com/'}),Response.json({items:[{id:'3',name:'Last',owner:{id:'writer'}}],next:null}))
   assert.deepEqual(await api.devices(),[{id:'A',name:'Phone',active:true},{id:'B',name:'Mac',active:false}])
-  assert.deepEqual(await api.playlists(),[{id:'1',name:'First'},{id:'3',name:'Last'}])
-  assert.deepEqual(calls.map(c=>c.url),[root+'/player/devices',root,
+  assert.deepEqual(await api.playlists(),[{id:'1',name:'First'},{id:'2',name:'Followed'},{id:'3',name:'Last'}])
+  assert.deepEqual(calls.map(c=>c.url),[root+'/player/devices',
     root+'/playlists?limit=50&offset=0',root+'/playlists?limit=50&offset=3'])
+})
+
+test('a read retries a brief outage, but controls are never repeated', async()=>{
+  const client=fixture(error(503),error(502),Response.json({devices:[]}))
+  assert.deepEqual(await client.api.devices(),[])
+  assert.equal(client.calls.length,3)
+  const down=fixture(error(503),error(503),error(503),empty())
+  await failure(down.api.playback(),'offline')
+  assert.equal(down.calls.length,3)
+  const control=fixture(error(503),empty())
+  await failure(control.api.control('next'),'offline')
+  assert.equal(control.calls.length,1)
+})
+
+test('search returns playlists, albums and artists, and each one can be played', async()=>{
+  const {api,calls}=fixture(Response.json({
+    playlists:{items:[null,{id:'p1',name:'Calm',owner:{display_name:'Ada'}}]},
+    albums:{items:[{id:'a1',name:'Rain',artists:[{name:'B'},{name:'C'}]}]},
+    artists:{items:[{id:'r1',name:'Piano'}]},
+  }),empty(),empty())
+  assert.deepEqual(await api.find('  rain & wind '),[
+    {id:'p1',name:'Calm',detail:'Playlist · Ada'},
+    {id:'album:a1',name:'Rain',detail:'Album · B, C'},
+    {id:'artist:r1',name:'Piano',detail:'Artist'},
+  ])
+  assert.equal(calls[0]?.url,base+'/search?type=playlist,album,artist&limit=5&q=rain%20%26%20wind')
+  await api.control('play',undefined,'album:a1')
+  await api.control('play',undefined,'p1')
+  assert.deepEqual(calls.slice(1).map(c=>c.options.body),
+    ['{"context_uri":"spotify:album:a1"}','{"context_uri":"spotify:playlist:p1"}'])
+  assert.deepEqual(await api.find('  '),[])
+})
+
+test('a share link is looked up by ID and still works when Spotify hides the playlist', async()=>{
+  const {api,calls}=fixture(Response.json({name:'Calm'}),error(404),Response.json({name:'Rain'}),Response.json({}))
+  assert.deepEqual(await api.find('https://open.spotify.com/playlist/p1?si=abc'),[{id:'p1',name:'Calm',detail:'Playlist'}])
+  assert.deepEqual(await api.find('https://open.spotify.com/intl-de/playlist/p2'),
+    [{id:'p2',name:'Playlist from link',detail:'Playlist'}])
+  assert.deepEqual(await api.find('spotify:album:a1'),[{id:'album:a1',name:'Rain',detail:'Album'}])
+  // A different site is an ordinary search, not a lookup.
+  await api.find('https://example.com/playlist/p3')
+  assert.deepEqual(calls.map(c=>c.url.slice(base.length).split('?')[0]),['/playlists/p1','/playlists/p2','/albums/a1','/search'])
 })
 
 test('concurrent requests share a refresh on 401 and get a new token on expiry', async t=>{

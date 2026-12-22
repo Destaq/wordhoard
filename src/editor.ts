@@ -2155,7 +2155,9 @@ export const formattingHelp = `
     <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
     <dt>Outline</dt><dd><kbd>⌘ Option O</kbd></dd>
     <dt>Previous / next scene</dt><dd><kbd>⌘ Option ↑ / ↓</kbd></dd>
+    <dt>New scene</dt><dd><code>---</code> or <code># Title</code> on its own line</dd>
     <dt>Previous / next chapter</dt><dd><kbd>⌘ Option ← / →</kbd></dd>
+    <dt>New chapter</dt><dd><kbd>⌘ Option Enter</kbd></dd>
     <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
     <dt>Replace</dt><dd><kbd>⌘ Option F</kbd></dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>

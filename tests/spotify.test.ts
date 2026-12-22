@@ -22,6 +22,7 @@ function fixture(t: TestContext, initial?: unknown, stop?: ()=>void, restoring=f
     async playback(): Promise<Playback> { log.push('poll'); return {...state} },
     async devices(): Promise<Device[]> { log.push('devices'); return [] },
     async playlists() { log.push('playlists'); return [daily,book] },
+    async find() { log.push('find'); return [{...book,detail:'Playlist'}] },
     async control(action: string,device?: string,id?: string) { log.push([action,device,id].filter(Boolean).join(' ')) },
     async transfer(id: string) { log.push('transfer '+id) },
     close() { log.push('close') },
@@ -111,6 +112,20 @@ test('a device error leaves playlists available and the picker can retry without
   assert.equal(session.retryLists,false)
   assert.equal(session.message,'')
   assert.deepEqual(log,['poll','playlists','devices','playlists'])
+})
+
+test('a search that fails after reconnecting leaves the new connection alone',async t=>{
+  const {session,remote,log} = fixture(t)
+  assert.deepEqual(await session.find('rain'),[])
+  let fail: (error: Error)=>void = ()=>{}
+  session.connect({...remote,find:()=>new Promise((_,reject)=>{ fail = reject })})
+  const search = session.find('rain')
+  session.connect(remote)
+  fail(new SpotifyError('reconnect','Reconnect Spotify in Settings.'))
+  assert.deepEqual(await search,[])
+  assert.equal(session.connected,true)
+  assert.equal(log.includes('reconnect'),false)
+  assert.equal((await session.find('rain'))[0]?.id,'trees')
 })
 
 test('reconnecting with the sound panel open reloads both pickers without reopening it',async t=>{
@@ -340,7 +355,7 @@ async function soundPicker(t: TestContext) {
   const {setupTools} = await import('../src/tools.ts')
   const tools = setupTools({
     getTotal:()=>0,setPrompt() {},
-    spotify:{beforeAmbience:f.session.beforeAmbience,bindAmbience(fn) { stop = fn },openPanel() {}},
+    spotify:{beforeAmbience:f.session.beforeAmbience,bindAmbience(fn) { stop = fn },openPanel() {},playing:''},
   })
   f.session.connect(f.remote)
   function select(track='0') {

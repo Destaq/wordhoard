@@ -263,9 +263,9 @@ desktop/build.sh --universal --test \
   entitlement for on-device dictation on macOS 26 and later.
 - `--notarize` archives the signed app with `ditto -c -k --keepParent`,
   waits for `xcrun notarytool submit`,
-  staples and validates the ticket with `xcrun stapler`, then archives the
-  stapled app again. To submit a Developer ID build you've already tested,
+  staples and validates the ticket with `xcrun stapler`, then packs the
+  stapled app into a disk image and does the same for the image. To submit a Developer ID build you've already tested,
   run `desktop/build.sh --notarize "wordhoard-notary"` on its own.
 
-After a successful run, upload **desktop/build/Wordhoard.zip**. The archive
+After a successful run, upload **desktop/build/Wordhoard.dmg**. The image
 contains the complete app, including its music and fonts.

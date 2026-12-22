@@ -226,6 +226,15 @@
 #spotify .ib .icon { fill: currentColor; }
 #spotify [data-action=spotify-toggle] { background: var(--soft); border-radius: 50%; }
 #spotify [role=status] { margin-bottom: 0; }
+#spotify-search { display: flex; gap: .65rem; margin-top: .65rem; }
+#spotify-query { min-width: 0; flex: 1; }
+#spotify-search .btn { flex: none; }
+#spotify-found { margin-top: .5rem; }
+#spotify-matches { list-style: none; margin: .35rem 0 0; padding: 0; max-height: 15rem; overflow-y: auto; }
+#spotify-matches:empty { display: none; }
+#spotify-matches button { display: block; width: 100%; padding: .5rem .6rem; border-radius: .4rem; text-align: left; }
+#spotify-matches button:hover { background: var(--faint); }
+#spotify-matches span, #spotify-matches small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 820px) {
   :root:has(#spotify-offer:not(:empty)) { --dock: 6.6rem; }
   .dock-inner:has(#spotify-offer:not(:empty)) { flex-wrap: wrap; align-content: center; row-gap: 0; }

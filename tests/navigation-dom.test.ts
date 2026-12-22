@@ -649,4 +649,18 @@ test('navigation through a writing session', async t => {
     await click('[data-action=version]')
     assert.equal(get('#modal .prose h1').textContent, 'Room #')
   })
+  await t.test('a new chapter from the keyboard keeps focus mode on', async () => {
+    await click('#modal [data-action=close]')
+    const id = editor().dataset.chapter
+    editor().focus()
+    await key('F11')
+    assert.ok(document.body.classList.contains('focusing'))
+    assert.equal(await key('Enter', {...mod, altKey:true}), true)
+    await store.flush()
+    await tick()
+    assert.notEqual(editor().dataset.chapter, id)
+    assert.equal(editor().value, '')
+    assert.ok(document.body.classList.contains('focusing'))
+    await key('Escape')
+  })
 })
