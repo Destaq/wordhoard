@@ -92,6 +92,18 @@ At launch or after that time, use Touch ID or your Mac password. The lock
 protects the app window. The files, browser version and backups are still
 accessible to anyone signed in to your Mac account.
 
+Release copies check GitHub's latest release once a day and download it in
+the background. When you quit, Wordhoard saves your writing, copies the
+journal to `backups/before-<version>.sqlite3` and swaps the app in one step.
+It keeps the last three copies. It installs only apps that Apple has
+notarized and that are signed by the same developer. If a check fails, the
+app you have stays in place. Local builds don't update themselves. Neither
+do copies on a disk image or in a folder you can't write to.
+
+To go back to one of these copies, quit Wordhoard, move `journal.sqlite3`
+and any `-wal` and `-shm` files next to it somewhere safe, then put the copy
+in their place under the name `journal.sqlite3`.
+
 On supported Macs running macOS 26 or later, use the microphone button or
 ⌘⇧D to start and stop dictating. Apple may download speech files for your
 language on first use. Wordhoard transcribes on this Mac. It stops listening

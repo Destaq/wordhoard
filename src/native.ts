@@ -50,13 +50,26 @@ interface Settings {
   lock: boolean
   delay: number
   dictation: boolean
+  update?: Update
+}
+interface Update {
+  version: string
+  automatic: boolean
+  status: 'idle' | 'checking' | 'current' | 'failed' | 'downloading' | 'ready'
+  next?: string
+}
+function validUpdate(value: unknown): value is Update {
+  return isRecord(value) && typeof value.version === 'string' && typeof value.automatic === 'boolean' &&
+    ['idle', 'checking', 'current', 'failed', 'downloading', 'ready'].includes(String(value.status)) &&
+    (value.next === undefined || typeof value.next === 'string')
 }
 function validSettings(value: unknown): value is Settings {
   return isRecord(value) && typeof value.reminder === 'boolean' && typeof value.nudge === 'boolean' &&
     (value.reminderError === undefined || typeof value.reminderError === 'boolean') &&
     typeof value.lock === 'boolean' && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
     typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 0 && value.minutes < 1440 &&
-    typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay)
+    typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay) &&
+    (value.update === undefined || validUpdate(value.update))
 }
 async function settings(message: Record<string, unknown> = {action: 'settings'}) {
   const result = await bridge?.postMessage(message)
@@ -85,14 +98,21 @@ export function showNativeSettings(main: HTMLElement) {
     <label class="pref" id="lock-options" hidden><span>Lock after</span><select id="lock-delay">
       <option value="0">Immediately</option><option value="1">1 minute</option>
       <option value="5">5 minutes</option><option value="15">15 minutes</option><option value="60">1 hour</option>
-    </select></label>`
+    </select></label>
+    <div id="updates" hidden>
+      <label class="pref"><span>Update automatically<small>Checks GitHub once a day. Updates install when you quit.</small></span>
+        <input type="checkbox" id="automatic-updates"></label>
+      <p class="pref"><span><span id="app-version"></span><small id="update-status" role="status"></small></span>
+        <button type="button" class="text-btn" id="update-button">Check now</button></p>
+    </div>`
   $('section', main).after(section)
   const input = (id: string) => $<HTMLInputElement>(id, section)
   const reminder = input('#reminder'), time = input('#reminder-time'), nudge = input('#streak-reminder')
   const retry = $<HTMLButtonElement>('#retry-reminders', section)
   const scheduleError = $('#reminder-error', section), changeError = $('#reminder-change-error', section)
   const lock = input('#lock'), delay = $<HTMLSelectElement>('#lock-delay', section)
-  const controls = [reminder, time, nudge, retry, lock, delay]
+  const automatic = input('#automatic-updates'), updateButton = $<HTMLButtonElement>('#update-button', section)
+  const controls = [reminder, time, nudge, retry, lock, delay, automatic]
   let last: Settings | undefined, busy = false, pending = false
   function render(prefs: Settings) {
     reminder.checked = prefs.reminder
@@ -104,6 +124,18 @@ export function showNativeSettings(main: HTMLElement) {
     lock.checked = prefs.lock
     delay.value = String(prefs.delay)
     $('#lock-options', section).hidden = !prefs.lock
+    const {update} = prefs
+    $('#updates', section).hidden = !update
+    if (update) {
+      const {status, next = ''} = update
+      automatic.checked = update.automatic
+      $('#app-version', section).textContent = 'Wordhoard ' + update.version
+      $('#update-status', section).textContent = status === 'checking' ? 'Checking…' : status === 'downloading' ? `Downloading ${next}…` :
+        status === 'ready' ? next + ' is ready to install.' : status === 'current' ? 'You’re up to date.' :
+        status === 'failed' ? 'Couldn’t check for updates. Try again later.' : ''
+      updateButton.textContent = status === 'ready' ? 'Restart to update' : 'Check now'
+      updateButton.disabled = status === 'checking' || status === 'downloading'
+    }
     if (!last && prefs.dictation) {
       $('section:last-child', main).insertAdjacentHTML('beforeend',
         `<p class="pref">Start or stop dictation<kbd>${shortcut}</kbd></p>`)
@@ -140,7 +172,12 @@ export function showNativeSettings(main: HTMLElement) {
   retry.onclick = () => {
     if (last) return refresh({action: 'reminders', reminder: last.reminder, minutes: last.minutes, nudge: last.nudge}, true)
   }
+  updateButton.onclick = () => {
+    const action = last?.update?.status === 'ready' ? 'install-update' : 'check-updates'
+    bridge?.postMessage({action}).catch(() => tell('Couldn’t update Wordhoard. Try again.'))
+  }
   section.onchange = event => {
+    if (event.target === automatic) return refresh({action: 'updates', automatic: automatic.checked})
     if (event.target === delay || event.target === lock) {
       return refresh({action: 'lock', lock: lock.checked, delay: Number(delay.value)})
     }
@@ -319,7 +356,7 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
     if (isRecord(detail) && detail.kind === 'today') openToday()
     if (isRecord(detail) && detail.kind === 'settings') openSettings()
-    if (isRecord(detail) && detail.kind === 'reminders') refreshSettings?.()
+    if (isRecord(detail) && (detail.kind === 'reminders' || detail.kind === 'updates')) refreshSettings?.()
   })
   settings().then(prefs => { if (prefs.dictation) installDictation(host, getTarget) })
     .catch(() => tell('Couldn’t load Mac settings.'))

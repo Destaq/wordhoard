@@ -37,7 +37,7 @@ A writer revising a book can compare chapters in Stats. For example, they can ch
 - Background sounds include rain, a fireplace, ocean, forest, night, café and brown noise. The music includes six-minute piano, ambient and lo-fi tracks.
 - The paper themes are White, Parchment and Night.
 - Keep the app free of tracking, social features and automated writing tools. Keep the app local, with no hosted backend. Use free hosting for the static site.
-- Distribute the signed and notarized Mac app as a ZIP file on GitHub Releases. Cloudflare serves the website.
+- Distribute the signed and notarized Mac app as a disk image on GitHub Releases. Cloudflare serves the website.
 - The code is under the MIT license. The badge art, icon and sounds are reserved.
 
 ## Brand Commitments

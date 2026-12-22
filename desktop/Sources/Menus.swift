@@ -22,6 +22,7 @@ extension AppDelegate {
 
         let app = menu("Wordhoard")
         app.item("About Wordhoard", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        app.item("Check for Updates…", #selector(Updater.checkFromMenu)).target = updater
         app.addItem(.separator())
         app.item("Settings…", #selector(showSettings), ",").target = self
         app.addItem(.separator())

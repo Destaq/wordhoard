@@ -6,6 +6,7 @@ import WebKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let downloads = Downloads()
     let native = NativeBridge()
+    let updater = Updater()
     private(set) var privacy: PrivacyLock?
     private let loopback = Loopback()
     private(set) var appURL = SchemeHandler.url
@@ -18,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var startup: Task<Void, Never>?
     private var quitRequest: QuitRequest?
     private var quitting = false
+    private var quitWithoutSaving = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         native.reminders.launch()
@@ -31,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 try Task.checkCancellation()
                 appURL = try await loopback.selectTransport(for: service, selfTest: false).url
                 try Task.checkCancellation()
+                updater.backup = { try service.journal.copy(before: $0.description) }
+                native.updater = updater
                 webView = makeWebView(service: service, url: appURL, offscreen: false)
                 installMenus()
                 configureWindow()
@@ -42,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if !lock.isCovered { window.makeFirstResponder(webView) }
                 NSApp.activate()
                 webView.load(URLRequest(url: appURL))
+                updater.start()
             } catch {
                 loopback.stop()
                 guard !Task.isCancelled else { return }
@@ -133,7 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A quit during Reload joins the same in-flight dictation and save.
         guard quitRequest == nil else { return }
         let request = QuitRequest(canLeaveOnTimeout: { [native] in native.canLeave(nil) },
-                                  confirm: { [weak self] in self?.quitting == true && Self.confirmQuit() },
+                                  confirm: { [weak self] in
+                                      guard let self, quitting, Self.confirmQuit() else { return false }
+                                      quitWithoutSaving = true
+                                      return true
+                                  },
                                   reply: { [weak self] saved in self?.didSave(saved) })
         quitRequest = request
         native.finishWriting { saved in request.finish(saved: saved) }
@@ -144,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         native.leaving = quitting && saved
         if quitting {
             quitting = false
+            if !saved { updater.quitCancelled() }
             NSApp.reply(toApplicationShouldTerminate: saved)
         } else if saved, privacy?.isCovered != true {
             webView.reload()
@@ -166,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         loopback.stop()
+        updater.finish(saved: !quitWithoutSaving)
     }
 }
 

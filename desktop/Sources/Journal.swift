@@ -381,6 +381,27 @@ struct Journal: Sendable {
 
     // Keep the daily pre-change snapshot small. Full exports also include
     // revision history. Both use the same checks on stored rows and settings.
+    // Keep a full copy, with earlier versions, from before each of the last
+    // three app updates. The daily JSON backups ignore these names.
+    func copy(before version: String) throws {
+        let files = FileManager.default
+        let folder = home.appending(component: "backups")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let copy = folder.appending(component: "before-\(version).sqlite3")
+        let partial = folder.appending(component: ".before-\(version).partial")
+        try? files.removeItem(at: partial)
+        defer { try? files.removeItem(at: partial) }
+        try SQLite(path).run("VACUUM INTO ?", [partial.path])
+        guard try SQLite(partial.path).scalar("PRAGMA quick_check") == "ok" else { throw JournalError.database }
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)
+        guard rename(partial.path, copy.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
+            .filter { Self.matches($0.lastPathComponent, #"before-[0-9.]+\.sqlite3"#) }
+            .map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }
+        for (old, _) in copies.dropFirst(3) { try? files.removeItem(at: old) }
+    }
+
     private func snapshot(_ db: SQLite) throws -> String? {
         try backups.publish(db, in: home.appending(component: "backups"), day: Self.today, protected: protectedBackups) {
             try encode(backupSettings(db))

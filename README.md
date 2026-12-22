@@ -40,6 +40,8 @@ Wordhoard saves your writing in a SQLite database in your Mac’s Library folder
 
 **Settings → Full backup** saves a JSON file with your entries, manuscripts, dated drafts, earlier versions, badges and daily goal. The backup is unencrypted. Earlier versions can contain text you’ve deleted.
 
+The Mac app checks GitHub once a day for a new version and installs it when you quit. It copies your journal first. You can turn this off in Settings.
+
 ## Run from source
 
 The Mac app runs on macOS 14 or later. To build it, you need a full installation of Xcode 26 or later and Node.js 24 with npm. The browser server and Python tests need Python 3.9 or later.

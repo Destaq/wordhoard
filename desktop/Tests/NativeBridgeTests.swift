@@ -24,6 +24,10 @@ extension DesktopTests {
         precondition(NativeRequest(["action": "lock", "lock": true, "delay": 0]) == .lock(true, 0))
         precondition(NativeRequest(["action": "lock", "lock": false, "delay": 7]) == nil)
         precondition(NativeRequest(["action": "unlock"]) == nil)
+        precondition(NativeRequest(["action": "updates", "automatic": false]) == .updates(false))
+        precondition(NativeRequest(["action": "updates", "automatic": 1]) == nil)
+        precondition(NativeRequest(["action": "check-updates"]) == .checkUpdates)
+        precondition(NativeRequest(["action": "install-update"]) == .installUpdate)
         let id = UUID().uuidString
         precondition(NativeRequest(["action": "start", "session": id]) == .start(id))
         precondition(NativeRequest(["action": "stop", "session": id]) == .stop(id))

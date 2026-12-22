@@ -3,7 +3,8 @@ import WebKit
 
 // WKScriptMessage numbers are NSNumbers, including booleans and integral doubles.
 enum NativeRequest: Equatable {
-    case settings, print
+    case settings, print, checkUpdates, installUpdate
+    case updates(Bool)
     case reminders(Bool, Int, Bool)
     case lock(Bool, Int)
     case progress(String, Int, Int, Int, Bool, Bool)
@@ -23,6 +24,11 @@ enum NativeRequest: Equatable {
         switch action {
         case "settings": self = .settings
         case "print": self = .print
+        case "check-updates": self = .checkUpdates
+        case "install-update": self = .installUpdate
+        case "updates":
+            guard let on = flag("automatic") else { return nil }
+            self = .updates(on)
         case "reminders":
             guard let on = flag("reminder"), let minutes = integer("minutes", 0...1439),
                   let nudge = flag("nudge") else { return nil }
@@ -52,6 +58,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var dictation: Dictation?
     var leaving = false
     var editorReady = false
+    var updater: Updater? {
+        didSet { updater?.changed = { [weak self] in self?.send(["kind": "updates"]) } }
+    }
     private var pendingToday = false
     lazy var reminders = Reminders(scheduleChanged: { [weak self] in
         self?.send(["kind": "reminders"])
@@ -168,11 +177,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             result["lock"] = privacy.enabled
             result["delay"] = privacy.delay
             result["dictation"] = Dictation.supported
+            result["update"] = updater?.values
             replyHandler(result, nil)
         }
 
         switch request {
-        case .lock, .reminders, .start, .print:
+        case .lock, .reminders, .start, .print, .updates, .checkUpdates, .installUpdate:
             guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
         default: break
         }
@@ -185,6 +195,15 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             // before the first document becomes editable.
             editorReady = true
             Task { settings(await reminders.settings()) }
+        case .updates(let on):
+            updater?.automatic = on
+            Task { settings(await reminders.settings()) }
+        case .checkUpdates:
+            Task { try? await updater?.refresh(manual: true) }
+            replyHandler(true, nil)
+        case .installUpdate:
+            replyHandler(true, nil)
+            updater?.restart()
         case .print:
             printPage()
             replyHandler(true, nil)
