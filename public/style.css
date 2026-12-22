@@ -203,6 +203,16 @@ input[type=file]::file-selector-button{border:0;padding:.27rem .5rem;border-radi
 .menu-btn{width:100%;justify-content:flex-start;padding:.8rem .5rem;border-radius:.5rem;gap:.85rem;text-align:left}
 .menu-btn .icon{color:var(--muted)}
 .chapters{margin-bottom:1rem}
+.loading{display:grid;justify-items:center;align-content:center;gap:1.35rem;min-height:min(62vh,38rem);text-align:center;animation:loading-in .35s .15s ease-out both}
+.loading.small{min-height:0;gap:1rem;padding-block:clamp(2rem,8vh,4.5rem)}
+.loading .emblem{width:5.25rem;background:linear-gradient(110deg,var(--faded) 38%,var(--accent) 50%,var(--faded) 62%) 100% 0/300% 100%;--faded:color-mix(in srgb,var(--accent) 24%,var(--paper));animation:loading-shine 2.2s .3s ease-in-out infinite}
+.loading.small .emblem{width:3.25rem}
+.loading p{margin:0;font:400 1.2rem/1.4 var(--serif);color:var(--muted)}
+.loading.small p{font-size:1.05rem}
+/* Quick loads finish before this appears. */
+@keyframes loading-in{from{opacity:0}}
+@keyframes loading-shine{to{background-position:0 0}}
+@media(prefers-reduced-motion:reduce){.loading .emblem{background:var(--accent);animation:none}}
 main.opening{min-height:100dvh;display:grid;place-items:center;padding-block:2rem}
 .recovery{max-width:33rem;margin:auto;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
 .recovery .emblem{width:4.75rem;margin:0 auto 1.55rem}
@@ -377,7 +387,7 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
 :is(#editor,.chapter-copy) .h4,.prose h4{font-size:1.06em}
 :is(#editor,.chapter-copy) .h5,.prose h5{font-size:1em}
 :is(#editor,.chapter-copy) .h6,.prose h6{font-size:.94em;color:var(--muted)}
-:is(#editor,.chapter-copy) .link,.prose a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
+:is(#editor,.chapter-copy) .link,.prose a,.pref a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
 :is(#editor,.chapter-copy) .url{font:.78em var(--sans);color:var(--muted);overflow-wrap:anywhere}
 :is(#editor,.chapter-copy) .note,.prose .footnotes{font-size:.9em;color:var(--muted)}
 :is(#editor,.chapter-copy) sup,.prose sup{font:600 .7em/0 var(--sans);color:var(--accent)}

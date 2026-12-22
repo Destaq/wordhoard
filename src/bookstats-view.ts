@@ -1,3 +1,4 @@
+import { loading as loadingScreen } from './loading.ts'
 import {activity, daysBetween, forecast, type BookAnalysis, type BookDay} from './bookstats.ts'
 import {chapterName} from './scenes.ts'
 import {calendarLabel, dateOf, number, plural} from './journal.ts'
@@ -195,7 +196,7 @@ export function bookTab(state: {source:string,sources:{project?:Project}[]},
   if (!books.some(p=>p.id===state.source)) state.source=first.id
   const choices=books.map<[string,string]>(p=>[p.id,p.title+(p.archived?' (archived)':'')])
   return `<div class="ins-choices"><label>Writing<select data-change="source">${options(choices,state.source)}</select></label></div>
-    <div class="book-report" aria-busy="true"><p class="ins-note" role="status">Reading dated drafts…</p></div>`
+    <div class="book-report" aria-busy="true">${loadingScreen('Reading dated drafts…',true)}</div>`
 }
 
 export async function fillBook(box: HTMLElement, project: Project, today: string, result: Promise<BookAnalysis>,

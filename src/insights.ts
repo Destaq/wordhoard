@@ -6,6 +6,7 @@ import {
   iso, countWords, plainWords, dailyCount, hasEntry, journalGrowth, manuscriptGrowth, dateOf, daysInMonth, monthShift, monthTitle, calendarLabel,
   shift, fullDate, duration, number, plural, pad, metGoal, streaks, points
 } from './journal.ts'
+import { loading as loadingScreen } from './loading.ts'
 import { chapterTitle } from './scenes.ts'
 import { bodyText } from './prose.ts'
 import type {EchoSelection} from './editor.ts'
@@ -864,7 +865,7 @@ function craft(state: InsightsState) {
     ${source==='day'?`<label>Date<input type="date" data-change="date" value="${day}" max="${state.today}"></label>`:''}
   </div>`
   state.request={source,parts,project,unit,chapter}
-  return controls+'<div class="ins-report" aria-busy="true"><p role="status" class="ins-note">Checking the text…</p></div>'
+  return controls+'<div class="ins-report" aria-busy="true">'+loadingScreen('Checking the text…',true)+'</div>'
 }
 
 function rhythmDetails(a: ProseAnalysis, includeChart: boolean) {
@@ -1086,7 +1087,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       `<button type="button" data-do="${id}" aria-pressed="${state.tab===id}">${label}</button>`).join('')
     const view=find('.ins-view')
     if (state.tab==='habit' && !state.timing) {
-      view.innerHTML='<p class="ins-note" role="status">Loading writing times…</p>'
+      view.innerHTML=loadingScreen('Loading writing times…',true)
       const loading=view.firstElementChild
       loader.timing().then(result=>{
         if (!view.isConnected || !view.contains(loading)) return

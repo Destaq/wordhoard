@@ -1,3 +1,4 @@
+import { loading as loadingScreen } from './loading.ts';
 import {number,plural,calendarLabel,dateOf,shift,daysInMonth,badgeCount,badgeDuration,badgeWritten,metGoal,streaks} from './journal.ts';
 import {manuscriptHistory,TextCache,type Measure} from './badge-history.ts';
 import {createSessions} from './sessions.ts';
@@ -285,7 +286,7 @@ function status(b:Badge){
 }
 
 export async function renderBadges(root:HTMLElement,entries:Entries,projects:Projects,today:string,flush?:()=>Promise<void>){
-  root.innerHTML='<p role="status">Loading badges…</p>';
+  root.innerHTML=loadingScreen('Loading badges…');
   const loading=root.firstElementChild;
   if(!loading)return;
   const {$,art,icon,recovery}=await import('./ui.ts');

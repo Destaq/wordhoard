@@ -1,3 +1,4 @@
+import { loading as loadingScreen } from './loading.ts';
 import { isRecord } from './types.ts';
 import type { Chapter, DatedChapter, EditSelection, EntriesResponse, Entry, ImportRequest, ImportResponse, Project, ProjectsResponse, Version } from './types.ts';
 import type { Pending } from './store.ts';
@@ -381,7 +382,7 @@ function showPage(where: Destination,options: Options={},pop?: string){
 function manuscriptHeading({project}: Manuscript){
   return `<div class="project-top"><div class="trail"><button class="back" data-go="library" aria-label="Back to Library">${icon('chevron-left')}Library</button><button class="text-btn" data-go="today">Today</button>
     <button class="text-btn" data-action="chapters"></button><span id="chapterTotal" ${prefs.count?'':'hidden'}></span></div>
-    <div>${btn('outline','Outline','panel-left','text-btn','aria-expanded="false" title="Outline ('+(appleKeyboard()?'⌘ Option':'Ctrl Shift')+' O)"')}${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
+    <div>${btn('outline','Outline','panel-left','text-btn','aria-expanded="false" title="Outline ('+(appleKeyboard()?'⌘':'Ctrl')+' O)"')}${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
     <div class="heading-wrap"><h1><button data-action="rename" title="Rename manuscript">${esc(project.title)}</button></h1></div>`;
 }
 let historyReady=false;
@@ -568,7 +569,7 @@ function showPast(e: Entry,pos?:number,end?:number){
   });
 }
 async function loadPastChapters(e: Entry,box: HTMLElement,article: HTMLElement){
-  if(e.projectWords)box.textContent='Opening dated drafts…';
+  if(e.projectWords)box.innerHTML=loadingScreen('Opening dated drafts…',true);
   let chapters: DatedChapter[];
   try {({chapters}=await api(`entries/${e.date}/chapters`));}
   catch{
@@ -1103,7 +1104,7 @@ function chapters(){
     <div class="menu-list">${btn('name-chapter','Rename current '+label,'pencil','menu-btn')}
     ${btn('export-one','Export current '+label+'…','download','menu-btn')}
     ${btn('split','Split at cursor','scissors','menu-btn',cutAt<1||cutAt>=ed.value.length?'disabled':'')}
-    ${btn('split-scenes','Split at scene breaks','split','menu-btn')}
+    ${btn('split-scenes',label==='chapter'?'Turn scenes into chapters':'Split at scene breaks','split','menu-btn')}
     ${btn('add-chapter','New '+label,'plus','menu-btn')}
     ${btn('join','Join with next '+label,'arrow-down','menu-btn')}
     ${btn('delete','Delete current '+label,'trash-2','menu-btn',active.project.chapters.length<2?'disabled':'')}</div>`);
@@ -1295,7 +1296,7 @@ async function versions(){
     popup('Version history',btn('versions','Open versions','history'));
     return saveIssue();
   }
-  popup('Version history','<p role="status">Opening versions…</p>');
+  popup('Version history',loadingScreen('Opening versions…',true));
   // Fetch only the dates first. A long writing day can hold dozens of full manuscripts.
   const result=await dialogRead(api(active?`projects/${active.project.id}/revisions/list`:`entries/${date}/revisions/list`));
   if(!result)return;
@@ -1356,7 +1357,7 @@ async function restore(){
 }
 
 function settings(){
-  const apple=appleKeyboard(), mod=apple?'⌘':'Ctrl', option=apple?'Option':'Alt', extra=apple?'Option':'Shift';
+  const apple=appleKeyboard(), mod=apple?'⌘':'Ctrl';
   const choice=(key: keyof typeof prefs,label: string,values: [string | number,string][])=>`<label class="pref"><span>${label}</span><select data-opt="${key}">${values.map(([k,l])=>`<option value="${k}" ${prefs[key]==k?'selected':''}>${l}</option>`).join('')}</select></label>`;
   const toggle=(key: keyof typeof prefs,label: string)=>`<label class="pref"><span>${label}</span><input type="checkbox" data-opt="${key}" ${prefs[key]?'checked':''}></label>`;
   const recovery=drafts();
@@ -1392,13 +1393,14 @@ function settings(){
         ${error?btn('recover-text','Plain text','download','text-btn',key):''}
         ${btn('discard-draft','Discard','','text-btn',key+` aria-label="Discard draft from ${esc(label)}"`)}</div>`;
     }).join('')}`:''}</section>
+    <section><h2>Help</h2><p class="pref"><a href="https://wordhoard.simonilincev.com/guide" target="_blank" rel="noopener noreferrer">Read the Wordhoard guide</a></p></section>
     <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
-    <p class="pref">Outline<kbd>${mod} + ${extra} + O</kbd></p>
-    <p class="pref">Previous / next scene<kbd>${mod} + ${option} + ↑ / ↓</kbd></p>
+    <p class="pref">Outline<kbd>${mod} + O</kbd></p>
+    <p class="pref">Previous / next scene<kbd>${mod} + [ / ]</kbd></p>
     <p class="pref">New scene<kbd>--- on its own line</kbd></p>
-    <p class="pref">Previous / next chapter<kbd>${mod} + ${option} + ← / →</kbd></p>
-    <p class="pref">New chapter<kbd>${mod} + ${option} + Enter</kbd></p>
-    <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Replace<kbd>${mod} + ${extra} + F</kbd></p>
+    <p class="pref">Previous / next chapter<kbd>${mod} + Shift + [ / ]</kbd></p>
+    <p class="pref">New chapter<kbd>${mod} + Enter</kbd></p>
+    <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Replace<kbd>${mod} + Shift + F</kbd></p>
     <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p>${desktop?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`;
   showNativeSettings(main);
   const start=$<HTMLSelectElement>('#week-start');
@@ -1889,27 +1891,31 @@ document.addEventListener('keydown',ev=>{
     return;
   }
   if(page!=='write')return;
-  const extra=appleKeyboard()?ev.altKey && !ev.shiftKey:ev.shiftKey && !ev.altKey;
-  if(mod && (extra || !ev.shiftKey && !ev.altKey) && (key==='f'||ev.code==='KeyF')){
+  // The Option versions still work. Option changes the typed letter on a
+  // Mac, so match those by position. Elsewhere Ctrl+Alt can be AltGr.
+  const option=appleKeyboard() && ev.altKey && !ev.shiftKey;
+  const letter=(name:string)=>mod && (option ? key===name||ev.code==='Key'+name.toUpperCase() : !ev.altKey && key===name);
+  if(letter('f')){
     ev.preventDefault();
-    if(!locked())command(extra?'replace':'find',$<HTMLButtonElement>('#writer-more')).catch(report);
+    if(!locked())command(option||ev.shiftKey?'replace':'find',$<HTMLButtonElement>('#writer-more')).catch(report);
     return;
   }
-  if(mod && extra && outline && !locked() && (key==='o'||ev.code==='KeyO')){
+  if(outline && !locked() && letter('o')){
     ev.preventDefault();outline.toggle(true);return;
   }
-  if(mod && ev.altKey && !ev.shiftKey && outline && active && !locked()){
-    if(key==='arrowdown'||key==='arrowup'){
-      ev.preventDefault();outline.step(key==='arrowup'?-1:1);return;
+  if(mod && outline && active && !locked()){
+    const back=key==='['||key==='{', bracket=!ev.altKey && (back||key===']'||key==='}'), arrow=ev.altKey && !ev.shiftKey;
+    if(bracket && !ev.shiftKey || arrow && (key==='arrowdown'||key==='arrowup')){
+      ev.preventDefault();outline.step(back||key==='arrowup'?-1:1);return;
     }
-    if(key==='arrowleft'||key==='arrowright'){
+    if(bracket || arrow && (key==='arrowleft'||key==='arrowright')){
       ev.preventDefault();
-      const {project,chapter}=active, delta=key==='arrowleft'?-1:1;
+      const {project,chapter}=active, delta=back||key==='arrowleft'?-1:1;
       const dest=project.chapters[project.chapters.indexOf(chapter)+delta];
       if(dest)go('project',{id:project.id,chapter:dest.id}).catch(report);
       return;
     }
-    if(key==='enter'){
+    if(key==='enter' && !ev.shiftKey){
       ev.preventDefault();
       if(!ev.repeat)chapterChange('add-chapter').catch(report);
       return;

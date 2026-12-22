@@ -2130,7 +2130,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
 
 // Shared by Settings and the keyboard shortcut outside the writing surface.
 export const formattingHelp = `
-  <p class="hint">Select words to format them, or choose a style and start typing. On Windows and Linux, use Ctrl for ⌘ and Alt for Option. For Outline use Ctrl Shift O. For Replace use Ctrl Shift F.</p>
+  <p class="hint">Select words to format them, or choose a style and start typing. On Windows and Linux, use Ctrl for ⌘.</p>
   <dl class="formats">
     <dt>Italic</dt><dd><code>*word* or _word_</code><kbd>⌘ I</kbd></dd>
     <dt>Bold</dt><dd><code>**word** or __word__</code><kbd>⌘ B</kbd></dd>
@@ -2153,13 +2153,13 @@ export const formattingHelp = `
   <h3>Keyboard shortcuts</h3>
   <dl class="formats">
     <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
-    <dt>Outline</dt><dd><kbd>⌘ Option O</kbd></dd>
-    <dt>Previous / next scene</dt><dd><kbd>⌘ Option ↑ / ↓</kbd></dd>
+    <dt>Outline</dt><dd><kbd>⌘ O</kbd></dd>
+    <dt>Previous / next scene</dt><dd><kbd>⌘ [ / ]</kbd></dd>
     <dt>New scene</dt><dd><code>---</code> or <code># Title</code> on its own line</dd>
-    <dt>Previous / next chapter</dt><dd><kbd>⌘ Option ← / →</kbd></dd>
-    <dt>New chapter</dt><dd><kbd>⌘ Option Enter</kbd></dd>
+    <dt>Previous / next chapter</dt><dd><kbd>⌘ Shift [ / ]</kbd></dd>
+    <dt>New chapter</dt><dd><kbd>⌘ Enter</kbd></dd>
     <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
-    <dt>Replace</dt><dd><kbd>⌘ Option F</kbd></dd>
+    <dt>Replace</dt><dd><kbd>⌘ Shift F</kbd></dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>
     <dt>Redo</dt><dd><kbd>⌘ Shift Z</kbd> or Ctrl Y on Windows and Linux</dd>
     <dt>Cut, copy, paste</dt><dd><kbd>⌘ X, ⌘ C, ⌘ V</kbd></dd>

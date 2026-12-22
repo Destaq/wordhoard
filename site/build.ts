@@ -48,4 +48,16 @@ for (const page of pages) {
     }
   }
 }
-console.log('assets at', versioned)
+
+// Cloudflare caches styles and scripts for hours at a fixed address. Without
+// this, a new page can arrive with yesterday's stylesheet.
+const code = createHash('sha256')
+for (const file of pages.filter(page => !page.endsWith('.html')).sort()) code.update(file).update(await readFile(join(dist, file)))
+const version = '?v=' + code.digest('hex').slice(0, 10)
+for (const page of pages) {
+  const path = join(dist, page)
+  const text = await readFile(path, 'utf8')
+  await writeFile(path, page.endsWith('.html') ? text.replace(/\b(href|src)="((?:\.\/|\/)?[\w./-]+\.(?:css|js))"/g, `$1="$2${version}"`)
+    : text.replace(/(\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.[\w./-]+\.js)\2/g, `$1$2$3${version}$2`))
+}
+console.log('assets at', versioned, 'code at', version)

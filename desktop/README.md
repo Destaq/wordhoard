@@ -11,17 +11,17 @@ or scene and check its word count. To start a scene, type `***` on its own
 line and press Return. A heading such as `## The station` also starts a scene.
 
 Choose **New chapter** at the end of the manuscript to add one. Wordhoard
-uses its first heading as the name. Click the chapter’s title to rename it. The chapter list also has **Split at scene breaks** and **Join with
+uses its first heading as the name. Click the chapter’s title to rename it. The chapter list also has **Turn scenes into chapters** and **Join with
 next chapter**.
 
 | Shortcut | Action |
 | --- | --- |
 | ⌘P | Type a chapter, manuscript or journal date, then use ↑, ↓ and Return |
-| ⌘⌥O | Toggle the outline |
-| ⌘⌥↑ or ⌘⌥↓ | Jump to the previous or next scene |
-| ⌘⌥← or ⌘⌥→ | Return to your place in the previous or next chapter |
+| ⌘O | Toggle the outline |
+| ⌘[ or ⌘] | Jump to the previous or next scene |
+| ⌘⇧[ or ⌘⇧] | Return to your place in the previous or next chapter |
 | ⌘F | Find in the open document |
-| ⌘⌥F | Replace here or preview changes across the manuscript |
+| ⌘⇧F | Replace here or preview changes across the manuscript |
 
 Try `"night train" OR station -bus` in the Library. Narrow the search to
 journal entries or manuscripts, or choose a year. Wordhoard uses the entry
