@@ -50,7 +50,7 @@ test('navigation through a writing session', async t => {
     text:'Distant **secret**.', updatedAt:1}
   const archive = {...draft, chapterId:shoreId, title:'The end', text:'The end.\n\n[archive]: https://example.org/archive'}
   const notes = {...archive, chapterId:crypto.randomUUID(), text:'[^1]: For my sister.', updatedAt:3}
-  const letter = {...draft, text:'I read [the letter][archive].[^1] Distant **secret**.\n\n[local]: /mine', updatedAt:2,
+  const letter = {...draft, text:'I read [the letter][archive].[^1] Distant **secret**.\nLove, J.\n\n[local]: /mine', updatedAt:2,
     chapterOrder:[openingId,notes.chapterId,shoreId]}
   const books = [book], days = [day]
   let historyUnavailable = false
@@ -110,7 +110,7 @@ test('navigation through a writing session', async t => {
     else frames.push(fn)
     return 1
   })
-  for (const name of ['Event','matchMedia','getComputedStyle','localStorage','location','scrollY','scrollX','innerHeight','HTMLFormElement','FormData'] as const)
+  for (const name of ['Event','matchMedia','getComputedStyle','localStorage','location','scrollY','scrollX','innerHeight','HTMLFormElement','FormData','ResizeObserver'] as const)
     stub(globalThis, name, window[name])
   await import('../src/app.ts')
   const store = await import('../src/store.ts')
@@ -150,32 +150,130 @@ test('navigation through a writing session', async t => {
     assert.equal(document.querySelectorAll('.outline-chapters button').length, 2)
     assert.equal(get('[data-scene="1"] small').textContent, '2')
     await key('ArrowDown')
-    assert.equal(document.activeElement, get('[data-scene="1"]'))
+    assert.ok(document.activeElement === get('[data-scene="1"]'))
     await click('[data-scene="1"]')
     assert.equal(document.querySelector('.outline'), null)
     assert.equal(editor(), ed)
-    assert.equal(document.activeElement, ed)
+    assert.ok(document.activeElement === ed)
     ed.setSelectionRange(3)
     await key('ArrowRight', option)
     assert.equal(editor().selectionStart, 7)
     await key('ArrowLeft', option)
     assert.equal(editor().selectionStart, 3)
   })
-  await t.test('a pinned outline follows the moving caret and stays open across chapters', async () => {
+  await t.test('a pinned outline marks the scene on screen and stays open across chapters', async t => {
     stub(window, 'innerWidth', 1600)
+    // Happy DOM has no layout. Give every line of the book 100 pixels.
+    let scrolled = 0, measured = 0
+    const bounds = window.HTMLElement.prototype.getBoundingClientRect
+    window.HTMLElement.prototype.getBoundingClientRect = function(this: HTMLElement) {
+      measured++
+      const line = this.matches('.ln,.book>section>h2') ? this : this.matches('.book>section') ? this.querySelector('h2') :
+        this.matches('#editor,.chapter-copy') ? this.querySelector('.ln') : null
+      const top = line ? [...document.querySelectorAll('.book :is(.ln,h2)')].filter(el => !el.closest('.outline')).indexOf(line) * 100 - scrolled : this.id === 'dock' ? 700 : 0
+      return new window.DOMRect(0, top, 100, line ? 30 : 0)
+    }
+    const scroll = async (y: number) => {
+      scrolled += y
+      stub(globalThis, 'scrollY', scrolled)
+      window.dispatchEvent(new window.Event('scroll'))
+      await tick()
+    }
+    for (const target of [window, globalThis]) stub(target, 'scrollBy', (_: number, y: number) => { void scroll(y) })
+    stub(document.documentElement, 'scrollHeight', 9000)
+    t.after(() => {
+      window.HTMLElement.prototype.getBoundingClientRect = bounds
+      stub(globalThis, 'scrollY', 0)
+      for (const target of [window, globalThis]) stub(target, 'scrollBy', () => {})
+    })
+    const line = innerHeight * .31
+    const marks = () => [...document.querySelectorAll<HTMLElement>('.outline [aria-current]')].map(el =>
+      (el.dataset.scene ?? el.dataset.chapter) + ' ' + el.getAttribute('aria-current'))
     await key('ArrowRight', option)
+    await key('ArrowLeft', option)
     await key('o', option)
     assert.equal(get('.project-top [data-action=outline]').getAttribute('aria-expanded'), 'true')
-    await key('ArrowLeft', option)
     const ed = editor()
     ed.focus()
-    ed.setSelectionRange(start.indexOf('stayed'))
+    ed.setSelectionRange(0)
+    // The opening's title, then its first scene.
+    await scroll(-scrolled + 1)
+    await scroll(-1)
+    assert.deepEqual(marks(), ['0 location', openingId + ' page'])
+    // The second scene starts on the blank line after the break. The caret
+    // stays where it was, and moving it doesn't move the mark.
+    await scroll(400 - line)
+    assert.equal(get('#editor').children[3]?.textContent, '')
+    assert.deepEqual(marks(), ['1 location', openingId + ' page'])
+    ed.setSelectionRange(3)
     document.dispatchEvent(new window.Event('selectionchange'))
-    assert.equal(get('.scene-list [aria-current]').dataset.scene, '1')
+    await tick()
+    assert.deepEqual(marks(), ['1 location', openingId + ' page'])
+    // Reading on into another chapter lists its scenes.
+    await scroll(400)
+    assert.deepEqual(marks(), ['0 location', shoreId + ' page'])
+    assert.deepEqual([...document.querySelectorAll('.scene-list button span')].map(el => el.textContent), ['The shore'])
+    assert.equal(get('.scene-list small').textContent, '4')
+    assert.ok(editor() === ed && document.activeElement === ed)
+    assert.equal(ed.selectionStart, 3)
+    // A row for the chapter being written returns to it with its caret.
+    await click('.outline-chapters [data-chapter="' + openingId + '"]')
+    assert.ok(editor() === ed && ed.selectionStart === 3)
+    assert.deepEqual(marks(), ['0 location', openingId + ' page'])
+    // A scene in another chapter opens it there, on the reading line.
+    await scroll(-scrolled + 900 - line)
+    await click('.scene-list [data-scene="0"]')
+    await tick()
+    assert.equal(editor().dataset.chapter, shoreId)
+    assert.ok(document.activeElement === editor())
+    assert.equal(Math.round(editor().caretRect(0).top), Math.round(line))
+    assert.deepEqual(marks(), ['0 location', shoreId + ' page'])
+    // From there the keys go back across the chapter, and stop at the ends.
     await key('ArrowUp', option)
-    assert.equal(get('.scene-list [aria-current]').dataset.scene, '0')
+    await tick()
+    assert.equal(editor().dataset.chapter, openingId)
+    assert.equal(editor().selectionStart, start.indexOf('***') + 4)
+    await key('ArrowUp', option)
+    assert.deepEqual(marks(), ['0 location', openingId + ' page'])
+    await key('ArrowUp', option)
+    assert.equal(get('#toast').textContent, 'At the first scene.')
+    // With the caret out of sight they go on from the scene on screen.
+    await scroll(-scrolled + 800 - line)
+    assert.deepEqual(marks(), ['0 location', shoreId + ' page'])
+    await key('ArrowUp', option)
+    assert.equal(editor().selectionStart, start.indexOf('***') + 4)
+    assert.deepEqual(marks(), ['1 location', openingId + ' page'])
+    // A focused scene keeps its row while the page moves on to another chapter.
+    get('.scene-list [data-scene="0"]').focus()
+    await key('ArrowDown')
+    const row = document.activeElement
+    await scroll(-scrolled + 800 - line)
+    assert.ok(document.activeElement === row)
+    assert.equal(document.querySelectorAll('.scene-list button').length, 2)
+    assert.deepEqual(marks(), ['1 location', openingId + ' page'])
+    editor().focus()
+    await tick()
+    assert.deepEqual(marks(), ['0 location', shoreId + ' page'])
+    // Opened from the keyboard, it lets go of its row to follow the page.
+    await key('o', option)
+    await key('o', option)
+    assert.equal(document.activeElement?.getAttribute('aria-current'), 'location')
+    await scroll(-scrolled + 1)
+    await scroll(-1)
+    assert.deepEqual(marks(), ['0 location', openingId + ' page'])
+    assert.ok(document.activeElement === get('.outline'))
+    await key('ArrowDown')
+    assert.ok(document.activeElement === get('.scene-list [data-scene="1"]'))
     await key('Escape')
     assert.equal(document.querySelector('.outline'), null)
+    const shut = editor(), rect = shut.getBoundingClientRect
+    measured = 0
+    await scroll(200)
+    assert.equal(measured, 0, 'a closed outline measures nothing')
+    shut.getBoundingClientRect = () => { measured++; return rect.call(shut) }
+    shut.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}))
+    assert.equal(measured, 0, 'nor while someone types')
+    shut.getBoundingClientRect = rect
   })
   await t.test('the chapter picker keeps Join in sync when reordering either way', async () => {
     await click('[data-action=chapters]')
@@ -457,8 +555,17 @@ test('navigation through a writing session', async t => {
     await key('p', mod)
     field('#switch-query', old)
     await key('Enter')
+    // A part of a pixel would move the picture in WebKit away from the page.
+    const places: number[] = []
+    const bounds = window.Range.prototype.getBoundingClientRect
+    stub(window.Range.prototype, 'getBoundingClientRect', () => new window.DOMRect(0, 1000.6, 10, 20))
+    stub(window, 'scrollTo', (_: number, y: number) => { places.push(y) })
     await key('f', mod)
     field('#find-query', 'secret')
+    get('#find-next').click()
+    get('#find-prev').click()
+    stub(window.Range.prototype, 'getBoundingClientRect', bounds)
+    assert.ok(places.length > 2 && places.every(y => y > 0 && Number.isInteger(y)), String(places))
     assert.equal(get('#find-count').textContent, '1 of 2')
     const details = get<HTMLDetailsElement>('#past-drafts details')
     details.open = true
@@ -484,7 +591,8 @@ test('navigation through a writing session', async t => {
     get<HTMLDetailsElement>('#past-drafts details').open = true
     await tick()
     const text = await downloadChapter()
-    assert.ok(text.startsWith(letter.text))
+    // The two lines stay apart in other apps.
+    assert.match(text, /Distant \*\*secret\*\*\. {2}\nLove, J\.\n/)
     assert.match(text, /\[archive\]: https:\/\/example.org\/archive/)
     assert.match(text, /\[\^1\]: For my sister\./)
     assert.doesNotMatch(text, /The end|example.org\/new/)
@@ -510,8 +618,12 @@ test('navigation through a writing session', async t => {
     assert.equal(await key('o', mod), true)
     editor().focus()
     assert.equal(await key('F', {...mod, shiftKey:true}), true)
+    assert.equal(get('#modal-heading').textContent, 'Search manuscript')
+    await click('#modal [data-action=close]')
+    assert.equal(await key('ƒ', {...option, code:'KeyF'}), true)
     assert.equal(get('#find-replace').hidden, false)
     await key('Escape')
+    assert.equal(await key('h', mod), false, '⌘ H hides the app')
     editor().focus()
     assert.equal(await key(']', mod), true)
     assert.equal(await key('[', mod), true)
@@ -532,9 +644,12 @@ test('navigation through a writing session', async t => {
     assert.equal(await key('f', {code:'KeyF', ctrlKey:true, modifierAltGraph:true}), false)
     assert.equal(await key('f', {ctrlKey:true}), true)
     assert.ok(get('#find-replace').hidden)
-    assert.equal(await key('F', {ctrlKey:true, shiftKey:true}), true)
+    assert.equal(await key('h', {ctrlKey:true}), true)
     assert.equal(get('#find-replace').hidden, false)
     await key('Escape')
+    assert.equal(await key('F', {ctrlKey:true, shiftKey:true}), true)
+    assert.match(get('#modal-heading').textContent, /^Search /)
+    await click('#modal [data-action=close]')
     await key('p', {ctrlKey:true})
     field('#switch-query', 'journey')
     await key('Enter')
@@ -630,7 +745,7 @@ test('navigation through a writing session', async t => {
     get<HTMLDetailsElement>('#past-drafts details').open = true
     await tick()
     const copy = await downloadChapter()
-    assert.ok(copy.startsWith(letter.text))
+    assert.match(copy, /I read \[the letter\]\[archive\]/)
     assert.match(copy, /\[\^1\]: For my sister\./)
     historyUnavailable = false
     await click('[data-action=retry-drafts]')
@@ -687,5 +802,115 @@ test('navigation through a writing session', async t => {
     assert.equal(editor().value, '')
     assert.ok(document.body.classList.contains('focusing'))
     await key('Escape')
+  })
+  await t.test('manuscript search includes unsaved words, opens the match and keeps its place', async () => {
+    const shift = {...mod, shiftKey:true}
+    await click('[data-go=library]')
+    await click('[data-action=open]')
+    const shown = () => editor().dataset.chapter
+    const list = store.projects.get(book.id)?.chapters ?? [], ids = [list[0]?.id, list.at(-1)?.id]
+    async function start(id: string | undefined, text: string) {
+      if (shown() !== id) await click('.book h2 [data-chapter="' + id + '"]')
+      assert.equal(shown(), id)
+      editor().focus()
+      editor().setSelectionRange(0)
+      editor().insertText(text)
+    }
+    await start(ids[1], 'A **zebra** slept. ')
+    await start(ids[0], 'Zebra one. Zebra two. ')
+    const first = editor()
+    assert.ok(!books.at(-1)?.chapters.some(c => c.text.includes('Zebra two')), 'not saved yet')
+    // Widening Find carries the words and options along.
+    await key('f', mod)
+    field('#find-query', 'zebra')
+    assert.match(get('#find-count').textContent, /of 2/)
+    await click('#find-all')
+    assert.equal(document.querySelector('#document-find'), null)
+    assert.equal(get<HTMLInputElement>('#all-query').value, 'zebra')
+    assert.equal(get('#all-count').textContent, '3 matches in 2 scenes')
+    assert.deepEqual([...document.querySelectorAll('#all-results mark')].map(m => m.textContent), ['Zebra', 'Zebra', 'zebra'])
+    // The second match is in the open scene, so its undo history stays.
+    await key('ArrowDown')
+    await key('Enter')
+    assert.ok(editor() === first)
+    assert.equal(first.selectionStart, 'Zebra one. '.length)
+    await key('F', shift)
+    assert.equal(get('#all-results [aria-selected=true]').id, 'hit-1')
+    await key('ArrowDown')
+    await key('Enter')
+    assert.equal(editor().dataset.chapter, ids[1])
+    assert.equal(editor().selectionStart, 'A **'.length)
+    assert.ok(books.at(-1)?.chapters.some(c => c.text.includes('Zebra two')), 'the scene left behind was saved')
+    await key('F', shift)
+    assert.equal(get('#all-results [aria-selected=true]').id, 'hit-2')
+    get('#all-case').click()
+    assert.equal(get('#all-count').textContent, '1 match in 1 scene')
+    get('#all-case').click()
+    // Replacing goes through the same preview, save and version as Find.
+    await click('#all-toggle')
+    get<HTMLInputElement>('#all-with').value = 'horse'
+    await click('#all-preview')
+    assert.equal(get('#changes-list').querySelectorAll('li').length, 3)
+    await click('#changes-apply')
+    assert.ok(books.at(-1)?.chapters.every(c => !/zebra/i.test(c.text)))
+    await click('[data-action=versions]')
+    assert.match(get('[data-action=version]').textContent, /Before replacement/)
+    assert.ok(books.at(-2)?.chapters.some(c => c.text.includes('Zebra two')))
+    await click('#modal [data-action=close]')
+  })
+  await t.test('from a journal day the same shortcut searches every entry', async () => {
+    await click('[data-go=today]')
+    await key('F', {...mod, shiftKey:true})
+    assert.equal(get('#modal-heading').textContent, 'Search journal')
+    assert.ok(get('#all-toggle').hidden)
+    field('#all-query', 'secret')
+    assert.equal(get('#all-count').textContent, '2 matches in 1 day')
+    assert.match(get('#all-results h3').textContent, /^First steps/)
+    await key('ArrowDown')
+    await key('Enter')
+    assert.equal(document.querySelector('#editor'), null)
+    assert.match(get('#main > article').textContent, /Another secret/)
+    await click('[data-go=today]')
+  })
+  await t.test('from the other pages it goes to the Library search', async () => {
+    await click('[data-go=settings]')
+    await key('F', {...mod, shiftKey:true})
+    await tick()
+    assert.ok(document.activeElement === get('#find'))
+  })
+  await t.test('outside the Mac app the browser underlines misspelled words', async () => {
+    const toggle = async () => {
+      await click('[data-go=settings]')
+      const box = get<HTMLInputElement>('[data-opt=spell]')
+      assert.equal(box.closest('label')?.textContent, 'Underline misspelled words')
+      box.checked = !box.checked
+      box.dispatchEvent(new Event('change'))
+      await click('[data-go=write]')
+      return editor().spellcheck
+    }
+    const before = await toggle()
+    assert.equal(await toggle(), !before)
+  })
+  await t.test('words typed while a move waits never replace a selected passage', async () => {
+    const id = crypto.randomUUID()
+    store.projects.set(id, {...book, id, title:'Tale #', kind:'story',
+      chapters:['One', 'Two'].map(text => ({id:crypto.randomUUID(), title:'', text}))})
+    await key('p', mod)
+    field('#switch-query', 'Tale #')
+    await key('Enter')
+    const ed = editor(), save = Promise.withResolvers<void>()
+    ed.insertText('!')
+    ed.setSelectionRange(0, ed.value.length)
+    // A real press on the page drops the browser's selection.
+    document.getSelection()?.removeAllRanges()
+    holdProject = save.promise
+    get('.chapter-copy').click()
+    for (const letter of ' Hi') await key(letter)
+    save.reject(Error('offline'))
+    for (let i = 0; i < 6; i++) await tick()
+    holdProject = undefined
+    assert.equal(ed.value, '!One Hi')
+    await click('#modal [data-action=retry]')
+    assert.equal(store.projects.get(id)?.chapters[0]?.text, '!One Hi')
   })
 })

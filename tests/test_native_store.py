@@ -20,6 +20,7 @@ from unittest.mock import patch
 import server
 
 
+server.DURABLE = False
 DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 BINARY = DESKTOP / "build/Wordhoard.app/Contents/MacOS/Wordhoard"
 DESKTOP_TESTS = DESKTOP / "build/tests"
@@ -350,7 +351,7 @@ os.execv(sys.argv[1], sys.argv[1:])
             copy.write_text(server.dumps(snapshot))
             os.utime(copy, (4100000000 - sequence,) * 2)
         self.launch(fails=True)
-        self.assertIn("Newest backup is backups/1999-12-31.json.", self.log)
+        self.assertIn("Newest backup is backups/1999-12-31.json. To use it instead, move everything", self.log)
 
     def test_override_backups_without_database(self):
         folder = self.user / "override"
@@ -564,6 +565,103 @@ class OwnershipTest(StoreTestCase):
                 self.assertEqual((today["text"], today["pageWords"]), (more["text"], 3))
                 self.assertNotIn("survivors", today)
                 self.assertEqual(yesterday["survivors"], self.address)
+
+    def test_version_before_a_large_change_stays_in_history(self):
+        one = dict(title="Book", kind="book", archived=False, chapters=[ONE])
+        two = dict(one, chapters=[ONE, dict(TWO, text="Precious words.")])
+        replaced = dict(one, chapters=[ONE, dict(TWO, text="Precious word.")], editedChapters=[TWO["id"]],
+                        activity={"date": "2024-03-01", "text": "", "revision": 0})
+        for home, request in self.stores():
+            for path, saves in (
+                (ENTRY, [{"text": "First."}, {"text": "First. Precious words."}, *({"text": "x" * n} for n in range(1, 9))]),
+                (BOOK, [one, two, *[one] * 8]),
+                ("/api/projects/" + self.other, [one, two, replaced, *[one] * 8]),
+            ):
+                with self.subTest(store=home.name, path=path):
+                    for revision, body in enumerate(saves):
+                        self.assertEqual(request("PUT", path, dict(body, id=path[-36:], revision=revision))["status"], 200)
+                    self.assertIn("Precious words.", server.dumps(request("GET", path + "/revisions/2")["body"]))
+
+    def test_history_keeps_the_last_fifty_versions_from_before_a_large_change(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                for revision in range(120):
+                    text = "" if revision % 2 else f"A long passage, number {revision}."
+                    self.assertEqual(request("PUT", ENTRY, {"text": text, "revision": revision})["status"], 200)
+                versions = request("GET", ENTRY + "/revisions/list")["body"]["versions"]
+                # Revision 21 is the first of the last 50 with a passage. The
+                # others are the day's opening copy and the last five.
+                kept = {v["revision"] for v in versions}
+                self.assertLessEqual(set(range(21, 120, 2)), kept)
+                self.assertLessEqual(len(kept), 50 + 5 + 2)
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db:
+                    marks, = db.execute("SELECT count(*) FROM settings WHERE name GLOB 'kept:*'").fetchone()
+                self.assertEqual(marks, 50)
+
+    def test_wrong_clock_keeps_the_daily_versions(self):
+        for ago in (400, 45, -1):  # The clock runs ahead, then behind.
+            for home, request in self.stores():
+                with self.subTest(store=home.name, ago=ago):
+                    request("GET", "/api/entries")  # Wait for the store to open.
+                    with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                        for i in range(1, 21):
+                            stamp = int((time.time() - (ago - i) * 86400) * 1000)
+                            body = server.dumps({"date": DAY, "text": str(i), "revision": i, "updatedAt": stamp})
+                            db.execute("INSERT INTO revisions VALUES (?,?,?)", (DAY, i, body))
+                        db.execute("DELETE FROM revisions WHERE revision=20")
+                        db.execute("INSERT INTO entries VALUES (?,?)", (DAY, body))
+                    for i in range(20, 28):
+                        self.assertEqual(request("PUT", ENTRY, {"text": f"now {i}", "revision": i})["status"], 200)
+                    versions = request("GET", ENTRY + "/revisions/list")["body"]["versions"]
+                    self.assertLessEqual(set(range(1, 21)), {v["revision"] for v in versions})
+
+    def test_history_keeps_the_last_thirty_days_written(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                request("GET", "/api/entries")  # Wait for the store to open.
+                with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                    for i in range(1, 82):  # Two versions on every fourth day.
+                        stamp = int((time.time() - (164 - i // 2 * 4) * 86400) * 1000)
+                        body = server.dumps({"date": DAY, "text": str(i), "revision": i, "updatedAt": stamp})
+                        db.execute("INSERT INTO revisions VALUES (?,?,?)", (DAY, i, body))
+                    db.execute("DELETE FROM revisions WHERE revision=81")
+                    db.execute("INSERT INTO entries VALUES (?,?)", (DAY, body))
+                for i in range(81, 88):
+                    self.assertEqual(request("PUT", ENTRY, {"text": f"now {i}", "revision": i})["status"], 200)
+                versions = request("GET", ENTRY + "/revisions/list")["body"]["versions"]
+                past = [v["revision"] for v in versions if v["revision"] <= 81]
+                self.assertEqual(past, [81, *range(79, 21, -2)])
+
+    def test_damaged_old_version_never_blocks_a_save(self):
+        words = "Old words " * 1000
+        for damage in ("byte", "block"):
+            for home, request in self.stores():
+                with self.subTest(store=home.name, damage=damage):
+                    path = home / "journal.sqlite3"
+                    for revision in range(14):
+                        if revision == 4:  # Damage version 2 in both tables.
+                            raw = bytearray(path.read_bytes())
+                            if damage == "byte":
+                                raw = raw.replace(b"Title 1", b"Title\x001")
+                            else:
+                                pages = [i for i in range(0, len(raw), 4096) if b"Mark 1" in raw[i:i + 4096]]
+                                # Text right after the pointer to the next page tells these from free pages.
+                                pages = [i for i in pages if b"words" in raw[i + 4:i + 24]]
+                                self.assertGreaterEqual(len(pages), 2)
+                                for at in pages:
+                                    raw[at:at + 512] = bytes(512)
+                            path.write_bytes(raw)
+                        text = f"{words}Mark {revision}{words}"
+                        doc = dict(id=BOOK_ID, kind="book", archived=False, chapters=[dict(ONE, text=text)], text=text)
+                        for url in (ENTRY, BOOK):
+                            saved = request("PUT", url, dict(doc, title=f"Title {revision}", revision=revision))
+                            self.assertEqual(saved["status"], 200, saved)
+                    # Thinning still removes the versions that SQLite can read.
+                    with closing(sqlite3.connect(path)) as db:
+                        for table in ("revisions", "project_revisions"):
+                            kept = {revision for revision, in db.execute(f"SELECT revision FROM {table}")}
+                            self.assertLessEqual({2, 9, 10, 11, 12, 13}, kept)
+                            self.assertLessEqual(len(kept), 8)
 
     def test_closed_days_are_immutable_in_both_clock_directions(self):
         for home, request in self.stores():
@@ -1317,7 +1415,7 @@ class JournalTest(StoreTestCase):
         self.check_restored_split("\n\n")
 
     def test_restoring_scene_breaks_preserves_salmon_and_book_stats(self):
-        for divider in ("\n⁂\n", "\n\n * * *\n\n", "\n---\n", "\n☾\n"):
+        for divider in ("\n⁂\n", "\n\n * * *\n\n", "\n---\n", "\n☾\n", "\n###\n", "\n# # #\n", "\n• • •\n"):
             with self.subTest(divider=divider):
                 self.check_restored_split(divider)
 
@@ -2607,6 +2705,35 @@ class JournalTest(StoreTestCase):
                 self.assertEqual(saved["chapters"], [chapter])
                 self.assertEqual(saved["credit"], book["credit"])
 
+    def test_the_look_of_a_manuscript_is_kept_everywhere_or_dropped_alone(self):
+        looks = json.loads((Path(__file__).parent / "looks.json").read_text())
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "updatedAt": 1, "chapters": [dict(ONE, text="One\n***\ntwo")]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = dict(book)
+                for key, values in looks.items():
+                    for good, value in [(good, v) for good in ("good", "bad") for v in values[good]]:
+                        change = dict(book, revision=saved["revision"], **{key: value})
+                        saved = request("PUT", BOOK, change)["body"]
+                        self.assertEqual(saved.get(key), value if good == "good" else None, (key, value))
+                        self.assertEqual(saved["chapters"][0]["text"], book["chapters"][0]["text"])
+                look = {"sceneBreak": "🐑", "icon": "a-newer-icon"}
+                saved = request("PUT", BOOK, dict(book, revision=saved["revision"], **look))["body"]
+                self.assertEqual({key: saved[key] for key in look}, look)
+                # Clearing both keeps them in the version before.
+                request("PUT", BOOK, dict(book, revision=saved["revision"]))
+                versions = request("GET", BOOK + "/revisions")["body"]["projects"]
+                self.assertEqual({key: versions[0][key] for key in look}, look)
+                [saved] = request("GET", "/api/backup")["body"]["projects"]
+                self.assertNotIn("sceneBreak", saved)
+                self.assertNotIn("icon", saved)
+                imported = [dict(book, id=ONE["id"], **look), dict(book, id=TWO["id"], sceneBreak=" ", icon=7)]
+                self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=imported))["status"], 200)
+                projects = {p["id"]: p for p in request("GET", "/api/backup")["body"]["projects"]}
+                self.assertEqual({key: projects[ONE["id"]][key] for key in look}, look)
+                self.assertFalse(look.keys() & projects[TWO["id"]].keys())
+
 
 @unittest.skipUnless(current_build(BINARY, "Sources"), "Run desktop/build.sh --test for store parity")
 class NativeStoreTest(StoreTestCase):
@@ -2645,12 +2772,16 @@ class NativeStoreTest(StoreTestCase):
                 first = request("PUT", ENTRY, {"text": "Before", "revision": 0})["body"]
                 folder = home / "backups"
                 folder.symlink_to(outside)
-                self.assertEqual(request("PUT", ENTRY, dict(first, text="After"))["status"], 500)
+                saved = request("PUT", ENTRY, dict(first, text="After"))["body"]
+                self.assertIn("backups folder", saved.pop("backupWarning"))
+                batch = {"entries": [{"date": "2024-03-01", "text": "Imported"}]}
+                self.assertEqual(request("POST", "/api/import", batch)["status"], 500)
                 folder.unlink()
                 folder.mkdir(mode=0o700)
                 (folder / (date.today().isoformat() + ".json")).symlink_to(target)
-                self.assertEqual(request("PUT", ENTRY, dict(first, text="After"))["status"], 500)
-                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [first])
+                saved = request("PUT", ENTRY, dict(saved, text="Later"))["body"]
+                self.assertIn("backups folder", saved.pop("backupWarning"))
+                self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [saved])
                 self.assertEqual(list(outside.glob("*.json")), [])
                 database = home / "journal.sqlite3"
                 database.rename(home / "moved.sqlite3")
@@ -2693,8 +2824,8 @@ class NativeStoreTest(StoreTestCase):
                 history = path + "/revisions"
                 rows = request("GET", history)["body"][key]
                 # Five recent copies, earliest in each ten-minute window today,
-                # last of each prior day up to and including 30 days ago.
-                self.assertEqual([row["revision"] for row in rows], [34, 33, 32, 31, 30, 25, 15, 5, 4, 2])
+                # last of each prior day written, however long ago that was.
+                self.assertEqual([row["revision"] for row in rows], [34, 33, 32, 31, 30, 25, 15, 5, 4, 2, 1])
                 versions = [{"revision": row["revision"], "updatedAt": row["updatedAt"]} for row in rows]
                 self.assertEqual(request("GET", history + "/list")["body"], {"versions": versions})
                 self.assertEqual(request("GET", history + "/15")["body"], {key: [rows[6]]})
@@ -2885,8 +3016,15 @@ class NativeStoreTest(StoreTestCase):
             check("PUT", BOOK, dict(book, target=invalid), 400)
             check("POST", "/api/import", {"entries": [], "projects": [dict(book, target=invalid)]}, 400)
 
-        first = check("PUT", BOOK, dict(book, activity=note, editedChapter=ONE["id"], target=target))
+        cast = [["Carver", "Old Man Carver"], ["Kid", ""], ["Ox", "Ox"], ["é" * 120, "🌲" * 60]]
+        for invalid in [None, {}, "Kid", [["Kid"]], [["", "Kid"]], [["Kid", None]], [["Kid", "", ""]],
+                        [["k" * 121, ""]], [["Kid", "🌲" * 61]], [["Kid", ""]] * 201]:
+            check("PUT", BOOK, dict(book, cast=invalid), 400)
+            check("POST", "/api/import", {"entries": [], "projects": [dict(book, cast=invalid)]}, 400)
+
+        first = check("PUT", BOOK, dict(book, activity=note, editedChapter=ONE["id"], target=target, cast=cast))
         self.assertEqual(first["target"], target)
+        self.assertEqual(first["cast"], cast)
         self.assertNotIn("written", check("GET", ENTRY + "/chapters")["chapters"][0])
         entry = first.pop("activity")
         self.assertEqual(first["chapters"][0]["written"], 1)
@@ -2975,6 +3113,8 @@ class NativeStoreTest(StoreTestCase):
         self.assertEqual(check("GET", "/api/projects")["projects"][1]["target"], story["target"])
         saved = check("PUT", BOOK, dict(book, revision=saved["revision"]))
         self.assertNotIn("target", saved)
+        self.assertNotIn("cast", saved)
+        self.assertEqual(check("GET", BOOK + "/revisions")["projects"][0]["cast"], cast)
         self.assertEqual(check("GET", BOOK + "/revisions")["projects"][0]["target"], target)
         oversized = dict(draft, text="x" * (server.PROJECT_LIMIT + 1))
         check("POST", "/api/import", {"entries": [], "dayDrafts": [oversized]}, 400)

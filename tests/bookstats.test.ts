@@ -442,7 +442,7 @@ test('word diff agrees with a reference LCS across bit boundaries and repeated t
 })
 
 test('scene sizes and median use exactly the editor markers and ignore empty spans',()=>{
-  for (const marker of ['* * *','***','---','_ _ _','#','# ','#\t','# \t ',' # ','⁂','❧',' • ','··','🌙','🐑','☾','✦','~','# heading','*bold*','a---b','']) {
+  for (const marker of ['* * *','***','---','_ _ _','#','##','###','# # #','### ','# # ','• • •','✦ ✦ ✦','~ ~ ~','⁂ and','# a','# ','#\t','# \t ',' # ','⁂','❧',' • ','··','🌙','🐑','☾','✦','~','# heading','*bold*','a---b','']) {
     assert.equal(isSceneBreak(marker),renderLine(marker).kind==='ln break')
   }
   assert.deepEqual(scenes('First\n# \nSecond\n#\t\nThird'),[{start:0,title:'First Second Third',words:3}])

@@ -15,6 +15,9 @@ final class SQLite {
         }
         db = handle
         sqlite3_busy_timeout(db, 15_000)
+        // macOS lets a drive write in any order unless a program asks for more.
+        // SQLite must reach the disk before the change that it can undo.
+        try run("PRAGMA fullfsync=1")
     }
 
     deinit { sqlite3_close(db) }

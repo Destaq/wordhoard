@@ -8,6 +8,7 @@ export interface Manuscript {
   title: string
   kind: Project['kind']
   chapters: Pick<Chapter, 'title' | 'text'>[]
+  sceneBreak?: string
 }
 
 export { chapterName } from './scenes.ts'
@@ -23,7 +24,7 @@ export function chapterTexts(book: Manuscript, submission = false) {
 
 export function manuscript(book: Manuscript) {
   const cover = '# ' + headingTitle(book.title)
-  if (book.kind === 'book') return [exportMarkdown(cover), ...exportChapters(book)].join('\n\n')
+  if (book.kind !== 'script') return [exportMarkdown(cover), ...exportChapters(book)].join('\n\n')
   return exportMarkdown(combineChapters([cover, ...chapterTexts(book)]))
 }
 

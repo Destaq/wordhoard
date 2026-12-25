@@ -71,6 +71,23 @@ test('adding, reordering and deleting chapters keeps the page in step', async t 
   assert.equal(page.root.lastElementChild?.getAttribute('data-action'), 'append-chapter')
 })
 
+test('the line being written doesn’t drift while chapters fill in above it', t => {
+  const {page, show} = setup(t, ['One.', 'Two.']), ed = show(1)
+  const original = window.scrollBy
+  t.after(() => { window.scrollBy = original })
+  let top = 300, asked = 0
+  ed.getBoundingClientRect = () => new window.DOMRect(0, top, 100, 30)
+  // The window scrolls by whole pixels.
+  Object.assign(window, {scrollBy:(_: number, y: number) => { asked = y; top -= Math.trunc(y) }})
+  const grow = (y: number) => page.steady(() => { top += y })
+  for (let i = 0; i < 40; i++) grow(10.4)
+  assert.ok(Math.abs(top - 300) < 1, String(top))
+  // Nothing is owed once a change has put the line back by itself.
+  grow(300 - top)
+  grow(10.25)
+  assert.equal(asked, 10.25)
+})
+
 test('a one-scene story shows no scene heading', t => {
   const {page, project, show} = setup(t, ['One.'], 'story')
   show(0)
@@ -190,4 +207,22 @@ test('the caret is still followed when the whole window loses focus', t => {
   assert.ok(text)
   document.getSelection()?.setBaseAndExtent(text, 3, text, 3)
   assert.equal(editor.selectionStart, 3)
+})
+
+test('the mark for scene breaks belongs to the page, and a script has none', t => {
+  const {page, project, show} = setup(t, ['One.\n\n***\n\nTwo.', '---'])
+  show(0)
+  assert.equal(page.root.classList.contains('marked'), false)
+  project.sceneBreak = '"\\'
+  const ed = show(0)
+  assert.equal(page.root.classList.contains('marked'), true)
+  assert.equal(page.root.style.getPropertyValue('--scene'), '"\\"\\\\"')
+  assert.equal(ed.value, 'One.\n\n***\n\nTwo.')
+  assert.deepEqual([...page.root.querySelectorAll('.break')].map(el => el.textContent), ['***', '---'])
+  project.sceneBreak = 'blank'
+  show(0)
+  assert.equal(page.root.style.getPropertyValue('--scene'), '""')
+  project.kind = 'script'
+  show(0)
+  assert.equal(page.root.classList.contains('marked'), false)
 })

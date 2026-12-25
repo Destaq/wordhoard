@@ -20,6 +20,16 @@ enum DataFolder {
         throw systemError()
     }
 
+    // SQLite ends a save by deleting its rollback journal. After a power cut
+    // that file can return and undo the save, unless the drive has also
+    // emptied its cache. The save itself is complete, so ignore a failure.
+    static func flush(_ folder: URL) {
+        let fd = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        if fcntl(fd, F_FULLFSYNC) != 0 { fsync(fd) }
+    }
+
     static func backupFiles(_ folder: URL) throws -> [String] {
         guard try info(folder) != nil else { return [] }
         return try FileManager.default.contentsOfDirectory(atPath: folder.path)
@@ -37,8 +47,11 @@ enum DataFolder {
             // Another launch may have published the journal and started a write.
             file = try info(path)
             if file == nil {
-                let hint = newest.map { "Newest backup is backups/\($0)." } ?? "Keep the SQLite temporary files."
-                throw Failure("Missing journal.sqlite3 in \(home.path). \(hint) Restore the journal before restarting.")
+                let hint = newest.map {
+                    "Newest backup is backups/\($0). To use it instead, move everything in this folder somewhere safe, "
+                        + "reopen Wordhoard and import the file from Settings."
+                } ?? "Keep the SQLite temporary files."
+                throw Failure("Missing journal.sqlite3 in \(home.path). Restore the journal before restarting. \(hint)")
             }
         }
         guard let file, file.st_mode & S_IFMT == S_IFREG, file.st_size > 0 else {
@@ -70,7 +83,9 @@ enum DataFolder {
             if opening && columns.isEmpty && table != "entries" { continue } // Older journals may only have entries.
             guard columns == expected else { throw failure }
         }
-        if opening {
+        // A journal ID proves that the file is ours. One damaged page must not
+        // keep the rest closed, so Journal.read() reports it instead.
+        if opening, (try? db.scalar("SELECT value FROM settings WHERE name='journalId'")) == nil {
             try db.run("""
                 SELECT CASE WHEN typeof(body)='text' AND json_valid(body) AND day=json_extract(body,'$.date')
                             THEN body ELSE '' END FROM entries

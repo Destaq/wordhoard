@@ -10,19 +10,21 @@
 :root{
  --paper:#fffefa;--ink:#252924;--muted:#686e66;--line:#e4e6df;--faint:#f6f7f3;--accent:#236e50;--soft:#e6f3eb;
  --mid:#b3daca;--button:#256b50;--error:#b2482d;--serif:'Source Serif',Georgia,serif;--sans:'DM Sans',system-ui,sans-serif;--face:var(--serif);
- --width:55rem;--gutter:clamp(1.25rem,5vw,4rem);--dock:4.7rem;--size:1.3125rem;--leading:1.75;
+ --width:55rem;--gutter:clamp(1.25rem,5vw,4rem);--dock:4.7rem;--size:1.3125rem;--leading:1.75;--over:calc(var(--size)*.25);
  color-scheme:light;scroll-padding-bottom:6rem
 }
-:root[data-theme=cream]{--paper:#f8eed9;--ink:#3b3025;--line:#ded0b5;--muted:#756450;--faint:#f0e2c6;--soft:#e7e9ca;--accent:#45603a}
-:root[data-theme=night]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--error:#f1967e;color-scheme:dark}
+:root[data-theme=cream]{--paper:#f8eed9;--ink:#3b3025;--line:#ded0b5;--muted:#756450;--faint:#f0e2c6;--soft:#e7e9ca;--accent:#45603a;--found:#f5dda9}
+:root[data-theme=night]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--found:#4d411f;--error:#f1967e;color-scheme:dark}
 @media(prefers-color-scheme:dark){
- :root[data-theme=auto]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--error:#f1967e;color-scheme:dark}
+ :root[data-theme=auto]{--paper:#1c211f;--ink:#f3f1e8;--line:#383e3b;--muted:#acb6b0;--faint:#252c29;--accent:#84d6aa;--soft:#2a4338;--mid:#569e82;--found:#4d411f;--error:#f1967e;color-scheme:dark}
 }
 [data-face=lora]{--face:'Lora',Georgia,serif}
 [data-face=sans]{--face:var(--sans)}
 [data-face=mono]{--face:ui-monospace,Menlo,monospace}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+/* Text for screen readers only */
+.quiet{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 body{margin:0;color:var(--ink);background:var(--paper);font:1rem/1.5 var(--sans);-webkit-font-smoothing:antialiased}
 h1,h2,h3,p{margin:0}
 h1,h2,h3{font-family:var(--serif);font-weight:650;line-height:1.2;letter-spacing:-.032em;overflow-wrap:anywhere}
@@ -39,7 +41,7 @@ button:disabled{opacity:.42;cursor:default}
 button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:.32rem}
 /* focus-ring.ts sets data-keys while the keyboard moves focus. Transparent keeps the ring in forced colors. */
 :root:not([data-keys]) :is(:focus,:focus-visible,:has(>:focus-visible)){outline-color:transparent!important}
-main:focus{outline:none}
+main:focus,.prose:focus{outline:none}
 .skip{position:fixed;top:-100px;left:1rem;padding:1rem;color:var(--accent);background:var(--paper);z-index:10}
 .skip:focus{top:0}
 .icon{display:inline-block;width:1.16rem;height:1.16rem;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -89,7 +91,17 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 .day.done.selected:after{content:'';position:absolute;inset:auto 18% -6px;height:2px;border-radius:1px;background:var(--accent)}
 .day[aria-current]:not(.selected){border:1px solid var(--accent)}
 #editor,.chapter-copy,.prose{font:400 var(--size)/var(--leading) var(--face);word-break:normal;overflow-wrap:anywhere;tab-size:4}
-#editor{display:block;width:100%;position:relative;white-space:pre-wrap;padding:0 .06rem;caret-color:var(--accent);outline:none;-webkit-user-modify:read-write-plaintext-only}
+/* WebKit draws a line again only where its letters are, which left the selection out of the space between lines. An invisible shadow makes the letters count as taller (WebKit bug 332024). */
+#editor,.chapter-copy,.prose{text-shadow:0 -1em transparent}
+:is(#editor,.chapter-copy,.prose) :is(code,sup,.url){text-shadow:0 -1.5em transparent,0 1.5em transparent}
+/* Keep a selection inside the text instead of the full width of the window. */
+.book,.chapter-copy,.prose{position:relative}
+/* The space at the end of a full line hangs past the column. A selection covers a little of it on every line and is cut off there. That leaves room for a slanted letter at the end of a line. */
+#editor,.chapter-copy{--column:calc(100% - var(--over) - .06rem);margin-right:calc(-1*var(--over));padding:0 0 0 .06rem;clip-path:inset(-1em 0 -1em -2em)}
+:is(#editor,.chapter-copy) .ln{margin-right:calc(var(--over) + .06rem)}
+.book{margin-right:calc(-1*var(--over))}
+.book>section{margin-right:var(--over)}
+#editor{display:block;position:relative;white-space:pre-wrap;caret-color:var(--accent);outline:none;-webkit-user-modify:read-write-plaintext-only}
 #editor[aria-readonly=true]{opacity:.55;caret-color:transparent;-webkit-user-modify:read-only}
 #editor:focus-visible{outline:none;box-shadow:-.55rem 0 0 -.5rem var(--soft)}
 #editor.blank::before{content:attr(data-placeholder);position:absolute;left:.06rem;top:0;pointer-events:none;color:var(--muted)}
@@ -104,8 +116,14 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 .prose :is(p,li,pre){unicode-bidi:plaintext}
 .prose p,.prose h1,.prose h2,.prose h3,.prose pre,.prose ul,.prose blockquote{margin:0 0 1.1em}
 .prose pre{white-space:pre-wrap}
-.prose blockquote{border-left:2px solid var(--mid);padding-left:1rem;color:var(--muted)}
+.prose blockquote{border-inline-start:2px solid var(--mid);padding-inline-start:1rem;color:var(--muted)}
+/* Indent the items, not the list: each one can run in its own direction */
+.prose :is(ul,ol){padding:0}
+.prose li{margin-inline-start:40px;text-align:start}
+.prose :is(blockquote,li):has(>:first-child:dir(rtl)){direction:rtl}
 .prose hr{border:none;border-top:1px solid var(--line);margin:2rem 0}
+.prose hr[data-mark]{border:0;height:auto;min-height:calc(1em*var(--leading));margin:1.1em 0;overflow:visible;text-align:center;color:var(--muted)}
+.prose hr[data-mark]::before{content:attr(data-mark);letter-spacing:.4em;margin-right:-.4em}
 .past-info{display:flex;justify-content:space-between;color:var(--muted);font-size:.9rem;margin-bottom:1.6rem;gap:1rem}
 #dock{position:fixed;inset:auto 0 0;z-index:3;background:var(--paper);padding-bottom:env(safe-area-inset-bottom)}
 .dock-inner{border-top:1px solid var(--line);height:var(--dock);gap:1.1rem}
@@ -201,10 +219,21 @@ dialog label,legend{font-size:.91rem;font-weight:550;display:block}
 dialog label>input:not([type=checkbox],[type=radio],[type=range]){display:block;width:100%;margin:.5rem 0 1rem}
 dialog input[type=file]{font-size:.85rem!important}
 input[type=file]::file-selector-button{border:0;padding:.27rem .5rem;border-radius:.32rem;background:var(--soft);color:var(--accent);margin-right:.5rem;cursor:pointer}
-.choose{display:flex;gap:.75rem;border:none;margin:1.25rem 0;padding:0}
-.choose legend{margin-bottom:.55rem}
-.choose label{border:1px solid var(--line);padding:.85rem .55rem;border-radius:.5rem;display:flex;align-items:center;justify-content:center;gap:.45rem;flex:1;cursor:pointer}
+/* One row while every label fits on one line, otherwise a row for each. */
+.choose{display:flex;flex-wrap:wrap;gap:.75rem;border:none;margin:1.25rem 0;padding:0}
+.choose legend{margin-bottom:.55rem;padding:0}
+.choose label{border:1px solid var(--line);padding:.85rem .55rem;border-radius:.5rem;display:flex;align-items:center;justify-content:center;gap:.45rem;flex:1 0 calc((25rem - 100%)*999);max-width:100%;white-space:nowrap;cursor:pointer}
 .choose label:has(input:checked){background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.marks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;min-width:0}
+.marks label{padding-block:.7rem}
+.marks label>span{font:1.05rem/1.4 var(--face)}
+.marks .own{grid-column:1/-1;justify-content:flex-start;padding-left:1rem}
+.marks .own>input#own-mark{width:auto;flex:1;min-width:0;margin:0 0 0 .4rem}
+.icon-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:.5rem}
+.icon-grid button{display:grid;place-items:center;aspect-ratio:1;border:1px solid var(--line);border-radius:.5rem}
+.icon-grid .icon{width:1.4rem;height:1.4rem}
+.icon-grid button:hover{background:var(--faint)}
+.icon-grid button[aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--accent)}
 .menu-btn{width:100%;justify-content:flex-start;padding:.8rem .5rem;border-radius:.5rem;gap:.85rem;text-align:left}
 .menu-btn .icon{color:var(--muted)}
 .chapters{margin-bottom:1rem}
@@ -288,6 +317,7 @@ dialog:has(.recovery) #change-status{margin:0}
  .pref select{max-width:56%}
  dialog{padding:1.2rem}
  .choose label{font-size:.85rem;gap:.32rem}
+ .marks{grid-template-columns:repeat(2,minmax(0,1fr))}
  .choose label .icon{display:none}
 }
 @media(max-width:380px){
@@ -301,7 +331,7 @@ dialog:has(.recovery) #change-status{margin:0}
  .tabs{gap:.9rem}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
-@media print{#mast,#dock,.project-top,.days,.day-top,.skip,#toast{display:none}body{background:white;color:black}dialog[open]{position:static;inset:auto;margin:0;max-height:none;overflow:visible;box-shadow:none;border:0}body:has(#modal[open]) main,dialog header .ib,dialog .actions{display:none}}
+@media print{#mast,#dock,.project-top,.days,.day-top,.skip,#toast,.quiet{display:none}body{background:white;color:black}dialog[open]{position:static;inset:auto;margin:0;max-height:none;overflow:visible;box-shadow:none;border:0}body:has(#modal[open]) main,dialog header .ib,dialog .actions{display:none}}
 
 
 /* Browse by date, jump between chapters and find passages */
@@ -359,17 +389,47 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
 :is(#editor,.chapter-copy) .quote{color:var(--muted);font-style:italic;border-left:2px solid var(--mid);padding-left:.9em}
 :is(#editor,.chapter-copy) .bullet{color:var(--accent)}
 :is(#editor,.chapter-copy) .break{text-align:center;color:var(--muted);letter-spacing:.4em}
+/* The mark chosen for the manuscript covers a break until the cursor is in it. The typed line stays underneath, for find, copying and VoiceOver. */
+.marked :is(#editor,.chapter-copy) .break{position:relative}
+.marked :is(#editor,.chapter-copy) .break:not(.on),.marked :is(#editor,.chapter-copy) .break:not(.on)::selection{color:transparent}
+.marked :is(#editor,.chapter-copy) .break:not(.on)::before{content:var(--scene);position:absolute;inset:0 0 auto .4em;color:var(--muted);pointer-events:none}
+@supports(content:"" / ""){.marked :is(#editor,.chapter-copy) .break:not(.on)::before{content:var(--scene) / ""}}
+/* End the color of a selection at the last word of a paragraph. WebKit goes on to the edge unless something unselected stands after the words, so a box does. As tall as the row, which WebKit rounds down, it also closes the space up to the next line. See selection-rows.ts. */
+:root{--picked:#80c1a799}
+:root[data-theme=night]{--picked:#569e82cc}
+@media(prefers-color-scheme:dark){:root[data-theme=auto]{--picked:#569e82cc}}
+@media screen{
+ [data-space]{display:none}
+ /* The color of a line reaches past its box, and up over a scene break above it. When a line is marked as it scrolls in, WebKit draws only its box again, so an unseen shadow makes that box larger. */
+ [data-sel]{box-shadow:0 0 0 9em transparent}
+ [style*="--cut"]{position:relative;clip-path:var(--cut)}
+ [data-sel=line]:not(hr)::after,[data-sel] [data-row]::after{content:'';display:inline-block;height:0;vertical-align:top}
+ [data-sel=blank]:not(hr,.break)::before{content:'';display:inline-block;vertical-align:top}
+ [data-sel=blank]:not(hr,.break)::before,[data-sel=line]:not(hr)::after,[data-sel=item]>[data-row]:has(+:is(ul,ol,blockquote,pre,table,h1,h2,h3,h4,h5,h6))::after{height:round(down,1lh,1px);margin-bottom:-1px}
+ /* A line that draws its own selection leaves the space above it to the page, which shows none there. */
+ :is(.prose [data-sel],.break[data-sel],.center[data-sel],.shift[data-sel]){position:relative}
+ :is(.book,.book section,.book h2,#editor,.chapter-copy,.prose,.prose :is(ul,ol,blockquote,div,table,li:has(>p)),[data-sel=blank],[data-end])::selection{background:transparent}
+ /* WebKit leaves out the color beside the words under a positioned box, so a centered line is selected from its first word. */
+ :is(.break,.center,.shift)[data-sel=line]::before{content:'';position:absolute;inset:0;pointer-events:none}
+ /* A mark shown for a scene break stands in for its text. */
+ .marked .break[data-sel]:not(.on)::selection{background:transparent}
+ .marked :is(#editor,.chapter-copy) .break[data-sel=line]:not(.on)::before{width:fit-content;margin-inline:auto;background:var(--picked)}
+ .prose hr[data-sel=line]::before{background:var(--picked)}
+}
 /* Screenplay layout. Indents follow the usual page proportions. */
 :is(#editor,.chapter-copy,.prose).script{font-family:"Courier Prime",Courier,"Courier New",monospace}
 .script :is(.slug,.cue){text-transform:uppercase}
 .script .slug{font-weight:700}
-.script .cue{padding-left:36%}
-.script .paren{padding:0 28% 0 26%}
-.script .speech{padding:0 22% 0 16%}
+/* Of the column, which is narrower than the page being written. */
+.script .cue{padding-inline-start:calc(.36*var(--column,100%))}
+.script .paren{padding-inline:calc(.26*var(--column,100%)) calc(.28*var(--column,100%))}
+.script .speech{padding-inline:calc(.16*var(--column,100%)) calc(.22*var(--column,100%))}
 .script .shift{text-align:right;text-transform:uppercase}
+.script .center{text-align:center}
 .prose.script p{margin:0}
-.prose.script :is(.slug,.action,.cue,.shift){margin-top:1.1em}
-@media(max-width:600px){.script .cue{padding-left:28%}.script .paren{padding:0 12% 0 16%}.script .speech{padding:0 6% 0 8%}.choose{flex-direction:column}}
+.prose.script>*+h2{margin-top:2.2em}
+.prose.script :is(.slug,.action:not(.joined),.cue,.shift,.center){margin-top:1.1em}
+@media(max-width:600px){.script .cue{padding-inline-start:calc(.28*var(--column,100%))}.script .paren{padding-inline:calc(.16*var(--column,100%)) calc(.12*var(--column,100%))}.script .speech{padding-inline:calc(.08*var(--column,100%)) calc(.06*var(--column,100%))}}
 
 /* Manuscript submission details */
 .export-title{overflow-wrap:anywhere;font:600 1.2rem/1.4 var(--serif)}
@@ -382,6 +442,20 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
 .export-error{color:var(--ink);font-weight:550}
 .export-error:empty{margin:0}
 @media(max-width:620px){.submission-fields{grid-template-columns:minmax(0,1fr)}}
+.page-layout{border-block:1px solid var(--line);padding-block:.8rem;margin-bottom:1.25rem}
+.page-layout summary{width:max-content;cursor:pointer;font-size:.91rem;font-weight:550}
+.page-layout .submission-fields{margin-top:1rem}
+.sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1.25rem}
+.sides .hint{grid-column:1/-1;margin:0 0 1rem}
+#page-sides{margin:0 0 .5rem}
+.sides [aria-invalid]{border-color:var(--error)}
+.margin-error{margin:-.65rem 0 1rem;color:var(--error);font-size:.875rem}
+.margin-error:empty{display:none}
+.page-layout .check{display:flex;align-items:center;gap:.6rem;padding:.4rem 0;cursor:pointer}
+.check input{width:1.2rem;height:1.2rem;flex:none}
+.page-layout .text-btn{margin-top:.6rem}
+.page-sketch svg{display:block;height:7.5rem;max-width:100%;margin:1rem auto 0;fill:none;stroke:color-mix(in srgb,var(--muted) 55%,var(--paper))}
+.page-sketch .paper{fill:var(--faint);stroke:var(--muted);stroke-width:1;vector-effect:non-scaling-stroke}
 
 /* On-device dictation */
 #dictate.tool-active .icon{fill:currentColor;width:1rem;height:1rem}
@@ -407,15 +481,16 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
 :is(#editor,.chapter-copy) .url{font:.78em var(--sans);color:var(--muted);overflow-wrap:anywhere}
 :is(#editor,.chapter-copy) .note,.prose .footnotes{font-size:.9em;color:var(--muted)}
 :is(#editor,.chapter-copy) sup,.prose sup{font:600 .7em/0 var(--sans);color:var(--accent)}
-.prose .footnotes{border-top:1px solid var(--line);padding-top:1em;margin-top:2em;padding-left:1.6em}
+.prose .footnotes{border-top:1px solid var(--line);padding-top:1em;margin-top:2em}
+.prose .footnotes>li{margin-inline-start:1.6em}
 :is(#editor,.chapter-copy) .task input{width:1.15em;height:1.15em;vertical-align:-.15em;cursor:pointer}
 :is(#editor,.chapter-copy) .task.done,.prose li:has(>input:checked,>p>input:checked){color:var(--muted);text-decoration:line-through;text-decoration-thickness:.055em}
 .prose ul>li:has(>input,>p>input){list-style:none}
-.prose ol:has(>li>.marker){padding-inline-start:3em}
+.prose ol:has(>li>.marker)>li{margin-inline-start:3em}
 .prose li:has(>.marker){list-style:none;position:relative}
 .prose li>.marker{position:absolute;inset-inline-end:100%;padding-inline-end:.32em;white-space:nowrap}
 .prose input[type=checkbox]{accent-color:var(--accent)}
-.prose ul>li>input,.prose ul>li>p>input{margin-left:-1.3em}
+.prose ul>li>input,.prose ul>li>p>input{margin-inline-start:-1.3em}
 :is(#editor,.chapter-copy) :is(.fence,.code,.table),.prose code{font:.86em/1.6 ui-monospace,Menlo,monospace}
 :is(#editor,.chapter-copy) :is(.fence,.code),.prose pre,.prose code{background:var(--faint)}
 :is(#editor,.chapter-copy) .fence,:is(#editor,.chapter-copy) .pipe{color:var(--muted)}
@@ -439,8 +514,24 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
  .prose mark{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  .prose table{display:table;overflow:visible;width:100%;table-layout:fixed}
  .prose td,.prose th{min-width:0;padding:.25em}
- .prose :is(h1,h2,h3,h4,h5,h6){break-after:avoid}
+ /* WebKit ignores break-after and the default widows and orphans. Room
+    reserved inside a heading or name keeps the next lines on its page:
+    three, since a paragraph that short is never split. The last line of a
+    quote or text needs none, which would only lengthen the quote's bar. */
+ .prose{orphans:2;widows:2}
+ .prose li{margin-inline-start:max(40px,2.5em)}
+ .prose.script{line-height:1}
+ .prose :is(h1,h2,h3,h4,h5,h6,.slug,.cue,.paren){break-after:avoid;break-inside:avoid}
+ .prose :is(h1,h2,h3,h4,h5,h6,.slug,.cue,.paren)::after{content:'';display:block;height:var(--room);margin-bottom:calc(-1*var(--room))}
+ .prose :is(h1,h2,h3,h4,h5,h6)::after{--room:calc(1.2em + 3.1*var(--size)*var(--leading))}
+ .prose .cue::after{--room:4.2em}
+ /* A name needs room for a parenthetical, and a scene heading for a name */
+ .prose .paren::after{--room:2.2em}
+ .prose.script :is(.slug,h2)::after{--room:6.4em}
+ .prose :is(h1,h2,h3,h4,h5,h6,.slug,.cue,.paren):last-child::after{content:none}
+ .prose hr.page{border:0;margin:0;break-after:page}
  :is(#editor,.chapter-copy) .mk{display:none}
+ .prose,.prose *{text-shadow:none!important}
 }
 
 /* Navigation stays outside the writing column. */
@@ -455,6 +546,7 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
 .project-top [data-action=outline]{margin-right:.55rem;min-height:2.375rem;padding-inline:.55rem;border-radius:.5rem}
 .project-top [data-action=outline][aria-expanded=true]{background:var(--soft)}
 .outline{position:fixed;inset:0 auto 0 0;width:min(20rem,90vw);margin:0;height:100dvh;max-height:none;padding:1.3rem 1.2rem 2rem;border:none;border-right:1px solid var(--line);border-radius:0;overflow:auto;overscroll-behavior:contain}
+.outline:focus{outline:none}
 .outline header{margin:0}
 .outline h2{font-size:1.45rem}
 .outline h3{display:flex;justify-content:space-between;align-items:baseline;font:640 .88rem var(--sans);letter-spacing:0;margin-top:1.3rem;padding:.65rem .48rem;border-bottom:1px solid var(--line);margin-bottom:.4rem}
@@ -483,8 +575,16 @@ body:has(.outline:modal){overflow:hidden}
 .browse-month[open] summary .icon{transform:rotate(180deg)}
 .browse-month .row{padding:.85rem .55rem}
 .browse-month .row:last-child{border-bottom:0}
-::highlight(match){background:color-mix(in srgb,var(--paper),var(--accent) 26%);color:var(--ink);text-decoration:underline}
+/* One by one, as older WebKit versions drop the color from the shorthand. */
+::highlight(spelling){text-decoration-line:underline;text-decoration-style:wavy;text-decoration-color:var(--error)}
+/* Every match but the current one. Amber, as green is a selection or the writer's own highlight. */
+:root{--found:#faebca}
+@media screen{
+ ::highlight(found){background:var(--found);color:var(--ink)}
+ ::highlight(match){background:color-mix(in srgb,var(--paper),var(--accent) 26%);color:var(--ink);text-decoration:underline}
+}
 .match-layer span{position:absolute;pointer-events:none;background:var(--mid);opacity:.55;border-bottom:2px solid var(--accent)}
+.match-layer.found span{background:#e8a820;opacity:.26;border:0}
 @media(max-width:940px){
  .mast-inner>[data-action=switch]{margin-right:-1.2rem}
 }
@@ -512,9 +612,18 @@ body:has(.outline:modal){overflow:hidden}
 
 /* A manuscript is one page. Only the chapter being written is an editor. */
 .write:has(.book){overflow-anchor:none}
-.project-top{position:sticky;top:0;z-index:3;background:var(--paper);padding-block:.5rem;margin-bottom:1rem}
+.project-top{position:sticky;top:0;z-index:3;background:var(--paper);box-shadow:calc(var(--over) + 1px) 0 var(--paper);padding-block:.5rem;margin-bottom:1rem}
 .project-top [data-action=chapters]{min-width:0;color:var(--accent)}
 .project-top [data-action=chapters] span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:16rem}
+/* The chapter name gives way, so the buttons on the right always fit. The
+   word count goes first: without room for all of it, it wraps out of sight.
+   The large factor keeps the name from losing a fraction of a pixel, which
+   would already shorten it. */
+.project-top{container:bar/inline-size}
+.project-top .trail{min-width:0}
+.project-top>div:last-child{flex:none}
+#chapterTotal{display:flex;flex-wrap:wrap;flex:0 1000000 auto;min-width:0;height:1.5em;overflow:hidden;white-space:nowrap}
+#chapterTotal::before{content:'';height:100%}
 html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
 .write:has(.book) #writing-days{margin-top:.7rem}
 .book>section{margin-bottom:4.5rem}
@@ -523,16 +632,20 @@ html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
 .book>section>h2 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:100%}
 .book>section>h2 button:hover{color:var(--accent)}
 .book.single>section>h2{display:none}
-.chapter-copy{padding:0 .06rem;white-space:pre-wrap;cursor:text}
+.chapter-copy{white-space:pre-wrap;cursor:text}
 .chapter-copy.blank::before{content:'Write something here…';float:left;height:0;color:var(--muted)}
 /* Sits just after the prose, inside the room left below the last chapter. */
 .new-chapter{display:flex;position:relative;width:fit-content;height:2.4rem;margin-block:calc(2.5rem - var(--below)) calc(var(--below) - 4.9rem);color:var(--muted)}
 .focusing .new-chapter{visibility:hidden}
 @media(max-width:620px){
  .project-top{flex-wrap:nowrap}
- .project-top .trail{min-width:0}
  .project-top :is([data-go=today],#chapterTotal){display:none}
  .project-top :is(.back,[data-action=outline]){font-size:0;gap:0}
- .project-top>div:last-child{flex:none}
+ .project-top [data-action=chapters]{padding-inline:0}
+}
+/* The same with large text in a wider window. */
+@container bar (max-width:34.8em){
+ .project-top :is([data-go=today],#chapterTotal){display:none}
+ .project-top :is(.back,[data-action=outline]){font-size:0;gap:0}
  .project-top [data-action=chapters]{padding-inline:0}
 }

@@ -30,7 +30,10 @@ export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.s
 export TMPDIR="$PWD/build/tmp"
 mkdir -p "$TMPDIR" build/ModuleCache
 
-app=build/Wordhoard.app
+# Spotlight skips .noindex folders, so it never offers a build that would open
+# the real journal. The link keeps the shorter path working.
+app=build/app.noindex/Wordhoard.app
+link=build/Wordhoard.app
 contents="$app/Contents"
 resources="$contents/Resources"
 executable="$contents/MacOS/Wordhoard"
@@ -53,13 +56,17 @@ notarize() {
     xcrun stapler staple "$image"
     xcrun stapler validate "$image"
     mv "$image" build/Wordhoard.dmg
-    echo "Ready to upload $PWD/build/Wordhoard.dmg"
+    # The app's updater fetches the second file, so GitHub counts updates
+    # apart from new downloads.
+    cp build/Wordhoard.dmg build/Wordhoard-update.dmg
+    cmp build/Wordhoard.dmg build/Wordhoard-update.dmg
+    echo "Ready to upload Wordhoard.dmg and Wordhoard-update.dmg from $PWD/build"
 }
 
 # dmg/DS_Store holds the window size, icon positions and background. It
 # refers to the volume by name, so keep "Wordhoard".
 disk_image() {
-    local folder="$TMPDIR/dmg"
+    local folder="$TMPDIR/dmg.noindex"
     rm -rf "$folder" "$1"
     mkdir -p "$folder"
     ditto "$app" "$folder/Wordhoard.app"
@@ -85,8 +92,9 @@ if ! (cd .. && npm run build); then
     exit 1
 fi
 
-rm -rf "$app"
+rm -rf "$app" "$link"
 mkdir -p "$contents/MacOS" "$resources"
+ln -s app.noindex/Wordhoard.app "$link"
 cp Info.plist "$contents/"
 # Development builds can pick up web edits on reload. Distributed builds
 # always use signed resources and don't disclose the build machine's path.

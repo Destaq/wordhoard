@@ -22,6 +22,22 @@ extension DesktopTests {
         precondition(release(link: "https://example.org/Wordhoard.dmg") == nil)
         precondition(Release(Data("[]".utf8)) == nil)
 
+        // The updater prefers its own file and falls back to the main one.
+        func asset(_ name: String, digest: String = "same", state: String = "uploaded") -> [String: Any] {
+            ["name": name, "digest": "sha256:" + digest, "state": state,
+             "browser_download_url": Release.page.absoluteString + "/download/v2.0.1/" + name]
+        }
+        let main = asset("Wordhoard.dmg"), update = asset("Wordhoard-update.dmg"), other = asset("Wordhoard.zip")
+        let different = asset("Wordhoard-update.dmg", digest: "different")
+        let unfinished = asset("Wordhoard-update.dmg", state: "starter")
+        for (assets, name) in [([main, update], "Wordhoard-update.dmg"), ([update, main], "Wordhoard-update.dmg"),
+                               ([other, main], "Wordhoard.dmg"), ([different, main], "Wordhoard.dmg"),
+                               ([unfinished, main], "Wordhoard.dmg"), ([update], "Wordhoard-update.dmg")] {
+            let found = release(["assets": assets])
+            precondition(found?.image.lastPathComponent == name && found?.digest == "same")
+        }
+        precondition(release(["assets": [other]]) == nil && release(["assets": [unfinished]]) == nil)
+
         let now = Date(timeIntervalSince1970: 1_000_000)
         precondition(Updater.isDue(last: nil, now: now) && Updater.isDue(last: now + 60, now: now))
         precondition(Updater.isDue(last: now - Updater.day, now: now) && !Updater.isDue(last: now - 60, now: now))
@@ -77,5 +93,11 @@ extension DesktopTests {
         precondition(copied == before && after == before)
         let mode = try FileManager.default.attributesOfItem(atPath: copy)[.posixPermissions] as? Int
         precondition(mode == 0o600)
+        for name in names {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 604_800)],
+                                                  ofItemAtPath: backups.appending(component: name).path)
+        }
+        try journal.copy(before: "1.0.8")
+        precondition(FileManager.default.fileExists(atPath: backups.appending(component: "before-1.0.8.sqlite3").path))
     }
 }

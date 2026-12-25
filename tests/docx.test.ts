@@ -4,13 +4,14 @@ import test from 'node:test'
 import './dom.mjs'
 import { roundTrip } from './export.ts'
 import { createEditor } from '../src/editor.ts'
-import { sceneLengths } from '../src/scenes.ts'
+import { sceneLengths, withoutMarkers } from '../src/scenes.ts'
 import { plainWords } from '../src/journal.ts'
 import { lexMarkdown, markdown } from '../src/markdown.ts'
 import { chapterTexts } from '../src/manuscript.ts'
 import { chapterMarkdown } from '../src/references.ts'
-import { manuscriptDocx, prepareSubmission, roundedWords, xml, type Manuscript, type SubmissionDetails } from '../src/docx.ts'
+import { manuscriptDocx, prepareScript, prepareSubmission, roundedWords, xml, type Manuscript, type SubmissionDetails } from '../src/docx.ts'
 import { isRecord } from '../src/types.ts'
+import { readZip } from './pdf-text.ts'
 
 const writer: SubmissionDetails = {
   legalName: 'Ada Nováková', byline: 'L. D’Arcy', address: '12 Lake & Hill\nPraha 1',
@@ -222,7 +223,7 @@ test('unescaped years stay in the body and count towards the cover', () => {
 })
 
 test('textutil reads every paragraph of a tricky manuscript exactly', () => {
-  const dividers = ['***', '* * *', '---', '- - -', '___', '_ _ _', '#',
+  const dividers = ['***', '* * *', '---', '- - -', '___', '_ _ _', '#', '##', '###', '# # #', '• • •', '✦ ✦ ✦', '~ ~ ~',
     '⁂', '❧', '•', '·', '🌙', '🐑', '☾', '✦', '*', '~', '✦☾✦']
   const long = 'There was no going back across the ice. '.repeat(49) + 'Only the darkness stretched before them.'
   assert.equal(long.length, 2000)
@@ -276,7 +277,7 @@ test('a chapter with an unfinished comment or a fence-like title exports indepen
   const first = prepareSubmission(work, 0)
   assert.equal(first.title, 'Rain & Snow - ~~~ Winter <!-- draft')
   assert.equal(first.markdownName, first.title)
-  assert.equal(first.markdown, 'Before -->Snow fell.&lt;!-- open\n\nCold.')
+  assert.equal(withoutMarkers(first.markdown), 'Before -->Snow fell.&lt;!-- open\n\nCold.')
   assert.match(inspect(work, writer, 0).text, /Before -->Snow fell.<!-- open Cold. END$/)
   assert.equal(prepareSubmission(work, 1).title, 'Rain & Snow - Spring')
   assert.throws(() => prepareSubmission(work, 2), /missing/)
@@ -483,4 +484,30 @@ test('a chapter prints the same link labels and paragraph styles after removing 
   assert.match(original?.[1] ?? '', /w:firstLine="720".*>Sea<\/w:t>/)
   assert.match(original?.[2] ?? '', /w:left="720".*>Code sample\.<\/w:t>/)
   assert.deepEqual(body(0), original)
+})
+
+test('Word lists chapters, headings and acts in its Navigation pane', () => {
+  const style = (doc: string, text: string) => doc.split('<w:p>').find(p => p.includes('>' + text + '<'))?.match(/w:pStyle w:val="(\w+)"/)?.[1]
+  const book = inspect({kind:'book', title:'Tides', chapters:[{title:'Harbour', text:'One.[^a]\n\n### Inland\n\nTwo.\n\n[^a]: Yes.'}, {title:'', text:'Three.'}]})
+  assert.deepEqual(['Harbour', 'Inland', 'Chapter 2', 'Notes', 'One.', 'Tides'].map(text => style(book.doc, text)),
+    ['Heading1', 'Heading2', 'Heading1', 'Heading1', undefined, undefined])
+  const play = readZip(prepareScript({kind:'script', title:'Tides', chapters:[{title:'Act One', text:'Rain.'}, {title:'', text:'Sun.'}]}).docx(writer)).files
+  for (const act of ['ACT ONE', 'ACT 2']) assert.equal(style(play.get('word/document.xml') ?? '', act), 'Heading1')
+  for (const level of [1, 2]) assert.match(play.get('word/styles.xml') ?? '', new RegExp(`w:styleId="Heading${level}">\\s*<w:name w:val="heading ${level}"/>[^]*?<w:outlineLvl w:val="${level - 1}"/>`))
+})
+
+test('Arabic and Hebrew paragraphs and phrases carry their direction for Word', () => {
+  const text = '“איפה היית?” שאלה.\n\nהיא אמרה OK, thanks 5 ואז הלכה.\n\nHe said שלום עולם! again.\n\n- לחם\n\n| שם | Name |\n|:--|--:|\n| רות | Ruth |\n\nPlain.'
+  const {doc, paragraphs} = inspect({kind:'book', title:'Tides', chapters:[{title:'הנמל', text}]})
+  const blocks = doc.split('<w:p>').slice(1), find = (s: string) => blocks.find(p => p.replace(/<[^>]+>/g, '').includes(s)) ?? ''
+  const runs = (p: string) => [...p.matchAll(/<w:r>([^]*?)<\/w:r>/g)].map(m => [m[1]?.includes('<w:rtl/>'), m[1]?.replace(/<[^>]+>/g, '')])
+  for (const line of ['“איפה היית?” שאלה.', 'הנמל', '• לחם', 'רות', 'היא אמרה']) assert.match(find(line), /<w:bidi\/>/, line)
+  for (const line of ['He said', 'Plain.', 'Ruth', 'Tides']) assert.doesNotMatch(find(line), /<w:bidi/, line)
+  assert.deepEqual(runs(find('היא אמרה')), [[true, 'היא אמרה '], [false, 'OK, thanks 5'], [true, ' ואז הלכה.']])
+  assert.deepEqual(runs(find('He said')), [[false, 'He said '], [true, 'שלום עולם'], [false, '! again.']])
+  // Word swaps the sides of a right-to-left cell. The format fixes the order of the marks.
+  assert.match(find('רות'), /<w:bidi\/><w:jc w:val="right"\/>/)
+  assert.match(find('Ruth'), /<w:jc w:val="right"\/>/)
+  assert.match(find('הנמל'), /<w:pStyle[^>]+><w:keepNext\/><w:bidi\/><w:spacing[^>]+><w:jc w:val="center"\/>/)
+  assert.ok(paragraphs.includes('היא אמרה OK, thanks 5 ואז הלכה.'))
 })

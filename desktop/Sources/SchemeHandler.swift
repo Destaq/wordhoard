@@ -85,5 +85,5 @@ func makeWebView(service: WebService, url: URL, offscreen: Bool) -> WKWebView {
         // The HTTP fallback needs the desktop recovery message too.
         configuration.applicationNameForUserAgent = "Wordhoard"
     }
-    return WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 800), configuration: configuration)
+    return WritingView(frame: NSRect(x: 0, y: 0, width: 1120, height: 800), configuration: configuration)
 }

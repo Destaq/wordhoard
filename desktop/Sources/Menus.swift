@@ -42,6 +42,10 @@ extension AppDelegate {
         edit.item("Paste", #selector(NSText.paste(_:)), "v")
         edit.item("Paste and Match Style", #selector(NSTextView.pasteAsPlainText(_:)), "v", [.command, .option, .shift])
         edit.item("Select All", #selector(NSText.selectAll(_:)), "a")
+        edit.addItem(.separator())
+        edit.item("Find…", #selector(find), "f").target = self
+        edit.item("Search Manuscript or Journal…", #selector(searchAll), "f", [.command, .shift]).target = self
+        edit.item("Find and Replace…", #selector(findAndReplace), "f", [.command, .option]).target = self
 
         let view = menu("View")
         view.item("Reload", #selector(reloadPage), "r").target = self
@@ -72,6 +76,9 @@ extension AppDelegate {
     }
 
     @objc private func showSettings(_ sender: NSMenuItem) { native.openSettings() }
+    @objc private func find(_ sender: NSMenuItem) { native.find("find") }
+    @objc private func searchAll(_ sender: NSMenuItem) { native.find("search-all") }
+    @objc private func findAndReplace(_ sender: NSMenuItem) { native.find("replace") }
     @objc private func reloadPage(_ sender: NSMenuItem) {
         if privacy?.isCovered != true { finishWriting() }
     }

@@ -29,6 +29,9 @@ struct DesktopTests {
         testExternalLinks()
         try testUpdates(in: folder)
         testNativeRequests()
+        testQuotes(in: folder)
+        await testSpelling()
+        try await testMatchMark(in: folder)
         testReminders()
         try await testDeclinedNotifications()
         try await testReminderCancellation()
@@ -150,13 +153,16 @@ struct DesktopTests {
         let db = try SQLite(service.journal.home.appending(component: "journal.sqlite3").path)
         try db.run("UPDATE entries SET body=replace(body, 'é', CAST(x'C3' AS TEXT))")
         let entries = Request(method: "GET", target: "/api/entries", headers: [])
-        let failure = service.respond(to: entries)
-        precondition(failure.status == 500 && failure.body == Response.fileError.body)
-        do {
-            _ = try Journal(home: home, publicRoot: root)
-            preconditionFailure("Opened an entry with invalid UTF-8")
-        } catch JournalError.database {}
+        // A damaged page stays closed. The journal opens without quoting it.
+        for service in [service, try WebService(home: home, publicRoot: root)] {
+            let reply = service.respond(to: entries)
+            let body = try JSONSerialization.jsonObject(with: reply.body) as? Journal.Record
+            precondition(reply.status == 200 && (body?["entries"] as? [Any])?.isEmpty == true)
+            precondition(body?["backupWarning"] as? String == "The journal page for 2024-02-29 is damaged. Wordhoard left it unopened.")
+        }
 
+        let ordered = try db.scalar("PRAGMA fullfsync")
+        precondition(ordered == "1")
         // A zero byte is part of the text, not the end of the column.
         let text = try db.scalar("SELECT 'a' || char(0) || '📝'")
         precondition(text == "a\0📝")
@@ -172,20 +178,21 @@ struct DesktopTests {
         let current = data["entry"] as? Journal.Record
         precondition(conflict == 409 && current?["text"] as? String == "Řeka 📝")
 
-        // A backup failure must leave both the content and the revision intact.
+        // Without a backup, a save goes on and says so. An import stops.
         let folder = home.appending(component: "backups")
         try Data().write(to: folder)
-        let change: Journal.Record = ["text": "Druhá", "revision": 1]
+        let (saved, second) = try journal.save(day, ["text": "Druhá", "revision": 1])
+        let warning = second["backupWarning"] as? String
+        precondition(saved == 200 && second["revision"] as? Int == 2 && warning?.contains("backups folder") == true)
+        let batch: Journal.Record = ["entries": [first, ["date": "2024-03-01", "text": "New"]]]
         do {
-            _ = try journal.save(day, change)
-            preconditionFailure("Save succeeded without a snapshot")
-        } catch {}
+            _ = try journal.importEntries(batch)
+            preconditionFailure("Import succeeded without a snapshot")
+        } catch JournalError.database {}
         try FileManager.default.removeItem(at: folder)
-        let (saved, second) = try journal.save(day, change)
-        precondition(saved == 200 && second["revision"] as? Int == 2)
         let history = try journal.read(day)["entries"] as? [Journal.Record]
         precondition(history?.count == 1 && history?.first?["text"] as? String == "Řeka 📝")
-        let imported = try journal.importEntries(["entries": [first, ["date": "2024-03-01", "text": "New"]]])
+        let imported = try journal.importEntries(batch)
         precondition(imported["imported"] as? Int == 1 && imported["skipped"] as? Int == 1)
         let entries = try journal.read()["entries"] as? [Journal.Record]
         precondition(entries?.count == 2 && entries?.last?["text"] as? String == "Druhá")

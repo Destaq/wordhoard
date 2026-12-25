@@ -1,0 +1,145 @@
+import type { Book } from './book-content.ts'
+import type { Manuscript } from './manuscript.ts'
+import type { PageLayout, SizeName } from './pdf-pages.ts'
+import { ChapterExportError } from './references.ts'
+import { isRecord } from './types.ts'
+import { $, btn, dialogId, download, escape as esc, icon, modal, popup, read, remember, tell } from './ui.ts'
+
+// The PDF and ePub choices in the Export window. The typesetting code loads
+// only when someone picks one.
+export type Format = 'pdf' | 'epub'
+interface Preferences { author: string, size?: string, paper?: string, large: boolean, layout?: unknown }
+interface Source {
+  title: string
+  script: boolean
+  id?: string
+  // A suggested byline, and the contact lines for a script's title page.
+  author: string
+  contact?: string[]
+  book(): Promise<Book>
+  texts(): string[]
+  manuscript?: {project: Manuscript, only?: number}
+}
+
+const regions = () => typeof navigator === 'undefined' ? 'en-US' : navigator.language || 'en-US'
+
+async function load(path: string) {
+  const response = await fetch('/' + path)
+  if (!response.ok) throw Error('Couldn’t load ' + path)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+function saved(author: string): Preferences {
+  const kept = read('book-export'), get = (key: string) => isRecord(kept) ? kept[key] : undefined
+  const text = (key: string) => { const value = get(key); return typeof value === 'string' ? value : undefined }
+  return {author:text('author') ?? author, size:text('size'), paper:text('paper'), large:get('large') === true, layout:get('layout')}
+}
+
+export const bookChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('book')}Typeset book (.pdf)</button>
+  <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
+export const scriptChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('printer')}Screenplay (.pdf)</button>
+  <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
+
+export function manuscriptSource(project: Manuscript & {id?: string}, title: string, author: string, contact: string[], only?: number): Source {
+  // Snapshot the writing when the menu opens, as the Word export does.
+  const copy: Manuscript = {title:project.title, kind:project.kind, sceneBreak:project.sceneBreak, chapters:project.chapters.map(({title, text}) => ({title, text}))}
+  return {
+    title, author, contact, script:project.kind === 'script', manuscript:{project:copy, only},
+    id:project.id && (only === undefined ? project.id : project.id + '/' + only),
+    async book() { return (await import('./book-content.ts')).readBook(copy, only, regions()) },
+    texts:() => copy.chapters.map(c => c.text),
+  }
+}
+
+export async function bookForm(format: Format, source: Source) {
+  const owner = dialogId, [{sizes, paperFor, paperbackFor}, {layoutFields, watchLayout}, {bookLanguage, rightToLeft}] =
+    await Promise.all([import('./pdf-pages.ts'), import('./page-layout.ts'), import('./language.ts')])
+  if (owner !== dialogId) return
+  const choice = saved(source.author), region = regions()
+  const wanted = source.script ? choice.paper ?? paperFor(region) : choice.size ?? paperbackFor(region)
+  const names = (Object.keys(sizes) as SizeName[]).filter(name => !source.script || name === 'letter' || name === 'a4')
+  const size = names.find(name => name === wanted) ?? names[0]!
+  const work = source.manuscript, pages = format === 'pdf' && !source.script ? {
+    kept:choice.layout, size, region, chapters:!work || work.project.kind === 'book' && work.only === undefined,
+    opens:rightToLeft(bookLanguage(source.texts(), region)) ? 'left' as const : 'right' as const,
+  } : undefined
+  popup(format === 'pdf' ? 'Save as PDF' : 'Save as e-book', `<form id="book-export">
+    <p class="export-title">${esc(source.title)}</p>
+    <div class="submission-fields">
+      ${format === 'pdf' ? `<label class="address">Page size<select name="size" autofocus>${names.map(name =>
+        `<option value="${name}"${name === size ? ' selected' : ''}>${sizes[name].label}</option>`).join('')}</select></label>` : ''}
+      ${format === 'pdf' && !source.script ? `<label>Text size<select name="large"><option value="">Regular</option>
+        <option value="1"${choice.large ? ' selected' : ''}>Large</option></select></label>` : ''}
+      <label${format === 'epub' || source.script ? ' class="address"' : ''}>Author <small>(optional)</small><input name="author" autocomplete="name" value="${esc(choice.author)}"${format === 'epub' ? ' autofocus' : ''}></label>
+    </div>
+    ${pages ? layoutFields(pages) : `<p class="hint">${format === 'epub' ? 'An e-reader sets the typeface, text size and margins.' :
+      'Set in 12 pt Courier Prime with standard screenplay margins.'}</p>`}
+    <p class="export-error" role="alert"></p>
+    <div class="actions"><button type="submit" class="btn primary">${format === 'pdf' ? 'Save PDF' : 'Save e-book'}</button>${btn('close', 'Cancel')}</div>
+  </form>`)
+  const form = $<HTMLFormElement>('#book-export'), current = dialogId, readPages = pages && watchLayout(form, pages)
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const button = $<HTMLButtonElement>('[type=submit]', form), error = $('[role=alert]', form)
+    if (button.disabled) return
+    const layout = readPages?.()
+    if (readPages && !layout) return
+    const data = new FormData(form), text = (key: string) => String(data.get(key) ?? '').trim()
+    const author = text('author'), picked = names.find(name => name === text('size')), large = !!text('large')
+    remember('book-export', {...choice, author, ...(picked && (source.script ? {paper:picked} : {size:picked, large, layout}))})
+    const label = button.textContent
+    button.disabled = true
+    button.textContent = 'Working…'
+    error.textContent = ''
+    try {
+      const done = await make(format, source, {author, size:picked ?? size, large, layout}, share => {
+        button.textContent = 'Working… ' + Math.round(share * 100) + '%'
+      })
+      // Closing the window cancels the export.
+      if (current !== dialogId || !modal.open) return
+      download(source.title + '.' + format, new Blob([done.file], {type:format === 'pdf' ? 'application/pdf' : 'application/epub+zip'}))
+      modal.close()
+      if (done.missing) tell('Some characters aren’t in the book’s typeface and couldn’t be drawn.', 6000)
+    } catch (reason) {
+      if (current !== dialogId) return
+      error.textContent = reason instanceof ChapterExportError ? reason.message : format === 'pdf' ?
+        'Couldn’t create the PDF. Try exporting a Word document.' : 'Couldn’t create the e-book. Try exporting Markdown.'
+    } finally {
+      button.disabled = false
+      button.textContent = label
+    }
+  }
+}
+
+async function make(format: Format, source: Source, {author, size, large, layout}: {author: string, size: SizeName, large: boolean, layout?: PageLayout},
+    progress: (share: number) => void): Promise<{file: Uint8Array<ArrayBuffer>, missing?: number}> {
+  if (source.script && source.manuscript) {
+    const {readScript, scriptPdf} = await import('./script-pdf.ts'), {project, only} = source.manuscript, script = readScript(project, only)
+    if (format === 'epub') return {file:await (await import('./epub.ts')).scriptEpub(script, {author, id:source.id})}
+    const {canvasDraw} = await import('./pdf.ts')
+    return scriptPdf(script, {author, contact:source.contact, size:size === 'a4' ? 'a4' : 'letter', load, draw:canvasDraw()})
+  }
+  const book = await source.book()
+  if (format === 'epub') return {file:await (await import('./epub.ts')).bookEpub(book, {author, id:source.id})}
+  const [{bookPdf}, {canvasDraw}] = await Promise.all([import('./book-pdf.ts'), import('./pdf.ts')])
+  return bookPdf(book, {author, size, large, layout, load, draw:canvasDraw(), progress})
+}
+
+export interface JournalDay { date: string, title?: string, text: string }
+
+export function journalMenu(title: string, days: readonly JournalDay[], author: string, saveText: () => void,
+    month: (date: string) => string, day: (date: string) => string) {
+  popup('Export journal', `<p class="export-title">${esc(title)}</p>
+    <div class="menu-list">
+      <button type="button" id="export-txt" class="menu-btn" autofocus>${icon('file-down')}Text (.txt)</button>
+      ${bookChoices()}
+    </div>
+    <p class="hint">Wordhoard can import the text file again. The book and e-book have a chapter for each month.</p>`)
+  $('#export-txt').onclick = () => { saveText(); modal.close() }
+  const source: Source = {title, author, script:false, id:'journal/' + title, async book() {
+    return (await import('./book-content.ts')).readJournal(title, days.map(d => ({
+      month:month(d.date), heading:day(d.date) + (d.title ? ' · ' + d.title : ''), text:d.text,
+    })), regions())
+  }, texts:() => days.map(d => d.text)}
+  for (const format of ['pdf', 'epub'] as const) $('#export-' + format).onclick = () => void bookForm(format, source)
+}

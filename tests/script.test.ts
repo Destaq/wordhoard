@@ -5,7 +5,7 @@ import { createEditor } from '../src/editor.ts'
 import { prepareScript } from '../src/docx.ts'
 import { blankEntry, dailyCount, recordManuscriptEdit } from '../src/journal.ts'
 import { breakAt, scenes, startScene } from '../src/scenes.ts'
-import { readFountain, scriptHtml, scriptReturn, scriptRows } from '../src/script.ts'
+import { fountainActs, inline, printedRows, readFountain, scriptHtml, scriptReturn, scriptRows, writeFountain } from '../src/script.ts'
 import type { Chapter, Project } from '../src/types.ts'
 
 const source = `INT. KITCHEN - NIGHT
@@ -75,4 +75,69 @@ test('a break counts only right after Return on a line of its own in ordinary pr
   assert.ok(caret('One.\n***\n'))
   for (const text of ['---\n', 'One.\n---', 'One.\n--\n', '~~~\n---\n', '> One.\n> ---\n', '| A | B |\n| --- | --- |\n'])
     assert.equal(caret(text), undefined, text)
+})
+
+test('other screenwriting apps can tell transitions and scene headings apart in a Fountain file', () => {
+  const text = 'FADE IN:\n\nINT. PIER - DAY\nRain falls.\n\nCUT TO:\n\nEXT. SEA - NIGHT\n\n[[Ask Jo.]]\n\nFADE OUT.\n\nCUT TO BLACK'
+  const file = writeFountain('Tides', [{title:'', text}])
+  assert.equal(file, 'Title: Tides\n\nFADE IN:\n\nINT. PIER - DAY\n\nRain falls.\n\nCUT TO:\n\nEXT. SEA - NIGHT\n\n[[Ask Jo.]]\n\n> FADE OUT.\n\n> CUT TO BLACK\n')
+  assert.equal(readFountain(file).text, text.replace('DAY\nRain', 'DAY\n\nRain') + '\n')
+  assert.equal(readFountain('Title: Tides\n\n> Burn to white.').text, '> Burn to white.')
+})
+
+test('the acts of a script come back from its Fountain file', () => {
+  const acts = [{title:'Act One', text:'INT. PIER - DAY\n\nRain.'}, {title:'Act Two', text:'#1 FAN waves.\n\n## The storm\n\nIt ends.'}]
+  assert.deepEqual(fountainActs(readFountain(writeFountain('Tides', acts, 'Ada Reed')).text), acts)
+  // A section from another app stays an outline line, which never prints.
+  assert.deepEqual(fountainActs('Rain.\n\n# Later\n\nSun.\n'), [{title:'', text:'Rain.\n\n# Later\n\nSun.\n'}])
+  assert.deepEqual(fountainActs('Rain.\n\nSun.'), [{title:'', text:'Rain.\n\nSun.'}])
+  assert.deepEqual(fountainActs(''), [{title:'', text:''}])
+})
+
+test('a title page with no blank line under it does not swallow the script', () => {
+  assert.deepEqual(readFountain('Title: Low tide\nAuthor: Ada Reed\nINT. PIER - DAY\nRain.\n\nMARA\nSix.\n'),
+    {title:'Low tide', text:'INT. PIER - DAY\nRain.\n\nMARA\nSix.\n'})
+  assert.equal(readFountain('Title: Low tide\r\nAuthor: Ada Reed\r\nFADE OUT.\r\n\r\nRain.').text, 'FADE OUT.\r\n\r\nRain.')
+  assert.equal(readFountain('Title: Low tide\nFADE IN:\n\nRain.').text, 'FADE IN:\n\nRain.')
+  assert.equal(readFountain('Title: Low tide\nContact:\nAda Reed\n \nRain.').text, 'Rain.')
+  assert.equal(readFountain('Title: Low tide\nRain falls.\n\nSun.').text, 'Rain falls.\n\nSun.')
+  assert.equal(readFountain('Title: Low tide\nContact:\n\tAda Reed\nMARA\nSix.').text, 'MARA\nSix.')
+  // Indented lines belong to the field above, even when they look like a transition.
+  assert.deepEqual(readFountain('Title:\n\tTHE ROAD TO\n\tNOWHERE\nFormat: Play\n\nRain.'), {title:'THE ROAD TO NOWHERE', text:'Rain.'})
+})
+
+test('lines inside one paragraph of action print together', () => {
+  const kinds = (text: string) => Array.from(scriptHtml(text).matchAll(/class="([^"]+)"/g), m => m[1])
+  assert.deepEqual(kinds('Rain falls.\nA gull lands.\n\nIt leaves.'), ['action', 'action joined', 'action'])
+  assert.deepEqual(kinds('MARA\nSix.\n\nShe goes.\nHe stays.'), ['cue', 'speech', 'action', 'action joined'])
+})
+
+const reopen = (acts: {title: string, text: string}[]) => fountainActs(readFountain(writeFountain('Tides', acts, 'Ada Reed')).text)
+test('sections typed in a script never become acts when its Fountain file is imported', () => {
+  const texts = ['Mum waits.\n\n/*\n# Old ending\n\nINT. ATTIC - NIGHT\nThe killer is Tom.\n*/\n\nMum leaves.',
+    'HOST\nOur top three:\n# 3 is the kettle.\nWhat a shock.', '# Sequence two\n\nMum leaves.']
+  for (const text of texts) assert.deepEqual(reopen([{title:'', text}]), [{title:'', text:text + '\n'}])
+  const acts = texts.map((text, i) => ({title:'Act ' + (i + 1), text}))
+  assert.deepEqual(reopen(acts), acts)
+  assert.deepEqual(reopen(acts.slice(0, 1)), acts.slice(0, 1))
+  // Once a section is added elsewhere, nobody can tell which ones are acts.
+  const file = writeFountain('Tides', acts).replace('Mum leaves.', 'Mum leaves.\n\n# New')
+  assert.equal(fountainActs(readFountain(file).text).length, 1)
+  assert.doesNotMatch(fountainActs(readFountain(file).text)[0]?.text ?? '', /Wordhoard/)
+})
+
+test('every line of a script prints the same after Fountain export and import', () => {
+  const printed = (text: string) => printedRows(text).filter(row => row.kind !== 'blank').map(({kind, text}) => kind + ' ' + text.replace(/^!|^> /, ''))
+  for (const text of ['INT. HALL - DAY\nBOOM!\nThe door flies open.', 'FADE OUT.\nMARA\nSix.', 'INT. HALL\n@McAvoy\nEXT. SEA', 'EXT. SEA\n[[Ask Jo.]]\nBOOM!\nIt sinks.',
+    'INT. BARN [[maybe\nat night?]]\nRain.', 'Tom runs.\n> CUT TO:\n\nEXT. ROAD\n\n> FADE IN:', 'Tom runs.\n> FADE OUT.', '> CUT TO:\n\nMARA\nGo.\n> FADE OUT.'])
+    assert.deepEqual(printed(reopen([{title:'', text}])[0]?.text ?? ''), printed(text), text)
+  assert.equal(writeFountain('Tides', [{title:'', text:'INT. HALL - DAY\nBOOM!\nThe door opens.'}]), 'Title: Tides\n\nINT. HALL - DAY\n\n!BOOM!\nThe door opens.\n')
+  // An arrow the writer typed stays where it makes the transition.
+  for (const text of ['Tom runs.\n> CUT TO:', 'Go.\n\n> CUT TO:', '> FADE IN:']) assert.equal(reopen([{title:'', text}])[0]?.text, text + '\n')
+})
+
+test('an angle bracket between backticks in a script gets no backslash', () => {
+  assert.equal(inline('`a < b` <ok> ``c ` <``'), '`a < b` \\<ok> ``c ` <``')
+  assert.equal(inline('one ` <two>'), 'one ` \\<two>')
+  assert.match(scriptHtml('`a < b` *ok*'), /<code>a &lt; b<\/code> <em>ok<\/em>/)
 })

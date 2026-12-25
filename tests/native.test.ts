@@ -22,6 +22,7 @@ Object.assign(doc, {querySelector: (selector: string) => selector === '#tools' ?
 Object.assign(globalThis, {window: page})
 const {nativeProgress, setupNative, showNativeSettings} = await import('../src/native.ts')
 const {entries, projects} = await import('../src/store.ts')
+const {quoteStyle, useQuotes} = await import('../src/quotes.ts')
 
 test('progress deduplicates counts, preserves completed goals, and never sends prose', () => {
   const day = '2026-03-29'
@@ -77,18 +78,24 @@ test('browser and older macOS expose no custom dictation control', async () => {
     settings.dictation = false
     Object.assign(page, {webkit: native ? {messageHandlers: {wordhoard: host}} : undefined})
     const module = await import('../src/native.ts?native=' + native)
+    useQuotes(undefined)
     module.setupNative(() => {}, () => undefined, () => {})
+    // Not even before the app has answered.
+    assert.equal(quoteStyle(), native ? 'keyboard' : 'curly')
     module.nativeProgress()
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.equal(tools.children.length, 0)
     assert.deepEqual(messages.splice(0).map(m => m.action), native ? ['settings', 'progress'] : [])
+    // A keyboard that has its own setting for quotes says nothing about them.
+    assert.equal(quoteStyle(), native ? 'keyboard' : 'curly')
   }
   settings.dictation = true
 })
 
 test('native events open today and Settings, and dictation requires a writing target', async () => {
   const opened: string[] = []
-  setupNative(() => opened.push('today'), () => undefined, () => opened.push('settings'))
+  setupNative(() => opened.push('today'), () => undefined, () => opened.push('settings'),
+    kind => opened.push(kind))
   await new Promise(resolve => setTimeout(resolve, 0))
   const button = tools.children.find(control => control.id === 'dictate')
   assert.ok(button?.onclick)
@@ -96,7 +103,18 @@ test('native events open today and Settings, and dictation requires a writing ta
   assert.deepEqual(messages.splice(0), [{action: 'settings'}])
   page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'today'}}))
   page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'settings'}}))
-  assert.deepEqual(opened, ['today', 'settings'])
+  page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'search-all'}}))
+  assert.deepEqual(opened, ['today', 'settings', 'search-all'])
+})
+
+test('quotes follow the Mac’s own setting, also when it changes', async () => {
+  for (const [quotes, style] of [[{on: true, marks: {}}, 'curly'], [{on: false, marks: {}}, 'straight'], [undefined, 'keyboard']] as const) {
+    Object.assign(settings, {quotes})
+    page.dispatchEvent(new CustomEvent('wordhoard-native', {detail: {kind: 'quotes'}}))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(quoteStyle(), style)
+    messages.length = 0
+  }
 })
 
 test('settings use native defaults, send only the changed group and show permission guidance', async t => {

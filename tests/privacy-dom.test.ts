@@ -97,7 +97,9 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.ok(button, format)
     button.click()
   }
-  await t.test('typed <!-- x --> is literal prose in the reader, exports, clipboard and word count', async () => {
+  // Typed <!-- x --> is literal prose in the reader, exports, clipboard and
+  // word count. No subtest, because Node 24 wouldn't wait here for its end.
+  {
     const source = '<!-- x -->'
     editor.focus()
     for (const ch of source) editor.insertText(ch)
@@ -120,6 +122,7 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.equal(document.querySelector('#print-copy'), null)
     click('more')
     click('export-one')
+    await nextTask()
     click('preview')
     const preview = document.querySelector('#modal .prose')
     click('html')
@@ -132,7 +135,7 @@ test('the writer handles reading view, exports, imported books and draft recover
       new DOMParser().parseFromString(clipboardData.getData('text/html'), 'text/html').body]) {
       assert.equal(root?.textContent.trim(), source)
     }
-  })
+  }
 
   const store = await import('../src/store.ts')
   assert.ok(await store.flush())
@@ -356,7 +359,31 @@ test('the writer handles reading view, exports, imported books and draft recover
       assert.deepEqual(copy.chapters.map(c => [c.title, c.text]), chapters.map(c => [c.title, c.text]))
     }
     const ordinary = await importBook('[wordhoard-chapter:title]: #2\n\n## First\n\nOne.\n\n## Last\n\nTwo.', 'Ordinary Markdown')
-    assert.deepEqual(ordinary?.chapters.map(c => c.title), ['Opening', 'First', 'Last'])
+    assert.deepEqual(ordinary?.chapters.map(c => c.title), ['First', 'Last'])
+    assert.doesNotMatch(JSON.stringify(ordinary), /wordhoard-chapter/)
+  }
+
+  // Another window saved after this one opened. Export and show the text on disk.
+  const open = projects.get(document.querySelector<Editor>('#editor')?.dataset.project ?? '')
+  assert.ok(open)
+  const newest = {...open, revision:open.revision+1, chapters:open.chapters.map(({id, title}) => ({id, title, text:'Newest words.'}))}
+  for (const online of [true, false]) {
+    stub(globalThis, 'fetch', async () => online ? Response.json({entries:[], projects:[newest]}) : Promise.reject(Error('Offline')))
+    for (const [menu, action] of [['project-menu','book-export'], ['more','export-one'], ['project-menu','view-book'], ['more','preview']] as const) {
+      click(menu)
+      click(action)
+      assert.ok(document.querySelector<HTMLElement>('.modal-body')?.inert)
+      await nextTask()
+      assert.ok(!document.querySelector<HTMLElement>('.modal-body')?.inert)
+      let text = document.querySelector('#modal')?.textContent
+      assert.equal(text?.includes('Couldn’t check for newer writing.'), !online, action)
+      if (action.includes('export')) {
+        chooseExport('md')
+        text = await files.at(-1)?.text()
+      }
+      assert.equal(text?.includes('Newest words.'), online, action)
+    }
+    click('close')
   }
 
   // Even cancelling the browser download must leave a recoverable draft.
@@ -418,4 +445,18 @@ test('the writer handles reading view, exports, imported books and draft recover
   click('discard-version')
   await nextTask()
   assert.equal(store.dirty(), false)
+
+  // Drafts of two days return to their own dates with their titles.
+  const days = [{...day, date:'2026-03-10', title:'The funeral', text:'It rained.'}, {...day, date:'2026-03-11', text:'Second day.'}]
+  for (const page of days) {
+    store.mark(null, page)
+    store.endWritingDay()
+  }
+  document.querySelector<HTMLDialogElement>('#modal')?.close()
+  click('save')
+  await nextTask()
+  click('draft')
+  const found = parseFile(filename, await files.at(-1)?.text() ?? '', '2026-03-12', 0)
+  assert.deepEqual(found.map(e => [e.date, e.title ?? '', e.text]), days.map(e => [e.date, e.title ?? '', e.text]))
+  store.discardLocal()
 })

@@ -71,6 +71,11 @@ test('the switcher follows manuscript headings, manual names and dates, includin
   assert.equal(chapterName(book,c), 'Changed')
   c.title = 'The Valley'
   assert.equal(chapterName(book,c), 'The Valley')
+  // Titles have the quotes the writer types, and so does the query.
+  for (const title of ['Anna’s “letters”', `Anna's "letters"`]) {
+    const search = destinations(days({...day('2025-12-01'), title}), new Map(), '2026-01-12')
+    for (const query of ["anna's", 'anna’s', '"letters', '“letters”']) assert.equal(search(query)[0]?.day, '2025-12-01', title + ' ' + query)
+  }
 })
 
 test('reader highlighting uses visible offsets through markup, dates, entities and earlier notes', async () => {

@@ -77,7 +77,8 @@ export function buildIndex(documents: SearchDocument[]): SearchIndex {
 // Only literal text reaches the regexp. Case-insensitive Unicode matches
 // retain offsets into the original text even if a case mapping changes length.
 function pattern({value, exact}: Term) {
-  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]").replace(/\s+/gu, '\\s+')
+  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    .replace(/['‘’‚]/g, "['‘’‚]").replace(/["“”„]/g, '["“”„]').replace(/\s+/gu, '\\s+')
   const left = exact && /^[\p{L}\p{N}\p{M}]/u.test(value) ? '(?<![\\p{L}\\p{N}\\p{M}])' : ''
   const right = exact && /[\p{L}\p{N}\p{M}]$/u.test(value) ? '(?![\\p{L}\\p{N}\\p{M}])' : ''
   return new RegExp(left + literal + right, 'giu')

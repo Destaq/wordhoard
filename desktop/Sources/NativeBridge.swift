@@ -9,6 +9,8 @@ enum NativeRequest: Equatable {
     case lock(Bool, Int)
     case progress(String, Int, Int, Int, Bool, Bool)
     case start(String), stop(String)
+    case spelling([String])
+    case misspelling(String, NSRange)
 
     init?(_ body: Any) {
         guard let data = body as? [String: Any], let action = data["action"] as? String else { return nil }
@@ -45,6 +47,14 @@ enum NativeRequest: Equatable {
         case "start", "stop":
             guard let id = data["session"] as? String, UUID(uuidString: id) != nil else { return nil }
             self = action == "start" ? .start(id) : .stop(id)
+        case "spelling":
+            guard let texts = data["texts"] as? [String], texts.count <= 200,
+                  texts.allSatisfy({ $0.utf16.count <= 4000 }) else { return nil }
+            self = .spelling(texts)
+        case "misspelling":
+            guard let text = data["text"] as? String, let at = integer("at", 0...4000),
+                  let length = integer("length", 0...4000) else { return nil }
+            self = .misspelling(text, NSRange(location: at, length: length))
         default: return nil
         }
     }
@@ -56,6 +66,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private weak var privacy: PrivacyLock?
     private var url: URL?
     private var dictation: Dictation?
+    private lazy var spelling = Spelling { [weak self] in self?.send($0) }
     var leaving = false
     var editorReady = false
     var updater: Updater? {
@@ -70,6 +81,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.view = view
         self.url = url
         self.privacy = privacy
+        (view as? WritingView)?.extendMenu = { [weak self] in
+            Quotes.shared.extend($0)
+            // Without CSS highlights the page leaves the marks to WebKit.
+            if #available(macOS 14.2, *) { self?.spelling.extend($0) }
+        }
+        Quotes.shared.changed = { [weak self] in self?.send(["kind": "quotes"]) }
         view.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "wordhoard")
     }
 
@@ -95,6 +112,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         send(["kind": "settings"])
+    }
+
+    // The page handles these shortcuts itself. The menu shows them and covers
+    // the moments when the page doesn't have the keyboard.
+    func find(_ kind: String) {
+        guard privacy?.isCovered == false else { return }
+        send(["kind": kind])
     }
 
     func uncovered() {
@@ -178,6 +202,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             result["delay"] = privacy.delay
             result["dictation"] = Dictation.supported
             result["update"] = updater?.values
+            result["quotes"] = Quotes.shared.settings
             replyHandler(result, nil)
         }
 
@@ -206,6 +231,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             updater?.restart()
         case .print:
             printPage()
+            replyHandler(true, nil)
+        case .spelling(let texts):
+            Task { replyHandler(await spelling.check(texts), nil) }
+        case .misspelling(let text, let range):
+            spelling.mark(text, range)
             replyHandler(true, nil)
         case .stop(let id):
             if id == dictation?.id { dictation?.stop() }

@@ -224,3 +224,95 @@ test('retrying an earned-date save after a cut preserves the first crossing',asy
   const result=await savedBadges(days,projects,'2026-10-04')
   assert.equal(result.badges.find(b=>b.key==='giant-sequoia')?.earnedOn,date)
 })
+
+test('a fox earned through a long pause goes on the next start, stays gone after a restore and can be earned again',async t=>{
+  document.body.innerHTML='<dialog id="modal"></dialog>'
+  await openJournal()
+  const {watchBadges}=await import('../src/celebrate.ts')
+  const {earned,SavedRevision}=await import('../src/store.ts')
+  const {badgeStats}=await import('../src/badges.ts')
+  const {createSessions}=await import('../src/sessions.ts')
+  const fetch=globalThis.fetch
+  Object.defineProperty(globalThis,'localStorage',{value:window.localStorage,configurable:true})
+  Object.defineProperty(globalThis,'requestAnimationFrame',{value:()=>0,configurable:true})
+  t.after(()=>{
+    globalThis.fetch=fetch
+    localStorage.clear()
+    for(const key of Object.keys(earned))delete earned[key]
+    Reflect.deleteProperty(globalThis,'localStorage')
+    Reflect.deleteProperty(globalThis,'requestAnimationFrame')
+  })
+  // The store keeps every record it was ever given, as it does on disk.
+  let records:Record<string,string>={}
+  globalThis.fetch=async (path,init)=>{
+    if(path!=='/api/badges')return Response.json({dayDrafts:[]})
+    records={...JSON.parse(String(init?.body)).earned,...records}
+    return Response.json({earned:records})
+  }
+  t.mock.timers.enable({apis:['setTimeout']})
+
+  const pause=60*60000, noon=(date:string)=>Date.parse(date+'T12:00:00')
+  // 800 words with 200 of them typed twice, an hour away, then 200 more.
+  function falseFox(date:string){
+    const day=blankEntry(date), at=noon(date)
+    recordEdit(day,'word '.repeat(800),at)
+    recordEdit(day,'word '.repeat(600),at+60000,at,'deleteWordBackward')
+    recordEdit(day,'word '.repeat(800),at+120000,at+60000)
+    recordEdit(day,'word '.repeat(1000),at+pause,at+120000)
+    return day
+  }
+  function trueFox(date:string){
+    const day=blankEntry(date), at=noon(date)
+    for(const n of [1,2,3,4])recordEdit(day,'word '.repeat(n*250),at+n*60000)
+    return day
+  }
+  const unproven=(date:string)=>({...blankEntry(date),projectWords:1200})
+  const old='2026-12-01'
+
+  async function start(days:ReturnType<typeof blankEntry>[],date:string,saved:Record<string,string>){
+    for(const key of Object.keys(earned))delete earned[key]
+    records=saved
+    Object.assign(earned,saved)
+    document.querySelector('.earned-card')?.remove()
+    localStorage.clear()
+    const entries=new Map(days.map(e=>[e.date,e])), projects=new Map<string,Project>()
+    const others=badgeStats(entries,projects,date).badges.filter(b=>b.earned && b.id!==5).map(b=>b.key)
+    localStorage.setItem('wordhoard:badges-seen:'+journalId,JSON.stringify([...others,'still-as-a-fox']))
+    let today=date
+    const flush=watchBadges(()=>({entries,projects,today}),()=>{})
+    await flush()
+    const fox=async()=>(await savedBadges(entries,projects,today)).badges.find(b=>b.id===5)
+    return {fox,entries,async write(day:ReturnType<typeof blankEntry>){
+      today=day.date
+      entries.set(day.date,day)
+      window.dispatchEvent(new SavedRevision({...day,revision:++day.revision},null))
+      await flush()
+      t.mock.timers.tick(2500)
+    }}
+  }
+  const card=()=>document.querySelector('.earned-card h2')?.textContent
+
+  const first=falseFox(old)
+  assert.equal(createSessions()(first,1000).sitting,800)
+  const simon=await start([first],old,{'still-as-a-fox':old,hatchling:old})
+  assert.equal((await simon.fox())?.earned,false)
+  assert.equal((await simon.fox())?.value,800)
+  assert.equal(earned.hatchling,old)
+  assert.equal(records['still-as-a-fox'],old,'an older app still finds its own record')
+  // Restoring a backup puts the old record back under its old name.
+  Object.assign(earned,{'still-as-a-fox':old})
+  assert.equal((await simon.fox())?.earned,false)
+  await simon.write(trueFox('2026-12-05'))
+  assert.equal((await simon.fox())?.earnedOn,'2026-12-05')
+  assert.equal(card(),'Still as a fox')
+
+  // A proven award keeps its first date without another celebration.
+  const proven=await start([trueFox(old)],'2026-12-06',{'still-as-a-fox':'2026-12-02'})
+  assert.equal((await proven.fox())?.earnedOn,'2026-12-02')
+  t.mock.timers.tick(2500)
+  assert.equal(card(),undefined)
+
+  // A day without samples can't show how it was written.
+  const lost=await start([unproven(old)],'2026-12-06',{'still-as-a-fox':old})
+  assert.equal((await lost.fox())?.earned,false)
+})

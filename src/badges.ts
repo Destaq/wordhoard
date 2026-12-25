@@ -42,9 +42,10 @@ function measureDays(rows:Entries,today:string,books:ReturnType<typeof manuscrip
     stats.minutes=Math.max(stats.minutes,Math.floor(duration/60000));
     const {startedAt}=e;
     const {sitting,nightjar}=sessions(e,count);
+    // A later cut can take the day below its goal, not the sitting with it.
+    stats.sitting=sitting;
     if(count || e.peakWords>0)stats.nest=1;
     if(count || reached){
-      stats.sitting=sitting;
       stats.nightjar=nightjar;
       stats.hummingbird=Math.max(stats.hummingbird,hummingbird);
       stats.salmon=Math.max(stats.salmon,salmon);
@@ -168,7 +169,7 @@ export function badgeStats(entries:Entries|Entry[],projects:Projects|Project[],t
   add(63,'nightjar','Nightjar','Write past midnight in the same session.','nightjar',1,'session');
   add(50,'workhorse','Workhorse','Write 2,500 words in one day.','dayWords',2500,'word');
   add(20,'hummingbird','Hummingbird','Write at least 100 words in each of three manuscripts in one day.','hummingbird',3,'manuscript');
-  add(5,'still-as-a-fox','Still as a fox','Write 1,000 words in one sitting with no pause longer than five minutes.','sitting',1000,'word');
+  add(5,'still-fox','Still as a fox','Write 1,000 words in one sitting with no pause longer than five minutes.','sitting',1000,'word');
   add(51,'deep-focus','Deep focus','Log an hour of active writing in a day.','minutes',60,'minute');
   add(57,'hundred-hours','A hundred hours','Spend 100 hours actively writing.','hours',100,'hour');
   add(15,'full-moon','Full moon','Meet your goal every day of a calendar month.','perfect',1,'month');

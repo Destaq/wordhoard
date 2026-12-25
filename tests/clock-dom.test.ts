@@ -131,6 +131,20 @@ test('calendar labels and Stats in a running journal',async t=>{
     assert.match(today.title,/ · 5 words$/)
     assert.equal(today.getAttribute('aria-label'),today.title)
   })
+  await t.test('the goal check stays in place while the words and the calendar around it change',()=>{
+    const editor=get<Editor>('#editor')
+    editor.insertText(' more'.repeat(750))
+    const check=get('#wordcount').querySelector('svg'),day=get('.days [aria-current=date]').querySelector('svg')
+    assert.ok(check && day)
+    for (const word of [' six',' seven',' eight']) {
+      editor.insertText(word)
+      window.dispatchEvent(new window.Event('creditsettled'))
+      assert.ok(get('#wordcount').querySelector('svg')===check)
+      assert.ok(get('.days [aria-current=date]').querySelector('svg')===day)
+    }
+    assert.match(get('#wordcount').textContent,/^758 words/)
+    assert.match(get('.days [aria-current=date]').title,/ · 758 words · Goal reached$/)
+  })
   await t.test('Daily pace disambiguates the repeated hour with offsets on the label and ticks',()=>{
     env.TZ='Europe/Prague'
     const entry=blankEntry('2026-10-25')

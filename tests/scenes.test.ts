@@ -7,7 +7,7 @@ import { blankEntry, countWords, dailyCount, joinChapters, projectSize, recordMa
 import { bookDefinitions } from '../src/references.ts'
 import { markdown } from '../src/markdown.ts'
 import { bodyText } from '../src/prose.ts'
-import { firstHeading, scenes, splitScenes } from '../src/scenes.ts'
+import { breakAt, firstHeading, scenes, splitScenes, startScene } from '../src/scenes.ts'
 import type { Chapter, Project } from '../src/types.ts'
 
 function setup(text = '') {
@@ -17,8 +17,35 @@ function setup(text = '') {
   return {chapter, project, entry}
 }
 
+test('a story keeps the first ornament that divides it as its mark, and never changes a chosen one', () => {
+  const text = 'One.\n\n***\n\nTwo.\n\n 🐑 \n\nThree.\n\n⁂\n\nFour.'
+  const split = (text: string, more: Partial<Project> = {}) => {
+    const {project, chapter, entry} = setup(text)
+    Object.assign(project, more)
+    splitScenes(project, chapter, entry)
+    return {mark:project.sceneBreak, texts:project.chapters.map(c => c.text)}
+  }
+  assert.deepEqual(split(text), {mark:'🐑', texts:['One.', 'Two.', 'Three.', 'Four.']})
+  assert.equal(split(text, {sceneBreak:'* * *'}).mark, '* * *')
+  assert.equal(split(text, {kind:'book'}).mark, undefined)
+  assert.equal(split('One.\n\n***\n\nTwo.\n\n---\n\nThree.').mark, undefined)
+  // An ornament in the text of a scene, or too long to be a mark, isn't one.
+  assert.equal(split('A • B\n\n# Two\n\nC ⁂').mark, undefined)
+  assert.equal(split('One.\n\n' + '🐑'.repeat(41) + '\n\nTwo.').mark, undefined)
+  for (const [line, sceneBreak, mark] of [['🐑🐑🐑', undefined, '🐑🐑🐑'], ['---', undefined, undefined], ['🐑', '❧', '❧'], ['---', '❧', '❧']] as const) {
+    const {project, chapter, entry} = setup('One.\n' + line + '\nTwo.')
+    if (sceneBreak) project.sceneBreak = sceneBreak
+    const at = breakAt(chapter.text, chapter.text.indexOf('Two'))
+    assert.ok(at)
+    assert.ok(startScene(project, chapter, entry, at))
+    assert.equal(project.sceneBreak, mark, line)
+    assert.deepEqual(project.chapters.map(c => c.text), ['One.', 'Two.'])
+  }
+})
+
 test('the outline follows every editor scene marker and uses UTF-16 caret offsets', () => {
-  for (const line of ['***', ' * * * ', '---', '- - -', '___', '_ _ _', '#', '⁂', '❧', '•', '·', '🌙', '🐑', '☾', '✦', '*', '~']) {
+  for (const line of ['***', ' * * * ', '---', '- - -', '___', '_ _ _', '#', '###', '# # #', '• • •', '✦ ✦ ✦', '~ ~ ~',
+    '⁂', '❧', '•', '·', '🌙', '🐑', '☾', '✦', '*', '~']) {
     const text = 'A fox 🦊\n' + line + '\nThe **sea**.'
     assert.deepEqual(scenes(text), [
       {title:'A fox 🦊', words:2, start:0},
@@ -97,7 +124,7 @@ test('a passage that resembles a link definition stays visible when split from i
 
 test('joining a list to indented dialogue refuses to hide the dialogue or change either chapter', () => {
   const {project, chapter, entry} = setup('- Apple')
-  const next = {id:'next', title:'', text:'    [Anne]: Goodbye.'}
+  const next = {id:'next', title:'', text:'    [Anne]: /goodbye'}
   project.chapters.push(next)
   const before = structuredClone(project)
   assert.equal(projectSize(project), 3)
@@ -107,7 +134,7 @@ test('joining a list to indented dialogue refuses to hide the dialogue or change
 
 test('joining also protects visible punctuation when the word count would stay the same', () => {
   const {chapter, entry} = setup('- Apple')
-  const next = {id:'next', title:'', text:'    [!]: ?'}
+  const next = {id:'next', title:'', text:'    [!]: /?'}
   assert.throws(() => joinChapters(chapter, next, entry.date), /join/i)
 })
 
@@ -213,7 +240,8 @@ test('split and join conserve origins, lifetime credit and milestones across day
   restoreChapters(entry, project, split)
   assert.deepEqual(project.chapters, split)
   restoreChapters(entry, project, before.chapters)
-  assert.deepEqual(project, before)
+  // The mark the split kept isn't part of the text.
+  assert.deepEqual(project, {...before, sceneBreak:'⁂'})
   assert.deepEqual(entry, day)
 })
 

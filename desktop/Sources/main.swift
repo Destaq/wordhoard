@@ -22,6 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var quitWithoutSaving = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Safari 17.2 brought the highlights that show misspelled words. Before
+        // that WebKit has to mark them, which it only does with this switch on.
+        if #unavailable(macOS 14.2) {
+            UserDefaults.standard.set(true, forKey: "WebContinuousSpellCheckingEnabled")
+        }
+        Quotes.shared.takeOver()
         native.reminders.launch()
         forgetSpotify()
         startup = Task {

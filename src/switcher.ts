@@ -2,10 +2,13 @@ import type { Projects, Entries } from './types.ts'
 import { $, escape as esc, icon, popup, modal, read, remember } from './ui.ts'
 import { iso, dateOf, fullDate, hasEntry } from './journal.ts'
 import { chapterName } from './scenes.ts'
+import { projectIcon } from './project-look.ts'
+import { straighten } from './quotes.ts'
 
 interface Destination {
   label: string
   context: string
+  icon: string
   day?: string
   project?: string
   chapter?: string
@@ -18,9 +21,9 @@ function recent() {
 export function rememberDocument(key: string) {
   remember('recent', [key, ...recent().filter(id => id !== key)].slice(0, 50))
 }
-const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+const fold = (s: string) => straighten(s.toLowerCase()).normalize('NFD').replace(/\p{M}/gu, '')
 const dayRow = (day: string, title = '', updated = 0): Destination =>
-  ({day, label:title || fullDate(day), context:title ? fullDate(day) : 'Journal', updated})
+  ({day, label:title || fullDate(day), context:title ? fullDate(day) : 'Journal', icon:'notebook-text', updated})
 
 export function destinations(entries: Entries, projects: Projects, today: string) {
   const rows: Destination[] = []
@@ -31,7 +34,7 @@ export function destinations(entries: Entries, projects: Projects, today: string
   for (const project of projects.values()) {
     for (const chapter of project.chapters) {
       rows.push({project:project.id, chapter:chapter.id, label:chapterName(project, chapter),
-        context:project.title + (project.archived ? ' · Archived' : ''), updated:project.updatedAt})
+        context:project.title + (project.archived ? ' · Archived' : ''), icon:projectIcon(project), updated:project.updatedAt})
     }
   }
   const history = recent()
@@ -63,7 +66,7 @@ export function quickSwitch(entries: Entries, projects: Projects, today: string)
     box.innerHTML = matches.slice(0, limit).map((r, i) =>
       `<button type="button" role="option" tabindex="-1" aria-selected="${i === selected}" id="pick-${i}" class="row"
         ${r.day ? `data-action="date" data-day="${r.day}"` : `data-action="open" data-id="${r.project}" data-chapter="${r.chapter}"`}>
-        ${icon(r.day ? 'notebook-text' : 'book')}<span><strong>${esc(r.label)}</strong><small>${esc(r.context)}</small></span></button>`
+        ${icon(r.icon)}<span><strong>${esc(r.label)}</strong><small>${esc(r.context)}</small></span></button>`
     ).join('')
     $('#switch-hint', modal).textContent = matches.length ? '↑ ↓ to choose · Enter to open' : 'No matching documents.'
     if (matches.length) field.setAttribute('aria-activedescendant', 'pick-' + selected)

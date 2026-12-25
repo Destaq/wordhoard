@@ -35,7 +35,7 @@ test('the find bar navigates, replaces and previews without changing the documen
   editor.focus()
   editor.setSelectionRange(at, at + 3)
   openFind(editor, project, false, actions)
-  assert.equal(document.activeElement, $('#find-query'))
+  assert.ok(document.activeElement === $('#find-query'))
   assert.equal(field('#find-query').value, 'red')
   assert.equal($('#find-count').textContent, '1 of 4')
   assert.equal($('#find-toggle').getAttribute('aria-expanded'), 'false')
@@ -44,9 +44,10 @@ test('the find bar navigates, replaces and previews without changing the documen
   enter('Enter')
   enter('Enter')
   enter('Escape')
-  assert.equal(document.activeElement, editor)
-  assert.equal(editor.selectionStart, text.indexOf('Red'))
-  assert.equal(editor.selectionEnd, text.indexOf('Red') + 3)
+  assert.ok(document.activeElement === editor)
+  // Nothing stays marked, and typing goes on after the word.
+  assert.deepEqual([editor.selectionStart, editor.selectionEnd], [text.indexOf('Red') + 3, text.indexOf('Red') + 3])
+  editor.setSelectionRange(text.indexOf('Red'), text.indexOf('Red') + 3)
   openFind(editor, project, true, actions)
   assert.equal($('#find-toggle').getAttribute('aria-expanded'), 'true')
   field('#find-case').click()
@@ -66,7 +67,7 @@ test('the find bar navigates, replaces and previews without changing the documen
   $('#replace-all').focus()
   $('#replace-all').click()
   await Promise.resolve()
-  assert.equal(document.activeElement, $('#find-with'))
+  assert.ok(document.activeElement === $('#find-with'))
   assert.equal(editor.value, 'One **blue** horse. blue blue blue.')
   editor.undo()
   assert.equal(editor.value, text)
@@ -78,6 +79,8 @@ test('the find bar navigates, replaces and previews without changing the documen
   assert.ok(modal.open)
   assert.equal(commit, undefined)
   assert.equal(modal.querySelectorAll('li').length, 50)
+  const sample = modal.querySelectorAll('li')[24]?.textContent ?? ''
+  assert.ok(/^…fox\. .* red → blue fox\. .* red…$/.test(sample), sample)
   assert.equal($('#changes-count').textContent, '1–50 of 52')
   $('#changes-next').click()
   assert.equal($('#changes-count').textContent, '51–52 of 52')
@@ -85,6 +88,9 @@ test('the find bar navigates, replaces and previews without changing the documen
   $('#changes-apply').click()
   assert.deepEqual(commit, new Map([['1', 'One **blue** horse. blue blue blue.'], ['2', 'blue fox. '.repeat(48)]]))
   modal.close()
+  field('#find-query').value = 'fox'
+  field('#find-query').dispatchEvent(new InputEvent('input'))
+  assert.equal($('#find-count').textContent, 'None in this chapter')
   closeFind()
 
   // Keep the editor selection in an unchanged paragraph during the edit.
@@ -100,11 +106,11 @@ test('the find bar navigates, replaces and previews without changing the documen
   $('#replace-one').focus()
   $('#replace-one').click()
   await Promise.resolve()
-  assert.equal(document.activeElement, $('#find-with'))
+  assert.ok(document.activeElement === $('#find-with'))
   assert.equal($('#find-count').textContent, '2 of 2')
   assert.ok(editor.value.includes('A blue car.'))
   enter('Escape')
-  assert.equal(editor.selectionStart, editor.value.lastIndexOf('red'))
+  assert.equal(editor.selectionStart, editor.value.lastIndexOf('red') + 3)
 
   const past = document.createElement('article')
   past.className = 'prose'
@@ -116,7 +122,7 @@ test('the find bar navigates, replaces and previews without changing the documen
   field('#find-query').dispatchEvent(new InputEvent('input'))
   assert.deepEqual(hit, [at, at + 3])
   enter('Escape')
-  assert.equal(document.activeElement, past)
+  assert.ok(document.activeElement === past)
   assert.deepEqual(hit, [undefined, undefined])
 })
 
@@ -152,7 +158,7 @@ test('Escape during a replacement save never selects the previous match over new
     $('#replace-one').click()
     assert.equal(editor.value, expected.replace('!', ''))
     field.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', cancelable:true, bubbles:true}))
-    assert.equal(document.activeElement, editor)
+    assert.ok(document.activeElement === editor)
     editor.insertText('!')
     saving.resolve()
     await saving.promise
@@ -280,7 +286,7 @@ test('seeded find, replace, Escape and history edits preserve every untouched ra
       if (match < 0) match = next.indexOf(query)
     } else if (action === 'escape') {
       $('#find-query').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))
-      if (match >= 0) model = {text, start:match, end:match + query.length}
+      if (match >= 0) model = {text, start:match + query.length, end:match + query.length}
       query = ''
     } else if (action === 'type') {
       const value = pick(['!', 'é', ' Mira', ' Jo'])
@@ -301,4 +307,83 @@ test('seeded find, replace, Escape and history edits preserve every untouched ra
     assert.equal(ed.value, model.text, 'step ' + i + ' ' + action)
     if (!query) assert.deepEqual([ed.selectionStart, ed.selectionEnd], [model.start, model.end], 'step ' + i + ' ' + action)
   }
+})
+
+test('closing Find puts the caret after the word found before the editor has the focus, however Find closes', async t => {
+  document.body.innerHTML = '<main id="main"></main><dialog id="modal"></dialog><div id="dock"></div>'
+  const {openFind, closeFind} = await import('../src/find.ts')
+  const {$} = await import('../src/ui.ts')
+  const editor = createEditor(), text = 'A red fox.\n\n' + 'Nothing else.\n\n'.repeat(50)
+  $('#main').append(editor)
+  t.after(() => { closeFind(); editor.dispose() })
+  editor.value = text
+  // WebKit scrolls to the caret the editor has when it gets the focus.
+  let focused = -1
+  editor.addEventListener('focus', () => { focused = editor.selectionEnd })
+  const press = () => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}))
+  // WebKit doesn't focus a button that is clicked.
+  const click = (id: string) => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); $(id).click() }
+  function open() {
+    editor.focus()
+    editor.setSelectionRange(text.length)
+    openFind(editor, undefined, false, {replace:async () => {}, replaceBook() {}, chapterName:() => ''})
+    $<HTMLInputElement>('#find-query').value = 'red'
+    $('#find-query').dispatchEvent(new InputEvent('input'))
+  }
+  for (const [way, close] of Object.entries({Escape:press, 'close button':() => click('#find-close'),
+    'arrow, then Escape':() => { click('#find-next'); press() }})) {
+    open()
+    close()
+    assert.equal(focused, 5, way)
+    assert.deepEqual([editor.selectionStart, editor.selectionEnd], [5, 5], way)
+  }
+  // A writer who has gone back to the text stays there.
+  for (const close of [press, () => click('#find-close')]) {
+    open()
+    editor.focus()
+    editor.setSelectionRange(20)
+    close()
+    assert.deepEqual([editor.selectionStart, editor.selectionEnd], [20, 20])
+  }
+})
+
+test('the mark of a match never outlives the find bar', async t => {
+  document.body.innerHTML = '<main id="main"></main><dialog id="modal"></dialog><div id="dock"></div>'
+  const {openFind, closeFind, findQuery} = await import('../src/find.ts')
+  const {paintMatch} = await import('../src/highlight.ts')
+  const {$} = await import('../src/ui.ts')
+  const editor = createEditor(), section = document.createElement('section')
+  $('#main').append(section)
+  section.append(editor)
+  editor.value = 'A red fox.\n\nNothing else.'
+  t.after(() => { closeFind(); editor.dispose() })
+  const marks = () => document.querySelectorAll('.match-layer:not(.found)').length
+  const open = () => {
+    editor.focus()
+    editor.setSelectionRange(2, 5)
+    openFind(editor, undefined, false, {replace:async () => {}, replaceBook() {}, chapterName:() => ''})
+    assert.equal(marks(), 1)
+  }
+  const press = (key: string) => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles:true, cancelable:true}))
+  const ways: Record<string, () => void> = {
+    Escape:() => press('Escape'),
+    'Escape from the text':() => { editor.focus(); press('Escape') },
+    'close button':() => $('#find-close').click(),
+    'bar removed':() => $('#document-find').remove(),
+    'section emptied':() => section.replaceChildren(editor),
+    'page emptied':() => { $('#main').innerHTML = '' },
+  }
+  for (const [way, close] of Object.entries(ways)) {
+    open()
+    close()
+    await Promise.resolve()
+    assert.equal(document.querySelectorAll('.match-layer').length, 0, way)
+    assert.equal(findQuery(), undefined, way)
+  }
+  // A mark from anywhere else goes as well.
+  const range = document.createRange()
+  range.selectNodeContents(document.body)
+  paintMatch(range)
+  closeFind()
+  assert.equal(marks(), 0)
 })

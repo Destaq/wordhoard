@@ -1,6 +1,7 @@
 import type {BookAnalysis} from './bookstats.ts'
 import type {HabitAnalysis, HabitTiming} from './habitstats.ts'
 import type {BookJob, StatsJob, TimingJob} from './stats-worker.ts'
+import {keptTimeline} from './sessions.ts'
 import type {Entries, Project, Projects} from './types.ts'
 
 function analyze(job: BookJob, signal: AbortSignal): Promise<BookAnalysis>
@@ -60,7 +61,7 @@ export function statsLoader(entries: Entries, projects: Projects, today: string,
     timing() {
       if (!habit) {
         const days=[...entries.values()].map(({date,timeline,sessionTimeline,startedAt,breaks})=>
-          ({date,timeline:sessionTimeline??timeline,startedAt,breaks}))
+          ({date,timeline:keptTimeline({timeline,sessionTimeline}),startedAt,breaks}))
         habit=Promise.all([analyze({days,today}),collection()]).then(([timing,{vocabulary,journalCounts}])=>
           ({...timing,vocabulary,journalCounts}))
         habit.catch(()=>{habit=undefined})

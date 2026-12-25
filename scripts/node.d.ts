@@ -36,12 +36,13 @@ declare module 'node:path' {
   export function join(...parts: string[]): string
 }
 declare module 'node:url' {
-  export function fileURLToPath(url: URL): string
+  export function fileURLToPath(url: URL | string): string
 }
 declare module 'node:fs/promises' {
   export function readFile(path: URL | string, encoding: 'utf8'): Promise<string>
-  export function readFile(path: string): Promise<Uint8Array>
+  export function readFile(path: URL | string): Promise<Uint8Array<ArrayBuffer>>
   export function writeFile(path: string, data: string): Promise<void>
+  export function appendFile(path: string, data: string): Promise<void>
   export function mkdtemp(prefix: string): Promise<string>
   export function rm(path: string, options: {recursive: boolean, force: boolean}): Promise<void>
   export function mkdir(path: string, options: {recursive: true}): Promise<string | undefined>
@@ -50,9 +51,17 @@ declare module 'node:fs/promises' {
   export function utimes(path: string, atime: number, mtime: number): Promise<void>
 }
 declare module 'node:process' {
+  export const argv: string[]
   export function exit(code: number): never
   export function threadCpuUsage(previous?: {user:number,system:number}): {user:number,system:number}
   export const env: Record<string, string | undefined>
+  export function memoryUsage(): {heapUsed: number}
+}
+declare module 'node:v8' {
+  export function setFlagsFromString(flags: string): void
+}
+declare module 'node:vm' {
+  export function runInNewContext(code: 'gc'): () => void
 }
 declare module 'node:child_process' {
   export function execFileSync(command: string, args: string[], options: {encoding: 'utf8'}): string
@@ -100,6 +109,10 @@ declare module 'node:fs' {
   export function globSync(patterns: string[]): string[]
   export function existsSync(path: string): boolean
   export function statSync(path: string, options: {throwIfNoEntry: false}): {mtimeMs: number, isFile(): boolean} | undefined
+}
+declare module 'node:zlib' {
+  export function inflateSync(data: Uint8Array): Uint8Array
+  export function inflateRawSync(data: Uint8Array): Uint8Array
 }
 declare module 'node:crypto' {
   export interface Hash { update(data: string | Uint8Array): Hash, digest(encoding: 'hex'): string }

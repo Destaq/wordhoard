@@ -60,6 +60,11 @@ test('OR branches require every term, exclusions are whole words and filters app
   assert.equal(count('nope OR .*'), 0)
 })
 
+test('straight and curly quotes find each other in titles and text', () => {
+  for (const text of ['The ‘cat’s’ owner.', `The 'cat's' owner.`]) for (const query of [`'cat's'`, '‘cat’s’', 'cat’s', "cat's"])
+    assert.equal(searchIndex(buildIndex([journal('2025-01-01', text), journal('2025-01-02', '', text)]), query).total, 2, query)
+})
+
 test('snippets group by sentence, highlight every hit and locate the original Markdown', () => {
   const source = 'Earlier. “Mira, *Mira*!” she said. A [Mira](https://Mira.example) appeared.\n\n**Mira** left. Mira returned.'
   const index = buildIndex([chapter('1', source)])

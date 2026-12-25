@@ -28,6 +28,12 @@ export function rememberBadges(keys:Iterable<string>){
   if(key)try{localStorage.setItem(key,JSON.stringify([...keys]))}catch{}
 }
 
+// Until 1.0.6 this badge could count words typed again after a cut and span
+// a long pause. Its old record stays where it is, in the journal and in
+// every backup, but only the date is used, once the samples prove the
+// sitting. An older app or a restore can then never bring the award back.
+const recounted=new Map([['still-fox','still-as-a-fox']])
+
 // A legacy list has no journal ID. Only the writer can identify its owner.
 export function earlierBadges(today:string){
   const {badges}=badgeStats([],[],today)
@@ -60,6 +66,12 @@ export async function permanentBadges(stats:BadgeStats):Promise<BadgeStats>{
     // Use the first day observed when no historical crossing is available.
     if(!earned[key] && !pending[key] && (met || known?.has(key))){
       pending[key]=earnedOn??stats.today
+      const before=earned[recounted.get(key)??'']
+      if(before && pending[key]<=before){
+        // The first award was deserved. Keep its date and don't celebrate twice.
+        pending[key]=before
+        if(known)rememberBadges(known.add(key))
+      }
       if(journalId)remember(pendingKey(key),pending[key])
     }
   }

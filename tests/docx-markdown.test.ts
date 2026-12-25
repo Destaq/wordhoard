@@ -116,7 +116,7 @@ test('repeated, missing, nested and unreferenced notes follow first use then def
 })
 
 test('a duplicate footnote uses the last definition and does not swallow intervening paragraphs', () => {
-  const {lines, notes} = paragraphs('Story.[^a]\n\n[^a]: One.\n\nAfterward, he opened the drawer.\n\n[^a]: Two.\n[ref]: here')
+  const {lines, notes} = paragraphs('Story.[^a]\n\n[^a]: One.\n\nAfterward, he opened the drawer.\n\n[^a]: Two.\n[ref]: /here')
   assert.deepEqual(lines.map(text), ['Story.1', 'Afterward, he opened the drawer.'])
   assert.deepEqual(notes.map(text), ['[1] Two.'])
 })

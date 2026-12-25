@@ -7,10 +7,25 @@ Python or developer tools.
 ## Moving around your writing
 
 Your manuscript is one scrolling page. Use **Outline** to jump to a chapter
-or scene and check its word count. To start a scene, type `***` on its own
+or scene and check the length of a scene. As you scroll, it highlights the
+scene you’re reading. To start a scene, type `***` on its own
 line and press Return. In a book, a heading such as `## The station` also starts
 a scene. A short story has scenes and no chapters. A script has acts, and a line
-such as `INT. KITCHEN - NIGHT` starts a scene. Scripts export to Word and Fountain.
+such as `INT. KITCHEN - NIGHT` starts a scene.
+
+To give a manuscript its own icon in the Library, open its options and choose
+**Choose icon**. In a book, **Scene breaks** changes how the breaks look on the
+page and in PDFs and e-books. What you typed stays the same. In a short story,
+it sets the mark between scenes in PDFs and e-books. If you start a scene with
+🐑 or another ornament, that becomes the mark until you choose one.
+
+Start a manuscript from a Word, OpenDocument, RTF, HTML, Markdown or text
+file under **New project**. Scripts can also start from a Fountain file.
+**Export** in a manuscript’s options saves a book or story as PDF, ePub, Word or
+Markdown, and a script as PDF, ePub, Word or Fountain. To change
+the margins and line spacing in a book, story or journal PDF, open **Page
+layout**. To save a manuscript as a web page, choose **Read manuscript**, then
+**Download HTML**.
 
 Choose **New chapter** at the end of the manuscript to add one. Wordhoard
 uses its first heading as the name. Click the chapter’s title to rename it. The chapter list also has **Turn scenes into chapters** and **Join with
@@ -22,8 +37,9 @@ next chapter**.
 | ⌘O | Toggle the outline |
 | ⌘[ or ⌘] | Jump to the previous or next scene |
 | ⌘⇧[ or ⌘⇧] | Return to your place in the previous or next chapter |
-| ⌘F | Find in the open document |
-| ⌘⇧F | Replace here or preview changes across the manuscript |
+| ⌘F | Find in the open chapter, act, scene or journal entry |
+| ⌘⇧F | Search the whole manuscript, or every journal entry |
+| ⌥⌘F | Replace here or preview changes across the manuscript |
 
 Try `"night train" OR station -bus` in the Library. Narrow the search to
 journal entries or manuscripts, or choose a year. Wordhoard uses the entry
@@ -48,7 +64,10 @@ private folder elsewhere.
 
 If `journal.sqlite3` is missing but daily backups or SQLite temporary files
 remain, startup stops and identifies the newest backup if available.
-Keep the entire folder intact while recovering your journal.
+Keep the entire folder intact while recovering your journal. If you can't
+find it, move everything in the folder somewhere safe, reopen Wordhoard and
+import the newest `.json` file from the moved `backups/` in Settings. It holds
+your writing from before that day's first change, without earlier versions.
 
 You can use both versions at once. Each save checks the revision inside
 a write transaction. If another window saved a newer version, Wordhoard
@@ -56,8 +75,8 @@ keeps your draft open for review.
 
 Before the first change of the day to a nonempty journal, Wordhoard saves
 a copy in `backups/`. It checks each copy on disk and keeps up to 14 daily
-backups. It sets damaged copies aside with a `.damaged-` suffix. If damaged
-writing prevents a backup, Wordhoard warns you.
+backups. It sets damaged copies aside with a `.damaged-` suffix. If it
+can’t make a backup, Wordhoard warns you and keeps saving.
 
 **Settings → Full backup** includes your writing, dated drafts, earlier
 versions, earned badges and daily goal. The backup is unencrypted and may
@@ -70,7 +89,10 @@ if you haven’t chosen one.
 
 For each entry and manuscript, version history keeps the five most
 recent versions, the copy from before today’s edits, one per ten-minute
-interval today and the last version from each of the previous 30 days.
+interval today and the last version from each of the last 30 days you wrote
+in it.
+It also keeps up to 50 versions from before a restore, a replacement across
+the manuscript or a large deletion.
 Closing the window or choosing Quit gives Wordhoard up to eight seconds
 to finish dictation, save your writing and update reminders. If the save fails
 or takes longer, choose Cancel to keep your writing open. Quit Anyway can
@@ -101,8 +123,9 @@ app you have stays in place. Local builds don't update themselves. Neither
 do copies on a disk image or in a folder you can't write to.
 
 To go back to one of these copies, quit Wordhoard, move `journal.sqlite3`
-and any `-wal` and `-shm` files next to it somewhere safe, then put the copy
-in their place under the name `journal.sqlite3`.
+and any `-journal`, `-wal` and `-shm` files next to it somewhere safe,
+keeping them together. A file left behind can damage the copy. Then copy
+the backup (don't move it) to their place under the name `journal.sqlite3`.
 
 On supported Macs running macOS 26 or later, use the microphone button or
 ⌘⇧D to start and stop dictating. Apple may download speech files for your
@@ -114,6 +137,21 @@ seconds for corrections, then uses the latest preview. If the document
 has been replaced, check Settings → Unsaved drafts for the words it
 couldn’t place. macOS Dictation is also available through Edit → Start
 Dictation when enabled in System Settings.
+
+Settings → Underline misspelled words is off by default. WebKit's own
+checker only looks at words as you type them, so the app asks macOS about
+the text on and near the screen and draws the marks itself. The language and
+the learned words are the ones in System Settings, and the text stays on
+this Mac. On macOS 14.0 and 14.1, which can't draw these marks, WebKit's
+checker is used, and it only marks words you type or move the caret through.
+
+Typed quotes are curly when “Use smart quotes and dashes” is on in System
+Settings → Keyboard → Text Input, and straight when it's off. Substitutions →
+Smart Quotes in the right-click menu overrules it for Wordhoard. WebKit only
+changes quotes in some places, so the app switches that off for itself and
+the page does it for every quote. Undo right after a quote gives the straight
+one back, except in titles. Pasted and imported text keeps its quotes. Make
+quotes consistent… in the writing options changes the ones already there.
 
 ## How the page loads
 
@@ -151,8 +189,10 @@ Local builds set `WordhoardSource` in the built Info.plist so a reload picks
 up web edits from the repository's `public/` when available. Otherwise the
 app uses the bundled copy in Resources. Run `npm run watch` while editing
 `src/` and reload after compilation. Rebuild the app after Swift or probe
-changes. To install locally, quit Wordhoard and copy
-`desktop/build/Wordhoard.app` to your Applications folder.
+changes. The app itself is in `desktop/build/app.noindex/`, which Spotlight
+skips, and `desktop/build/Wordhoard.app` is a link to it. To install locally,
+quit Wordhoard and copy `desktop/build/app.noindex/Wordhoard.app` to your
+Applications folder.
 
 `npm test` checks the types, runs the TypeScript tests directly in Node,
 then runs the Python tests. The store tests compare the browser handler
@@ -226,6 +266,14 @@ desktop/build/Wordhoard.app/Contents/MacOS/Wordhoard
 8. Choose **Copy summary** when sharing a profile. If WebKit blocks the
    command, the summary stays selected so you can press ⌘C. Verify that
    pasting it into Wordhoard earns no words.
+9. Turn on Underline misspelled words with misspelled text already on the
+   page. Check that the words are marked without a click, also after a
+   chapter change, a long scroll, undo, a dialog, Reload and unlocking.
+   Right-click a marked word and try a correction, Ignore Spelling and Learn
+   Spelling.
+10. Type `"It's"` in the writing area and in an entry title, with
+    Substitutions → Smart Quotes on and off in the right-click menu. Undo
+    once after the last quote.
 
 ## Website releases
 
@@ -263,5 +311,29 @@ desktop/build.sh --universal --test \
   stapled app into a disk image and does the same for the image. To submit a Developer ID build you've already tested,
   run `desktop/build.sh --notarize "wordhoard-notary"` on its own.
 
-After a successful run, upload **desktop/build/Wordhoard.dmg**. The image
-contains the complete app, including its music and fonts.
+The image contains the complete app, including its music and fonts. The
+build also copies it to `Wordhoard-update.dmg` and checks that both files are
+the same.
+
+### Publish and count downloads
+
+Once the release commit is on GitHub, upload both files together. Replace the
+version number, and put the release notes in `notes.md`.
+
+```sh
+gh release create v1.0.8 --target main --title "Wordhoard 1.0.8" --notes-file notes.md \
+  desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
+npm run downloads
+```
+
+The website links to **Wordhoard.dmg**. The app's updater fetches
+**Wordhoard-update.dmg**, or Wordhoard.dmg if that file is missing or different.
+GitHub counts each file, so new downloads and updates have separate totals.
+Older copies of the app always fetch Wordhoard.dmg, so the first release with
+both files still counts their updates as new downloads.
+
+`npm run downloads` prints both counts for each release and warns if the two
+files differ on GitHub. If you've signed in with `gh auth login`, it adds
+stars and visits to the GitHub page. Once a day it adds a line to
+`../promo/downloads.csv`, because GitHub doesn't keep the history. It reads
+only GitHub's own numbers. The app and the website don't report anything.

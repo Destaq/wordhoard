@@ -1,6 +1,6 @@
 import type {
   Chapter, Entries, Entry, Project, Projects, TimelinePoint, BadgeStats, HabitRow, HabitStats,
-  Frequency, SectionStats, ProseStats, ProseAnalysis, WorkSummary
+  Frequency, SectionStats, ProseStats, ProseAnalysis, WorkSummary, CastEdit
 } from './types.ts'
 import {
   iso, countWords, plainWords, dailyCount, hasEntry, journalGrowth, manuscriptGrowth, dateOf, daysInMonth, monthShift, monthTitle, calendarLabel,
@@ -11,6 +11,7 @@ import { chapterTitle, formatNames, unitOf, unitTitle } from './scenes.ts'
 import { bodyText } from './prose.ts'
 import type {EchoSelection} from './editor.ts'
 import { chapterProse, type ChapterProse } from './scenes.ts'
+import { bodyLines, castOf, findNames, linesOf, type Mentions } from './names.ts'
 import { bookDefinitions } from './references.ts'
 import {
   STOPWORDS, PRONOUNS, SENSORY_SIGHT, SENSORY_SOUND, SENSORY_TOUCH,
@@ -23,13 +24,15 @@ import {
 import {positive, negative, feelings} from './lexicon/sentiment.ts'
 import {bookTab, fillBook, type SaveTarget} from './bookstats-view.ts'
 import {statsLoader} from './stats-loader.ts'
+import {daySittings} from './sessions.ts'
 import type {HabitAnalysis} from './habitstats.ts'
 import {renderHabitStats} from './habitstats-view.ts'
 import {craftStats} from './craftstats.ts'
 import {quotationSpans, scriptSpeech, type Quotations, type Span} from './quotations.ts'
 import {cachedSamples, rememberSamples, type Samples} from './density.ts'
 import {bindDensity, densityChart} from './density-view.ts'
-import {craftReport, sharedScenes} from './craftstats-view.ts'
+import {craftReport, entryEchoes} from './craftstats-view.ts'
+import {castList, editChanges, editName, type SaveCast} from './cast-view.ts'
 
 const senses = { Sight: SENSORY_SIGHT, Sound: SENSORY_SOUND, Touch: SENSORY_TOUCH, Taste: SENSORY_TASTE, Smell: SENSORY_SMELL }
 const pronouns = { 'I': PRONOUNS.firstSingular, 'We': PRONOUNS.firstPlural, 'You': PRONOUNS.secondPerson, 'He': PRONOUNS.thirdMasculine, 'She': PRONOUNS.thirdFeminine, 'It': PRONOUNS.thirdNeuter, 'They': PRONOUNS.thirdPlural }
@@ -156,7 +159,7 @@ export function inspectProse(parts: string[], byChapter=true) {
   return inspectBody(parts.map(part=>bodyText(part,definitions)),byChapter)
 }
 
-function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: ChapterProse[], cached?: Samples): ProseStats & { lengths: number[] } {
+function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: ChapterProse[], cached?: Samples, spoken?: Mentions[]): ProseStats & { lengths: number[] } {
   const quotations: Quotations[]=[]
   const lexicon=frequencies(), phrases=frequencies(), openers=frequencies(), passives=frequencies(), speech=frequencies()
   const names=frequencies(), candidates=new Set<string>(), documents=frequencies()
@@ -165,7 +168,7 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
   const tense={past:0,present:0}, tone={positive:0,negative:0}
   let total=0, quoted=0, paragraphs=0, passages=0, distinctInPassages=0, recurring=0
   for (const [partIndex,part] of parts.entries()) {
-    const counts=frequencies(), mentions=frequencies()
+    const counts=frequencies()
     // A short tail never spills into another document or counts as a full sample.
     const distinct=new Set<string>()
     let passageWords=0
@@ -206,7 +209,6 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
             if (!STOPWORDS.has(key) && !notNames.has(key)) {
               if (i && !/["'“‘„«]/.test(sentence.slice(offset,pos))) candidates.add(name)
               freq(names,name)
-              if (byChapter) freq(mentions,name)
             }
           }
           offset=pos+token.length
@@ -241,20 +243,21 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
     }
     tone.positive+=up
     tone.negative+=down
-    if (byChapter) chapters.push({counts,mentions,positive:up,negative:down,total:total-startWords,
+    if (byChapter) chapters.push({counts,positive:up,negative:down,total:total-startWords,
       quoted:quoted-startQuoted,sentences:lengths.length-startSentences})
   }
-  // Exclude words found mostly in lowercase. Once a name qualifies, count
-  // all its capitalized mentions, even at the beginning of earlier sentences.
+  // Any capitalized name, a place too, except words found mostly in lowercase.
+  // These don't count as adverbs or echoes.
   const nameKeys=new Set<string>()
   for (const name of candidates) {
     const key=norm(name)
     if ((names.get(name) ?? 0)*2>=(lexicon.get(key) ?? 0)) nameKeys.add(key)
   }
-  const cast=ranked(names,10,name=>nameKeys.has(norm(name)))
+  const mentions=spoken ?? findNames(parts.map(bodyLines))
+  const people=castOf(mentions).slice(0,10), cast=people.map(({name,count}): Frequency=>[name,count])
   const size=chapters.filter(c=>c.total).length
-  const sections=chapters.map(({counts,mentions,...row})=>({
-    ...row, cast:cast.map(([name])=>mentions.get(name) ?? 0),
+  const sections=chapters.map(({counts,...row},i)=>({
+    ...row, cast:castCounts(mentions[i],cast),
     distinctive:ranked(distinctiveScores(counts,documents,size),3).map(([word])=>word)
   }))
   const tags={plain:tally(speech,plainTags),other:tally(speech,otherTags),top:ranked(speech,6)}
@@ -274,15 +277,21 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
   const voice=Object.entries(pronouns).map<Frequency>(([name,set])=>[name,tally(lexicon,set)])
   const variety=passages ? distinctInPassages/passages : null
   return {total, quoted, paragraphs, unique:lexicon.size, lengths, top, repeated, sensory, examples, voice,
-    ...(chaptersWithOffsets ? {craft:craftStats(chaptersWithOffsets,cast,sections,nameKeys,quotations,measureNarration,cached)} : {}),
+    ...(chaptersWithOffsets ? {craft:craftStats(chaptersWithOffsets,cast,mentions,sections,nameKeys,quotations,measureNarration,cached)} : {}),
     sections, longest, variety, passages, recurring, paragraphLengths, openers:ranked(openers,6),
-    cast, tags, tense, tone, feelings:emotions, ...wordStats(lexicon,total,lengths.length,passives,nameKeys)}
+    cast, castForms:people.map(p=>p.forms), tags, tense, tone, feelings:emotions, ...wordStats(lexicon,total,lengths.length,passives,nameKeys)}
+}
+
+function castCounts(mentions: Mentions | undefined, cast: Frequency[]) {
+  const counts=frequencies()
+  for (const list of mentions?.values() ?? []) for (const {name} of list) freq(counts,name)
+  return cast.map(([name])=>counts.get(name) ?? 0)
 }
 
 // Use the same English measures on the narration alone. The non-chapter
 // path doesn't run Craft again, and name detection stays local to the sample.
 function measureNarration(text: string) {
-  const {total,lengths,readability,flags}=inspectBody([text],false)
+  const {total,lengths,readability,flags}=inspectBody([text],false,undefined,undefined,[])
   if (!readability) return null
   return {sentence:total/lengths.length,syllables:readability.syllables,adverbs:flags.adverbs.rate,
     filters:flags.filters.rate,hedges:flags.hedges.rate,passive:flags.passive.rate}
@@ -290,14 +299,18 @@ function measureNarration(text: string) {
 
 // Keep work and memory in the worker. A long novel still returns at most
 // 96 strokes, sampled in consecutive groups of approximately equal length.
-export function compactAnalysis(parts: string[], byChapter=true, cached?: Samples, index?: number, script=false): ProseAnalysis {
+export function compactAnalysis(parts: string[], byChapter=true, cached?: Samples, index?: number, script=false,
+    edits?: readonly CastEdit[]): ProseAnalysis {
   // Supply the other chapters' definitions to the lexer without rewriting
   // labels in the source to which editor offsets refer.
   const definitions=byChapter && parts.length>1 ? bookDefinitions(parts) : undefined
-  const selected=index===undefined?parts:[parts[index] ?? '']
-  const chapters=byChapter?selected.map(part=>chapterProse(part,definitions,script)):undefined
+  const book=byChapter?parts.map(part=>chapterProse(part,definitions,script)):undefined
+  // A chapter's report uses the names the whole book gives its people.
+  const everyone=book && findNames(book.map(linesOf),edits)
+  const chapters=index===undefined?book:book?.slice(index,index+1)
+  const mentions=index===undefined?everyone:everyone?.slice(index,index+1)
   const bodies=chapters?chapters.map(c=>c.body):parts.map(part=>bodyText(part)).filter(hasWords)
-  const {lengths,...report}=inspectBody(bodies,byChapter,chapters,cached)
+  const {lengths,...report}=inspectBody(bodies,byChapter,chapters,cached,mentions)
   const count=lengths.length, samples=Math.min(count,96)
   const strokes=[]
   for (let i=0;i<samples;i++) {
@@ -314,13 +327,13 @@ export function compactAnalysis(parts: string[], byChapter=true, cached?: Sample
 // statistics and the three short excerpts cross back to the writing interface.
 if (typeof DedicatedWorkerGlobalScope !== 'undefined' && self instanceof DedicatedWorkerGlobalScope) {
   const scope=self
-  scope.onmessage = ({data}: MessageEvent<{ parts:string[], byChapter:boolean, cached?:Samples, index?:number, script?:boolean }>) =>
-    scope.postMessage(compactAnalysis(data.parts,data.byChapter,data.cached,data.index,data.script))
+  scope.onmessage = ({data}: MessageEvent<{ parts:string[], byChapter:boolean, cached?:Samples, index?:number, script?:boolean, cast?:CastEdit[] }>) =>
+    scope.postMessage(compactAnalysis(data.parts,data.byChapter,data.cached,data.index,data.script,data.cast))
 }
 
 interface ProseQueue {worker?: Worker}
 export function analyzeParts(parts: string[], onReport: (report: ProseAnalysis) => void,
-  onError: (error: unknown) => void, byChapter=true, queue?: ProseQueue, index?: number, script=false) {
+  onError: (error: unknown) => void, byChapter=true, queue?: ProseQueue, index?: number, script=false, cast?: CastEdit[]) {
   const selected=index===undefined?parts:[parts[index] ?? '']
   const cached=byChapter?cachedSamples(selected):undefined
   function finish(result: ProseAnalysis) {
@@ -329,7 +342,7 @@ export function analyzeParts(parts: string[], onReport: (report: ProseAnalysis) 
   }
   const inline=()=>{
     let result
-    try { result=compactAnalysis(parts,byChapter,cached,index,script) }
+    try { result=compactAnalysis(parts,byChapter,cached,index,script,cast) }
     catch (error) { return onError(error) }
     finish(result)
   }
@@ -351,7 +364,7 @@ export function analyzeParts(parts: string[], onReport: (report: ProseAnalysis) 
       finish(event.data)
     }
     worker.onerror=event=>{event.preventDefault(); fallback()}
-    worker.postMessage({parts,byChapter,...(index===undefined?{}:{index}),...(script?{script}:{}),...(cached?.some(s=>s!==undefined)?{cached}:{})})
+    worker.postMessage({parts,byChapter,...(index===undefined?{}:{index}),...(script?{script}:{}),...(cast?.length?{cast}:{}),...(cached?.some(s=>s!==undefined)?{cached}:{})})
   } catch { fallback() }
   return stop
 }
@@ -429,6 +442,7 @@ interface InsightsOptions {
   onChapter: (project: string,chapter: string,echo?: EchoSelection) => void
   journalHeaders?: () => Record<string,string>
   saveTarget: SaveTarget
+  saveCast?: SaveCast
 }
 
 interface InsightsState {
@@ -635,6 +649,19 @@ function paceChart(samples: TimelinePoint[]) {
   })
 }
 
+function sittings(e: Entry) {
+  const rows=daySittings(e), best=rows.reduce((max,s)=>Math.max(max,s.words),0)
+  // A single sitting is already the whole pace chart.
+  if (rows.length<2) return ''
+  const time=({from,to}: {from: number, to: number})=>{
+    const start=clock(from), end=clock(to)
+    return start===end?start:(start.slice(-2)===end.slice(-2)?start.slice(0,-3):start)+'–'+end
+  }
+  return fold('Sittings',plural(rows.length,'sitting')+' · up to '+plural(best,'word'),
+    note('A pause longer than five minutes starts a new sitting. The bars show the words you kept from each one.')+
+    distribution(rows.map(s=>[time(s),s.words])))
+}
+
 function daily(state: InsightsState) {
   const {day, today, entries}=state, e=entries.get(day)
   const history=state.data?.byDate
@@ -661,14 +688,20 @@ function daily(state: InsightsState) {
     }
   }
   if (journal && !count) details.push(scoringHelp)
+  // The figures on the prose cover the entry. Manuscripts have their own.
+  if (journal) state.request={source:'day',parts:[e.text],unit:'Entry',chapter:''}
   return `${controls}
     ${metrics(stats)}
     ${note(`Journal ${signed(journalGrowth(e,journal))} · Manuscripts ${signed(manuscriptGrowth(e))} · ${row.met?'Met the':'Daily'} ${number(e.goal)}-word goal${row.met && e.timeTo750Ms!=null && e.timeTo750Ms>0?' in '+duration(e.timeTo750Ms):''}`)}
     ${chart?`<section class="ins-block"><h3>Writing pace</h3>${note('Words over the course of the day')}${chart}</section>`:''}
     ${details.length?note(details.join(' ')):''}
-    <div class="ins-actions">${action('open',day===today?'Open today’s page':'Open daily page')}${journal?action('analyze','Explore the prose'):''}</div>
-    ${tracker([row])}`
+    <div class="ins-actions">${action('open',day===today?'Open today’s page':'Open daily page')}</div>
+    ${sittings(e)}
+    ${tracker([row])}
+    ${journal?`<section class="ins-block"><h3>Journal entry</h3>${reportFrame()}</section>`:''}`
 }
+
+const reportFrame=()=>'<div class="ins-report" aria-busy="true">'+loadingScreen('Checking the text…',true)+'</div>'
 
 // These short summaries outlive the four detailed reports in the cache.
 export function workSummary({total,quoted,paragraphs,rhythm,journalDays,script}: ProseAnalysis): WorkSummary {
@@ -858,24 +891,6 @@ function chapters(rows: SectionStats[], project: Project, unit: string, today: s
     </table></div>`)
 }
 
-function castList({cast,sections,craft}: ProseAnalysis, project: Project | undefined, unit: string, panel: typeof fold) {
-  if (!cast[0]) return fold('Cast','No likely names',note('A name needs to appear capitalized inside a sentence to count. Common words, days, months and titles are excluded.'))
-  const [name,n]=cast[0]
-  const explanation=note('These capitalized names appear at least once inside a sentence. Counts include sentence openings and possessives. Places can appear here too.')
-  let body=terms(cast)
-  if (project && sections.length>1) {
-    const peak=sections.reduce((high,s)=>Math.max(high,...s.cast),1)
-    body=`<div class="ins-table" tabindex="0" role="region" aria-label="Name mentions by ${unit.toLowerCase()}">
-      <table class="ins-cast" style="min-width:${12+cast.length*5}rem">
-        <thead><tr><th>${unit}</th>${cast.map(([name])=>`<th>${esc(name)}</th>`).join('')}</tr></thead>
-        <tbody><tr><th scope="row">Total</th>${cast.map(([,n])=>`<td>${number(n)}</td>`).join('')}</tr>
-          ${sections.map((s,i)=>`<tr><th scope="row">${chapterLink(project,i,unit)}</th>
-            ${s.cast.map(n=>n?`<td style="--weight:${10+Math.round(24*Math.sqrt(n/peak))}%">${number(n)}</td>`:'<td>–</td>').join('')}</tr>`).join('')}
-        </tbody></table></div>`
-  }
-  return panel('Cast',esc(name)+' · '+plural(n,'mention'),explanation+body+(craft?sharedScenes(craft,{esc,note}):''))
-}
-
 function craft(state: InsightsState) {
   const {source,chapter,entries,day,sources}=state
   const work=sources.find(s=>s.source===source), project=work?.project
@@ -890,7 +905,7 @@ function craft(state: InsightsState) {
     ${source==='day'?`<label>Date<input type="date" data-change="date" value="${day}" max="${state.today}"></label>`:''}
   </div>`
   state.request={source,parts,project,unit,chapter}
-  return controls+'<div class="ins-report" aria-busy="true">'+loadingScreen('Checking the text…',true)+'</div>'
+  return controls+reportFrame()
 }
 
 function rhythmDetails(a: ProseAnalysis, includeChart: boolean) {
@@ -975,8 +990,12 @@ function orientation({time,tense}: ProseAnalysis) {
     </div>`)
 }
 
-function report(a: ProseAnalysis, {project,unit,chapter}: AnalysisRequest, today=iso(), panel=fold) {
+// Rates and averages say little about a few lines.
+const briefEntry=50
+function report(a: ProseAnalysis, {source,parts,project,unit,chapter}: AnalysisRequest, today=iso(), panel=fold) {
   if (!a.total || !a.readability) return empty('There’s no text to analyze here yet.')
+  const entry=source==='day'
+  if (entry && a.total<briefEntry) return note(plural(a.total,'word')+', '+number(a.unique)+' distinct. Entries of '+briefEntry+' words or more also show sentence rhythm, tone and word choice.')
   const multiple=project!==undefined && !chapter && a.sections.length>1
   const current=chapter ? project?.chapters.find(c=>c.id===chapter) : project?.chapters.length===1 ? project.chapters[0] : undefined
   const showTone=multiple && a.sections.some(s=>s.positive!==s.negative)
@@ -1005,12 +1024,14 @@ function report(a: ProseAnalysis, {project,unit,chapter}: AnalysisRequest, today
     (project && !chapter && a.craft?densityChart(a.craft.density,project,unit,{esc,note}):'')+
     (multiple?chapters(a.sections,project,unit,today,panel):'')+
     (project && a.craft?craftReport(a.craft,project,chapter,unit,{fold:panel,esc,note,decimal}):'')+
-    castList(a,project,unit,panel)+emotions(a)+rhythmDetails(a,showTone)+
-    (a.script?'':speechDetails(a))+styleFlags(a.flags)+reading(a.readability)+diction+voice+orientation(a)+excerpts+
+    (entry && a.craft?entryEchoes(a.craft,parts[0] ?? '',{fold:panel,esc,note,decimal}):'')+
+    (entry && !a.cast.length?'':castList(a,project,unit,i=>project?chapterLink(project,i,unit):'',{fold:panel,esc,note}))+emotions(a)+rhythmDetails(a,showTone)+
+    (a.script || entry && !a.quoted?'':speechDetails(a))+styleFlags(a.flags)+(entry && a.total<100?'':reading(a.readability))+diction+voice+orientation(a)+excerpts+
     note((a.script?'Dialogue leaves out names and directions.':'Wordhoard estimates dialogue by counting words in quotes.')+' Reading time assumes 220 words per minute.')
 }
 
-function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: AnalysisRequest, today: string) {
+const foldTitle=(details: Element)=>details.querySelector('summary strong')?.textContent ?? ''
+function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: AnalysisRequest, today: string, open?: Set<string>) {
   // Like Book's daily changes, the chapter tables can wait until opened.
   const panels: string[]=[]
   target.innerHTML=report(analysis,request,today,(title,summary,body)=>{
@@ -1018,9 +1039,11 @@ function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: Analy
     return fold(title,summary,`<template data-panel="${index}"></template>`)
   })
   for (const panel of target.querySelectorAll<HTMLElement>('[data-panel]')) {
-    panel.closest('details')?.addEventListener('toggle',()=>{
-      panel.outerHTML=panels[Number(panel.dataset.panel)] ?? ''
-    },{once:true})
+    const details=panel.closest('details'), fill=()=>{panel.outerHTML=panels[Number(panel.dataset.panel)] ?? ''}
+    if (details && open?.has(foldTitle(details))) {
+      details.open=true
+      fill()
+    } else details?.addEventListener('toggle',fill,{once:true})
   }
   if (analysis.craft && request.project && !request.chapter)
     bindDensity(target,analysis.craft.density,request.unit,request.project.kind)
@@ -1029,7 +1052,7 @@ function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: Analy
 // Shared rendering helpers and the views exercised by the tab benchmark.
 export {esc, decimal, note, fold, overview, habitPreview, habit, daily, craft, report}
 
-export function renderInsights(root: HTMLElement, {entries,projects,today,day,projectId,onDay,onChapter,journalHeaders,saveTarget}: InsightsOptions) {
+export function renderInsights(root: HTMLElement, {entries,projects,today,day,projectId,onDay,onChapter,journalHeaders,saveTarget,saveCast}: InsightsOptions) {
   const sources=writingSources(entries,projects,today)
   const preferred=sources.find(s=>s.parts.some(hasWords)) ?? sources[0]
   const selected=projectId && projects.has(projectId) ? projectId : undefined
@@ -1071,7 +1094,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       state.reports.set(key,analysis)
       if (!chapter && source!=='day') state.summaries.set(source,workSummary(analysis))
       display(analysis)
-    },()=>display(null),Boolean(project),queue,chapter?project?.chapters.findIndex(c=>c.id===chapter):undefined,project?.kind==='script')
+    },()=>display(null),Boolean(project) || source==='day',queue,chapter?project?.chapters.findIndex(c=>c.id===chapter):undefined,project?.kind==='script',project?.cast)
   }
   // Keep one worker active at a time. A tab change can cancel both the
   // current book and the remaining queue without replacing focused buttons.
@@ -1141,10 +1164,42 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       if (target && target.getBoundingClientRect().top<0) target.scrollIntoView({block:'center'})
     }
   }
+  // Count the names again after a correction, keeping the report open where
+  // the writer was reading it.
+  async function changeCast(project: Project, cast: CastEdit[]) {
+    const request=state.request
+    const saved=await saveCast?.(project,cast) ?? false
+    if (!request || state.request!==request || request.source!==project.id || !request.project) return saved
+    if (project.cast) request.project.cast=project.cast
+    else delete request.project.cast
+    for (const key of state.reports.keys()) if (key.startsWith(project.id+'|')) state.reports.delete(key)
+    const target=find('.ins-report')
+    target.setAttribute('aria-busy','true')
+    load(request,analysis=>{
+      if (state.request!==request || !root.contains(target)) return
+      if (analysis) {
+        const open=new Set([...target.querySelectorAll('details[open]')].map(foldTitle))
+        const place=()=>target.querySelector('[data-cast],[data-cast-changes]')?.closest('details')?.getBoundingClientRect().top
+        const before=place()
+        fillReport(target,analysis,request,state.today,open)
+        target.querySelector<HTMLElement>('[data-cast],[data-cast-changes]')?.focus({preventScroll:true})
+        const after=place()
+        if (before!==undefined && after!==undefined && after!==before) scrollBy(0,after-before)
+      }
+      target.setAttribute('aria-busy','false')
+    })
+    return saved
+  }
   el.addEventListener('click',event=>{
     if (!(event.target instanceof Element)) return
     const button=event.target.closest('button')
     if (!button || button.disabled) return
+    if (button.dataset.cast!==undefined || button.dataset.castChanges!==undefined) {
+      const project=projects.get(state.source), report=state.reports.get(state.source+'|'+state.chapter)
+      if (!project || !report) return
+      const save=(cast: CastEdit[])=>changeCast(project,cast)
+      return button.dataset.cast===undefined?editChanges(project,save,{esc}):editName(Number(button.dataset.cast),report,project,save,{esc,note})
+    }
     const {openChapter,offset,length,echo}=button.dataset
     if (openChapter) {
       if (offset===undefined) return onChapter(state.source,openChapter)
@@ -1177,10 +1232,6 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       state.tab='daily'
     } else if (action==='open' || action==='write') {
       return onDay(action==='write'?today:state.day)
-    } else if (action==='analyze') {
-      state.source='day'
-      state.chapter=''
-      state.tab='craft'
     } else if (action && isTab(action)) {
       state.tab=action
     } else if (action==='prev' || action==='next' || action==='now') {

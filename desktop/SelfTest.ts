@@ -102,6 +102,20 @@ async function runSelfTest(quick: boolean) {
         localStorage.removeItem(key)
         return saved === 'Příběh' && localStorage.getItem(key) === null
       }),
+      quick || check('typeset PDF', async () => {
+        // This file is compiled on its own, so describe the modules here.
+        interface Modules {
+          readBook(project: unknown): unknown
+          canvasDraw(): unknown
+          bookPdf(book: unknown, options: unknown): Promise<{pages: number, missing: number, file: Uint8Array}>
+        }
+        const parts = await Promise.all(['book-content', 'book-pdf', 'pdf'].map(name => import(`/js/${name}.js`) as Promise<Partial<Modules>>))
+        const {readBook, bookPdf, canvasDraw} = Object.assign({}, ...parts) as Modules
+        const load = async (path: string) => new Uint8Array(await (await fetch('/' + path)).arrayBuffer())
+        const {pages, missing, file} = await bookPdf(readBook({kind:'story', title:'Příběh', chapters:[{title:'', text:'Dvě *slova* a 春。'}]}),
+          {size:'a5', load, draw:canvasDraw()})
+        return pages === 1 && !missing && new TextDecoder().decode(file.subarray(0, 5)) === '%PDF-'
+      }),
       check('insights.js worker', () => worker('/js/insights.js', {parts: ['Two words.'], byChapter: true},
         data => data.total === 2)),
       check('stats-worker.js dated drafts', async () => worker('/js/stats-worker.js',

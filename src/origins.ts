@@ -4,6 +4,7 @@
 import type {Chapter,EditSelection,OriginKind,OriginRun,RunId,TextRanges,WordSet} from './types.ts'
 import {isList,isRecord,uuid} from './types.ts'
 import {searchText} from './search-text.ts'
+import {sameEnds} from './same-ends.ts'
 import {references,type Definitions} from './references.ts'
 
 export const rangeKeys=['typed','writing','importRanges'] as const
@@ -186,8 +187,8 @@ export function spliceRange(old:string,text:string,selection?:EditSelection,type
         text.startsWith(old.slice(0,a)) && text.endsWith(old.slice(b)))
       return {start:a,end:b,after:b+after-end}
   }
-  while(start<end && start<after && old[start]===text[start])start++
-  while(end>start && after>start && old[end-1]===text[after-1]){end--;after--}
+  const {head,tail}=sameEnds(old,text)
+  start=head;end-=tail;after-=tail
   // Related letters outside the BMP can share half a UTF-16 pair.
   // When no selection was available, always replace the whole letter.
   if(start<old.length && /[\uDC00-\uDFFF]/.test(old.charAt(start)))start--
@@ -296,8 +297,8 @@ function sourceOffsets(text:string){
 
 // Find provides the original LF offsets of every occurrence. A manuscript
 // preview can preserve mixed CRLF and LF line endings in the saved text.
-function replacements(source:Tracked,text:string,{matches,replacement}:EditSelection){
-  if(!matches?.length || replacement===undefined)return
+function replacements(source:Tracked,text:string,{matches,replacement=''}:EditSelection){
+  if(!matches?.length)return
   const old=source.text,out=new Builder()
   const offset=sourceOffsets(old)
   let from=0
@@ -305,8 +306,12 @@ function replacements(source:Tracked,text:string,{matches,replacement}:EditSelec
     const to=offset(match.start),end=offset(match.end)
     if(to<from || end<to || end>old.length || !text.startsWith(old.slice(from,to),out.length))return
     out.copy(source,from,to)
-    if(!text.startsWith(replacement,out.length))return
-    out.add(replacement.length,'pasted')
+    const next=match.replacement??replacement
+    if(!text.startsWith(next,out.length))return
+    // Another kind of quote mark doesn't make the words someone else's.
+    const kept=match.replacement===undefined?0:Math.min(next.length,end-to)
+    out.copy(source,to,to+kept)
+    out.add(next.length-kept,'pasted')
     from=end
   }
   out.copy(source,from)
@@ -413,13 +418,32 @@ export function uniqueSource(doc:Document,others:Iterable<Document>){
   setOrigins(doc,out.finish(doc.text))
 }
 
+// Every later deletion asks for each remembered passage again. Once a text
+// has turned out not to contain it, only what changed since then can.
+const missing=new WeakMap<Claim,string>()
+
 // Give a remembered passage its credit once nothing else holds it. The words
 // must still be there and still count as pasted.
 export function reclaim(claims:readonly {doc:Document,claim:Claim}[],all:Iterable<Document>){
   const taken=takenRanges(all),changed=new Set<Document>()
-  for(const {doc,claim:{text,kind,date,id,source}} of claims){
+  const edits=new Map<string,{text:string,start:number,after:number}>()
+  for(const {doc,claim} of claims){
+    const {text,kind,date,id,source}=claim
     const [key,first]=id,last=first+text.length,ranges=taken.get(key)
     if(ranges?.some(([a,b])=>a<last && b>first))continue
+    let from=0,to=doc.text.length
+    const without=missing.get(claim)
+    if(without!==undefined){
+      let edit=edits.get(without)
+      if(edit?.text!==doc.text)edits.set(without,edit={text:doc.text,...spliceRange(without,doc.text)})
+      from=Math.max(0,edit.start-text.length+1)
+      to=edit.after+text.length-1
+    }
+    if(!doc.text.slice(from,to).includes(text)){
+      missing.set(claim,doc.text)
+      continue
+    }
+    missing.delete(claim)
     for(let at=doc.text.indexOf(text);at>=0;at=doc.text.indexOf(text,at+1)){
       const prior=tracked(doc),end=at+text.length
       if(prior.origins.some(run=>run[0]<end && run[1]>at && run[2]!=='pasted'))continue
@@ -481,7 +505,7 @@ export function transform(doc:Document,text:string,kind:OriginKind,date?:string,
   if(selection?.restore)return tracked({...selection.restore,text})
   if(type==='insertLink' || type.startsWith('format'))return rewrap(prior,text,definitions)
   const before=text.includes('\r')?tracked(doc):prior
-  if(selection?.matches?.length && selection.replacement!==undefined){
+  if(selection?.matches?.length && (selection.replacement!==undefined || selection.matches[0]?.replacement!==undefined)){
     const result=replacements(before,text,selection)??visibleOrigins(before,text,definitions,selection.matches,selection.replacement)
     if(result)return result
   }
@@ -625,10 +649,17 @@ export function projected(doc:Document,date?:string,definitions?:Definitions,ban
   const runs=source.origins
   if(!runs.some(r=>r[3]))return result
   const {text,sourceRange}=searchText(source.text,definitions)
-  for(const match of text.matchAll(wordPattern)){
+  const verbatim=text===source.text,pattern=new RegExp(wordPattern)
+  for(let match=pattern.exec(text);match;match=pattern.exec(text)){
     const word=match[0],span=sourceRange(match.index,match.index+word.length)
     const start=offset(span.start),end=offset(span.end)
     const index=indexAt(runs,start),first=runs[index]
+    // Imported and pasted text earns nothing. Go on at the line where it
+    // ends, because a word can't begin on an earlier one.
+    if(verbatim && first && !first[3] && !dated(first[2])){
+      pattern.lastIndex=Math.max(pattern.lastIndex,text.lastIndexOf('\n',first[1]-1)+1)
+      continue
+    }
     // Unmappable or overlapping prose has no reliable address. Leave it
     // unclaimed so a later token can still be saved at its actual offset.
     if(!first || end<=start || end>source.text.length || start<(tokens.at(-1)??0))continue

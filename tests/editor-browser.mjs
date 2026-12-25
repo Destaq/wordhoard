@@ -79,7 +79,8 @@ for (const mark of ['**', '*', '~~']) test('typing after a multiline ' + mark + 
   await type('A ' + mark + 'bold')
   await key('Enter')
   await type('word' + mark + ' here')
-  assert.equal(await read(), 'A ' + mark + 'bold\nword' + mark + ' here')
+  // Return carries the style over, and each line gets its own markers.
+  assert.equal(await read(), 'A ' + mark + 'bold' + mark + '\n' + mark + 'word' + mark + ' here')
 })
 
 test('replace just the first displayed line of multiline emphasis', async () => {
@@ -120,6 +121,17 @@ for (const [name, back] of Object.entries(routes)) test('resume typing after ' +
   assert.equal(await read(), 'This is the end here.')
 })
 
+for (const [source, at, keys, expected] of [
+  ['A ==big *lamp*== burned', 13, ['!', 'Delete', 't'], 'A big lamp!tburned'],
+  ['A *lamp* burned', 0, [mod + 'b', mod + 'Shift+h', '.', 'Delete', 'Space'], '.  lamp burned'],
+  ['A *lamp* burned', 7, [mod + 'Shift+h', ',', 'ArrowRight', '!', 'Backspace', 'Backspace', 't'], 'A lamp,tburned'],
+]) test('typing after a deletion writes punctuation once: ' + keys.join(' '), async () => {
+  await open(source)
+  await page.locator('#editor').evaluate((ed, at) => ed.setSelectionRange(at), at)
+  for (const k of keys) await key(k)
+  assert.equal(await page.locator('#editor').evaluate(ed => [...ed.children].map(line => line.textContent).join('\n').replaceAll('\u00a0', ' ')), expected)
+})
+
 test('saving an entry title preserves a selection inside the entry', async () => {
   await open('This is the end.')
   await key('ArrowLeft')
@@ -132,13 +144,150 @@ test('saving an entry title preserves a selection inside the entry', async () =>
   assert.equal(await read(), 'This is the start.')
 })
 
-test('dismissing Find on a match still selects that match', async () => {
+test('typing after Find goes on after the match and never replaces it', async () => {
   await open('This is the end.')
   await key(mod + 'f')
   await page.fill('#find-query', 'end')
   await key('Escape')
-  await type('start')
-  assert.equal(await read(), 'This is the start.')
+  await type(' at last')
+  assert.equal(await read(), 'This is the end at last.')
+})
+
+// The ranges marked on the page, as text, and how many of them are on screen.
+const marks = () => page.evaluate(() => {
+  const ranges = [...CSS.highlights.get('found') ?? []].map(mark => {
+    const range = document.createRange()
+    range.setStart(mark.startContainer, mark.startOffset)
+    range.setEnd(mark.endContainer, mark.endOffset)
+    return range
+  })
+  const seen = ranges.filter(range => { const {top, bottom} = range.getBoundingClientRect(); return bottom > 0 && top < innerHeight })
+  return {words:ranges.map(String), seen:seen.length, match:[...CSS.highlights.get('match') ?? []].map(String)}
+})
+const frame = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => setTimeout(done))))
+test('Find marks all its matches while it is open, and leaves nothing behind', async () => {
+  await open('The bus left us.\n\n> Trust **us**, famo**us** Ursula.\n\nNobody else came.')
+  await page.evaluate(() => document.fonts.ready)
+  const text = page.locator('#editor')
+  const picture = async () => {
+    await page.mouse.move(0, 0)
+    await text.evaluate(ed => { ed.focus(); ed.setSelectionRange(ed.value.length); ed.blur() })
+    return text.screenshot({animations:'disabled', style:'#toast{display:none}'})
+  }
+  const before = await picture()
+  await page.focus('#editor')
+  await key(mod + 'f')
+  await page.fill('#find-query', 'us')
+  await frame()
+  assert.equal(await page.textContent('#find-count'), '1 of 5')
+  assert.deepEqual(await marks(), {words:Array(5).fill('us'), seen:5, match:['us']})
+  await page.check('#find-word')
+  await frame()
+  assert.deepEqual((await marks()).words, ['us', 'us'])
+  await page.uncheck('#find-word')
+  // Type a match and take it back.
+  await page.locator('#editor .ln').last().click()
+  await key('End')
+  await type(' Not us.')
+  await page.waitForFunction(() => document.querySelector('#find-count').textContent.endsWith('of 6'))
+  await frame()
+  assert.equal((await marks()).words.length, 6)
+  await key(mod + 'z')
+  await page.waitForFunction(() => document.querySelector('#find-count').textContent.endsWith('of 5'))
+  // Before the next search, the marks after the caret move along with their words.
+  await page.evaluate(() => {
+    const ed = document.querySelector('#editor')
+    ed.setSelectionRange(0)
+    ed.addEventListener('input', () => requestAnimationFrame(() => {
+      window.typed = [...CSS.highlights.get('found')].map(mark =>
+        mark.startContainer.data?.slice(mark.startOffset, mark.endOffset))
+    }), {once:true})
+  })
+  await type('A')
+  await page.waitForFunction(() => window.typed)
+  assert.deepEqual(await page.evaluate(() => window.typed), Array(5).fill('us'))
+  await page.waitForFunction(() => document.querySelector('#find-count').textContent.endsWith('of 5'))
+  await key(mod + 'z')
+  await page.waitForFunction(() => document.querySelector('#editor').value.startsWith('The') && document.querySelector('#find-count').textContent.endsWith('of 5'))
+  await frame()
+  assert.equal((await marks()).words.length, 5)
+  await key('Escape')
+  assert.deepEqual(await marks(), {words:[], seen:0, match:[]})
+  assert.ok((await picture()).equals(before), 'the text looks as it did before Find')
+  assert.deepEqual(errors, [])
+})
+
+test('marks of Find are not in the copied text, the saved entry or a printed page', async () => {
+  const source = 'The **dusty** road.\n\nMore dust.'
+  await open(source)
+  // A past day prints the page itself.
+  await page.evaluate(() => {
+    const paper = document.createElement('p')
+    paper.id = 'paper'
+    paper.style.cssText = 'position:fixed;inset:0 auto auto 0;z-index:9;margin:0;padding:9px;background:white'
+    paper.textContent = 'dust'
+    document.body.append(paper)
+  })
+  const paper = page.locator('#paper')
+  await page.emulateMedia({media:'print'})
+  const plain = await paper.screenshot()
+  await page.emulateMedia({media:'screen'})
+  await page.focus('#editor')
+  await key(mod + 'f')
+  await page.fill('#find-query', 'dust')
+  await frame()
+  assert.equal((await marks()).words.length, 2)
+  await page.evaluate(() => {
+    const range = document.createRange()
+    range.selectNodeContents(document.querySelector('#paper'))
+    CSS.highlights.get('found').add(range)
+    CSS.highlights.get('match').add(range)
+  })
+  assert.ok(!(await paper.screenshot()).equals(plain), 'marked on the screen')
+  await page.emulateMedia({media:'print'})
+  assert.ok((await paper.screenshot()).equals(plain), 'not on paper')
+  await page.emulateMedia({media:'screen'})
+  const copy = await page.evaluate(() => {
+    const ed = document.querySelector('#editor'), clip = new DataTransfer()
+    ed.focus()
+    ed.setSelectionRange(0, ed.value.length)
+    ed.dispatchEvent(new ClipboardEvent('copy', {clipboardData:clip, bubbles:true, cancelable:true}))
+    return {markdown:JSON.parse(clip.getData('application/x-wordhoard')).markdown, plain:clip.getData('text/plain'), html:clip.getData('text/html')}
+  })
+  assert.deepEqual([copy.markdown, copy.plain], [source, 'The dusty road.\n\nMore dust.'])
+  assert.doesNotMatch(copy.html, /found|match|background/)
+  await page.evaluate(() => { document.querySelector('#editor').setSelectionRange(0) })
+  await type('A ')
+  assert.ok(await flush())
+  assert.equal(entries[0].text, 'A ' + source)
+  await key('Escape')
+  assert.deepEqual(errors, [])
+})
+
+test('Find keeps the marks near the screen in a long chapter', async () => {
+  await open(Array.from({length:3000}, (_, i) => 'Another evening ' + i + ' by the sea.').join('\n\n'))
+  await page.evaluate(() => { document.querySelector('#editor').setSelectionRange(0) })
+  await key(mod + 'f')
+  await page.fill('#find-query', 'e')
+  await frame()
+  for (const move of [() => {}, () => scrollBy(0, 5000), () => scrollBy(0, 400), () => scrollBy(0, -90), () => scrollTo(0, document.body.scrollHeight)]) {
+    await page.evaluate(move)
+    await frame()
+    await frame()
+    const {words, seen} = await marks()
+    // Each line on the screen has the letter seven times.
+    const lines = await page.locator('#editor .ln').evaluateAll(all => all.filter(line => {
+      const range = document.createRange()
+      range.selectNodeContents(line)
+      const {top, bottom} = range.getBoundingClientRect()
+      return line.textContent && bottom > 0 && top < innerHeight
+    }).map(line => line.textContent.match(/e/gi).length))
+    assert.equal(seen, lines.reduce((sum, n) => sum + n, 0))
+    assert.ok(words.length < 1500, String(words.length))
+  }
+  await key('Escape')
+  assert.deepEqual((await marks()).words, [])
+  assert.deepEqual(errors, [])
 })
 
 test('a click in the editor still places the caret', async () => {

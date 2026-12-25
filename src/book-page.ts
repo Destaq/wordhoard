@@ -1,15 +1,30 @@
 import { chapterCopy, type ChapterCopy, type Editor } from './editor.ts'
 import { bookDefinitions } from './references.ts'
 import { unitOf, unitTitle } from './scenes.ts'
+import { breakMark } from './markdown.ts'
 import type { Chapter, Project } from './types.ts'
 
 // A manuscript reads as one page. The chapter being written is the only
 // editor. The rest are still copies in the same type, and a click turns one
 // into the editor, so saving, credit and undo only ever deal with a chapter.
 // y holds the clicked line in place. near scrolls only as far as it must.
-export interface Place { chapter: string, pos: number, y?: number, near?: boolean }
+// scene puts pos where the outline puts the start of a scene.
+export interface Place { chapter: string, pos: number, y?: number, near?: boolean, scene?: boolean }
 interface Section { el: HTMLElement, title: HTMLButtonElement, copy?: ChapterCopy, key?: string }
 
+// The last of these places down the page that starts at or above y. Halving
+// the list measures a handful of them, however long the book is.
+function lastAbove(count: number, top: (i: number) => number | undefined, y: number) {
+  let low = 0, high = count - 1
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if ((top(middle) ?? Infinity) <= y) low = middle
+    else high = middle - 1
+  }
+  return low
+}
+
+export type BookPage = ReturnType<typeof bookPage>
 export function bookPage(open: (place: Place) => void) {
   const root = document.createElement('div')
   root.className = 'book'
@@ -27,12 +42,19 @@ export function bookPage(open: (place: Place) => void) {
 
   // WebKit doesn't anchor scrolling. Hold the line being written in place
   // while the page changes above it.
+  // The window scrolls by whole pixels, so make up for the last fraction, or
+  // it would drift by a line while a long book fills in.
+  let owed = 0
   function steady(change: () => void) {
-    const top = live?.isConnected ? live.getBoundingClientRect().top : undefined
+    const top = live?.isConnected ? live.getBoundingClientRect().top - owed : undefined
     change()
     if (top === undefined || !live?.isConnected) return
     const moved = live.getBoundingClientRect().top - top
-    if (moved) window.scrollBy(0, moved)
+    owed = 0
+    if (!moved) return
+    window.scrollBy(0, moved)
+    const left = live.getBoundingClientRect().top - top
+    owed = Math.abs(left) < 1 ? left : 0
   }
 
   function fill(chapter: Chapter) {
@@ -113,6 +135,10 @@ export function bookPage(open: (place: Place) => void) {
         if (editor.parentElement !== s.el) s.el.append(...extras, editor)
       }
     }
+    // The style sheet draws this over each break. The text stays as typed.
+    const mark = next.kind === 'script' ? undefined : breakMark('', next)
+    root.classList.toggle('marked', mark !== undefined)
+    root.style.setProperty('--scene', '"' + (mark ?? '').replace(/["\\]/g, '\\$&') + '"')
     root.classList.toggle('single', next.chapters.length === 1 && !chapter.title)
     more.textContent = 'New ' + unitOf(next)
     root.append(more)
@@ -154,7 +180,16 @@ export function bookPage(open: (place: Place) => void) {
   })
 
   return {
-    root, show, steady,
+    root, show, steady, open,
+    // The chapter at a height in the window, and which of its scenes, given
+    // the lines they start on. A chapter not drawn yet has only its title.
+    at(y: number, starts: (chapter: Chapter) => readonly number[]) {
+      const chapters = project?.chapters ?? []
+      const chapter = chapters[lastAbove(chapters.length, i => sections.get(chapters[i]?.id ?? '')?.el.getBoundingClientRect().top, y)]
+      if (!chapter) return
+      const text = chapter.id === liveId ? live : sections.get(chapter.id)?.copy?.el, lines = starts(chapter)
+      return {chapter, scene: lastAbove(lines.length, i => text?.children[lines[i] ?? 0]?.getBoundingClientRect().top, y)}
+    },
     // The space under a chapter belongs to that chapter. A click there goes
     // on from its last word, and one just under a title starts at the top.
     space(y: number) {

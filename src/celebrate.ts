@@ -63,7 +63,11 @@ export function celebrate(badges: Badge[], open: () => void) {
     setTimeout(() => card.remove(), 260);
   };
   const wait = () => { clearTimeout(timer); timer = setTimeout(close, SHOWN); };
-  $('.earned-close', card).onclick = close;
+  // The button goes with the card, so the next words would go nowhere.
+  $('.earned-close', card).onclick = () => {
+    close();
+    (document.querySelector<HTMLElement>('#editor') ?? $('#main')).focus({preventScroll:true});
+  };
   $('[data-see]', card).onclick = () => { close(); open(); };
   card.addEventListener('pointerenter', () => clearTimeout(timer));
   card.addEventListener('pointerleave', wait);

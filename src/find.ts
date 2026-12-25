@@ -4,29 +4,46 @@ import type { Chapter, Project } from './types.ts'
 import { $, escape, icon, modal, popup, tell } from './ui.ts'
 import { number, plural } from './journal.ts'
 import { searchText } from './search-text.ts'
+import { clearMatch, markMatches, readerRange } from './highlight.ts'
 import { chapterError } from './transfer.ts'
-import { findMatches, manuscriptChanges, replacementEdit, type FindOptions, type Match } from './find-text.ts'
+import { appleKeyboard } from './shortcuts.ts'
+import { context } from './search-all.ts'
+import { quoteStyle } from './quotes.ts'
+import { findMatches, manuscriptChanges, quoteChanges, replacementEdit, type ChapterChanges, type FindOptions, type Match } from './find-text.ts'
 
-interface Replacement { matches: readonly Match[], replacement: string }
-interface Actions {
+interface Replacement { matches: readonly Match[], replacement?: string }
+export interface Actions {
   replace(text: string, caret: number, current: () => boolean, plan: Replacement): Promise<void>
   replaceBook(changes: Map<string, string>, current: () => boolean, plan: ReadonlyMap<string, Replacement>): void
   chapterName(project: Project, chapter: Chapter): string
+  found?(pos: number): void
 }
 interface Writer { editor: Editor, project?: Project, actions: Actions }
 export interface ReaderDraft { article: HTMLElement, view: ReturnType<typeof searchText> }
 type Reveal = (start?: number, end?: number, draft?: ReaderDraft) => void
 
-function preview(project: Project, actions: Actions, query: string, replacement: string, options: FindOptions) {
+export function previewReplacement(project: Project, actions: Actions, query: string, replacement: string, options: FindOptions) {
   const changes = manuscriptChanges(project, query, replacement, options)
+  if (!changes.length) return popup('Replace in manuscript', '<p>No changes in this manuscript.</p>')
+  preview('Replace in manuscript', count => plural(count, 'change'), actions, changes, project, undefined, replacement)
+}
+
+// One kind of quotes in the whole manuscript, or in the open journal entry.
+export function previewQuotes(editor: Editor, project: Project | undefined, actions: Actions) {
+  const title = 'Make quotes consistent', kind = quoteStyle() === 'straight' ? 'straight' : 'curly'
+  const changes = quoteChanges(project ?? {chapters:[{id:'', title:'', text:editor.value}]})
+  if (!changes.length) return popup(title, `<p>All your quotes are already ${kind}.</p>`)
+  preview(title, count => `${plural(count, 'quote')} will become ${kind}`, actions, changes, project, editor)
+}
+
+function preview(title: string, summary: (count: number) => string, actions: Actions, changes: ChapterChanges[],
+    project?: Project, editor?: Editor, replacement?: string) {
   const count = changes.reduce((n, c) => n + c.matches.length, 0)
-  if (!count) return popup('Replace in manuscript', '<p>No changes in this manuscript.</p>')
-  const drafts = project.chapters.map(({id, text}) => ({id, text}))
-  const term = unitOf(project)
+  const drafts = project?.chapters.map(({id, text}) => ({id, text})) ?? [], draft = editor?.value
   const size = 50
   let start = 0
-  popup('Replace in manuscript', `
-    <p>${plural(count, 'change')} in ${plural(changes.length, term)} of “${escape(project.title)}”. You can undo this in Version history.</p>
+  popup(title, `
+    <p>${summary(count)}${project ? ` in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history` : ''}.</p>
     <div class="actions" ${count <= size ? 'hidden' : ''}>
       <button type="button" class="btn" id="changes-prev">Previous</button>
       <span id="changes-count" role="status"></span>
@@ -46,12 +63,11 @@ function preview(project: Project, actions: Actions, query: string, replacement:
       const a = Math.max(0, start - i), b = Math.min(matches.length, end - i)
       i += matches.length
       if (a >= b) continue
-      html += '<h3>' + escape(actions.chapterName(project, chapter)) + '</h3><ol start="' + (a + 1) + '">'
-      for (const {from, to} of matches.slice(a, b)) {
-        const before = visible.slice(Math.max(0, from - 55), from).split('\n').at(-1)
-        const after = visible.slice(to, to + 55).split('\n')[0]
-        html += '<li>' + escape(before) + '<del>' + escape(visible.slice(from, to)) + '</del>' +
-          (replacement ? ' → <ins>' + escape(replacement) + '</ins>' : '') + escape(after) + '</li>'
+      html += (project ? '<h3>' + escape(actions.chapterName(project, chapter)) + '</h3>' : '') + '<ol start="' + (a + 1) + '">'
+      for (const found of matches.slice(a, b)) {
+        const {before, match, after} = context(visible, found), next = found.replacement ?? replacement
+        html += '<li>' + escape(before) + '<del>' + escape(match) + '</del>' +
+          (next ? ' → <ins>' + escape(next) + '</ins>' : '') + escape(after) + '</li>'
       }
       html += '</ol>'
     }
@@ -65,15 +81,23 @@ function preview(project: Project, actions: Actions, query: string, replacement:
   next.onclick = () => { start += size; render(); if (next.disabled) prev.focus() }
   function current() {
     if (!modal.open || !list.isConnected) return false
-    if (project.chapters.length !== drafts.length ||
-        project.chapters.some((c, i) => c.id !== drafts[i]?.id || c.text !== drafts[i]?.text)) {
-      $('#change-status').textContent = 'The manuscript changed. Close this preview and open a new one.'
+    if (project ? (project.chapters.length !== drafts.length ||
+        project.chapters.some((c, i) => c.id !== drafts[i]?.id || c.text !== drafts[i]?.text)) : editor?.value !== draft) {
+      $('#change-status').textContent = 'The ' + (project ? 'manuscript' : 'entry') + ' changed. Close this preview and open a new one.'
       return false
     }
     return true
   }
   $('#changes-apply').onclick = () => {
     if (!current()) return
+    const [first] = changes
+    if (!project && editor && first) {
+      return void actions.replace(first.text, editor.selectionStart, current, {matches:first.matches, replacement}).then(() => {
+        if (editor.value !== first.text || !list.isConnected) return
+        modal.close()
+        editor.focus()
+      })
+    }
     const plan = new Map(changes.map(c => [c.chapter.id, {matches:c.matches, replacement}]))
     actions.replaceBook(new Map(changes.map(c => [c.chapter.id, c.text])), current, plan)
   }
@@ -81,10 +105,20 @@ function preview(project: Project, actions: Actions, query: string, replacement:
   list.focus()
 }
 
-let current: {focus(replacing: boolean): void, refreshPast?: () => void, dispose(): void} | undefined
+// The words and options in the open Find bar.
+export const findQuery = () => current?.query()
+// The words selected on the page, as the reader sees them.
+export function selectedProse({selectionStart: start, selectionEnd: end}: Editor, view: ReturnType<typeof searchText>, limit = 4096) {
+  if (end <= start || end - start > limit) return ''
+  const text = view.text.slice(view.visibleOffset(start), view.visibleOffset(end))
+  return text.includes('\n') ? '' : text
+}
+
+let current: {focus(replacing: boolean): void, query(): FindOptions & {query: string}, refreshPast?: () => void, dispose(): void} | undefined
 export function closeFind() {
   current?.dispose()
   current = undefined
+  clearMatch()
 }
 export function openFind(editor: Editor, project: Project | undefined, replacing: boolean, actions: Actions) {
   if (current) return current.focus(replacing)
@@ -99,7 +133,9 @@ export function openPastFind(source: string, reveal: Reveal, drafts?: () => Read
 }
 
 function show(source: string, reveal: Reveal, replacing: boolean, writer?: Writer, drafts?: () => ReaderDraft[]) {
-  const editor = writer?.editor
+  // A word can still be in another scene of the same page.
+  const none = writer?.project && writer.project.chapters.length > 1 ? 'None in this ' + unitOf(writer.project) : 'No matches'
+  const editor = writer?.editor, whole = writer?.project ? 'manuscript' : 'journal'
   const bar = document.createElement('section')
   bar.id = 'document-find'
   bar.setAttribute('role', 'search')
@@ -113,7 +149,8 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     <div class="find-options">
       <label><input type="checkbox" id="find-case">Match case</label>
       <label><input type="checkbox" id="find-word">Whole word</label>
-      <button type="button" class="text-btn" id="find-toggle" aria-controls="find-replace" ${editor ? '' : 'hidden'}>Replace ${icon('chevron-down')}</button>
+      <span><button type="button" class="text-btn" id="find-all" data-action="search-all" title="Search the whole ${whole} (${appleKeyboard() ? '⌘' : 'Ctrl'} Shift F)">Search ${whole}</button>
+      <button type="button" class="text-btn" id="find-toggle" aria-controls="find-replace" ${editor ? '' : 'hidden'}>Replace ${icon('chevron-down')}</button></span>
     </div>
     <button type="button" class="ib" id="find-close" aria-label="Close find" title="Close find (Esc)">${icon('x')}</button>
     <div id="find-replace" hidden>
@@ -124,6 +161,9 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     </div>`
   const target = editor ?? $('#main > .prose')
   target.before(bar)
+  // However the bar leaves the page, the search and its mark end with it.
+  const watcher = new MutationObserver(() => { if (!bar.isConnected) closeFind() })
+  for (let el = bar.parentElement; el; el = el.parentElement) watcher.observe(el, {childList:true})
   const input = (id: string) => $<HTMLInputElement>(id, bar)
   const button = (id: string) => $<HTMLButtonElement>(id, bar)
   const query = input('#find-query'), replacement = input('#find-with')
@@ -133,17 +173,33 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
   const options = () => ({caseSensitive:input('#find-case').checked, wholeWord:input('#find-word').checked})
   let view = searchText(source, editor?.definitions)
   let matches: (Match & {draft?: ReaderDraft})[] = [], index = 0, saving = false, timer: number | undefined
+  // Whether the writer has gone back to the text since the last search.
+  let writing = false
+
+  // The page may already have a newer text than the matches.
+  const marks = markMatches(target)
+  const markable = editor ? () => editor.value === source : () => true
+  function rangeAt(i: number) {
+    const match = matches[i]
+    if (!match || !markable()) return
+    if (editor) return editor.rangeAt(match.start, match.end)
+    const draft = match.draft ?? {article:target, view}
+    return readerRange(draft.article, draft.view.text, match.from, match.to)
+  }
 
   function display(scroll = true) {
     const match = matches[index]
-    $('#find-count', bar).textContent = match ? number(index + 1) + ' of ' + number(matches.length) : query.value ? 'No matches' : ''
+    marks.step(index)
+    $('#find-count', bar).textContent = match ? number(index + 1) + ' of ' + number(matches.length) : query.value ? none : ''
     prev.disabled = next.disabled = one.disabled = all.disabled = !match || saving
     book.disabled = !query.value || saving
     reveal(match?.start, match?.end, match?.draft ?? (editor ? undefined : {article:target, view}))
+    if (scroll) writing = false
     if (editor && match && scroll) {
       const rect = editor.caretRect(match.start)
       const top = bar.getBoundingClientRect().bottom + 10, bottom = window.innerHeight - $('#dock').offsetHeight - 12
       if (rect.top < top || rect.bottom > bottom) window.scrollBy(0, rect.top - (bar.offsetHeight + bottom) / 2)
+      writer?.actions.found?.(match.start)
     }
   }
   function syncView() {
@@ -164,6 +220,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
       matches = [...expanded, ...matches]
     }
     index = Math.max(0, matches.findIndex(m => m.start >= at))
+    marks.show(matches.length, rangeAt)
     display(scroll)
   }
   function move(delta: number) {
@@ -178,23 +235,23 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
   function focus(show: boolean) {
     toggleReplace(show || !panel.hidden)
     syncView()
-    const start = editor?.selectionStart ?? 0, end = editor?.selectionEnd ?? 0
-    if (end > start && end - start <= query.maxLength) {
-      const selection = view.text.slice(view.visibleOffset(start), view.visibleOffset(end))
-      if (selection && !selection.includes('\n')) query.value = selection
-    }
+    const selection = editor && selectedProse(editor, view, query.maxLength)
+    if (selection) query.value = selection
     query.focus()
     query.select()
     refresh()
   }
   function dismiss() {
-    const match = bar.contains(document.activeElement) && matches[index]
+    const match = !writing && matches[index]
     const fallback = target.hidden ? drafts?.()[0]?.article : target
     const destination = matches[index]?.draft?.article ?? fallback ?? target
     closeFind()
     if (!editor) destination.tabIndex = -1
+    // Go on writing after the word found. Selected, it would still look marked
+    // and the next key would replace it. WebKit scrolls to the caret it finds
+    // on focus, so put it there first.
+    if (editor && match && editor.value === source) editor.setSelectionRange(match.end)
     destination.focus({preventScroll:true})
-    if (editor && match && editor.value === source) editor.setSelectionRange(match.start, match.end)
   }
   async function replace(every: boolean) {
     const match = matches[index]
@@ -233,12 +290,14 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     // A replacement changes the editor before its save settles. Escape
     // must never select the old range while that request is in flight.
     matches = []
+    marks.hold()
     $('#find-count', bar).textContent = ''
     prev.disabled = next.disabled = one.disabled = all.disabled = true
     clearTimeout(timer)
     if (saving) return
     timer = window.setTimeout(() => refresh(false), 180)
   }
+  function wrote() { writing = true }
   function escapeKey(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.isComposing || modal.open || document.querySelector('.outline:modal')) return
     e.preventDefault()
@@ -246,6 +305,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     dismiss()
   }
   document.addEventListener('keydown', escapeKey, true)
+  editor?.addEventListener('focus', wrote)
   editor?.addEventListener('input', edited)
   query.oninput = () => refresh()
   input('#find-case').onchange = input('#find-word').onchange = () => refresh()
@@ -261,7 +321,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
   all.onclick = () => replace(true)
   book.onclick = () => {
     if (!writer?.project || saving || editor?.readOnly) return
-    try { preview(writer.project, writer.actions, query.value, replacement.value, options()) }
+    try { previewReplacement(writer.project, writer.actions, query.value, replacement.value, options()) }
     catch (error) { tell(error instanceof Error ? error.message : 'Couldn’t preview these changes.') }
   }
   bar.onkeydown = e => {
@@ -271,10 +331,13 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     if (e.target === replacement) void replace(false)
     else move(e.shiftKey ? -1 : 1)
   }
-  current = {focus, refreshPast:drafts ? refresh : undefined, dispose() {
+  current = {focus, query:() => ({query:query.value, ...options()}), refreshPast:drafts ? refresh : undefined, dispose() {
     clearTimeout(timer)
+    watcher.disconnect()
+    marks.clear()
     document.removeEventListener('keydown', escapeKey, true)
     editor?.removeEventListener('input', edited)
+    editor?.removeEventListener('focus', wrote)
     reveal()
     bar.remove()
   }}

@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict'
 import test, {type TestContext} from 'node:test'
 import {badgeWritten,blankEntry,closeEntry,dailyCount,iso,placeholder,shift} from '../src/journal.ts'
-import {parseProjects} from '../src/transfer.ts'
+import {prepareScript,prepareSubmission} from '../src/docx.ts'
+import {exportPassage,markedChapters} from '../src/scenes.ts'
+import {readFountain} from '../src/script.ts'
+import {parseFile,parseProjects} from '../src/transfer.ts'
 import type {Entry,ImportBatch,Project,ProjectUpdate} from '../src/types.ts'
 import purify from '../src/vendor/purify.es.mts'
 
@@ -64,7 +67,7 @@ class Control extends EventTarget {
   }
 }
 
-const modal=new Control(), formBody=new Control()
+const modal=new Control(), formBody=new Control(), textChoice=Object.assign(new Control(),{onclick(){}})
 const journalId=crypto.randomUUID()
 const opening='Opening words.\n\n'
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0))
@@ -113,6 +116,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
       if(selector==='#toast')return toast
       if(selector==='#tool-prompt-list')return prompts
       if(selector==='#source')return source
+      if(selector==='#export-txt')return textChoice
       return selector==='#results'?results:selector==='#goal'?goal:selector==='#change-status'?status:selector==='#file'?file:selector==='#import-result'?progress:selector==='#main'?main:selector==='#modal'?modal:selector==='#title'?title:
         selector==='#editor'?(editor.id?editor:null):new Control()
     },
@@ -725,6 +729,16 @@ for(const offline of [false,true]){
     assert.deepEqual(w.books.get(book.id)?.chapters.map(c=>c.text),[next.text,w.chapter.text])
   })
 }
+
+test('a remembered place inside an emoji moves in front of it',async t=>{
+  const w=await writer(t), chapter=w.store.projects.get(w.book.id)?.chapters[0]
+  assert.ok(chapter)
+  chapter.text='Tom 😀 left.'
+  localStorage.setItem('ink:cursor-'+chapter.id,'5')
+  await w.click('open',{id:w.book.id})
+  w.editor.insertText('\n')
+  assert.equal(w.editor.value,'Tom \n😀 left.')
+})
 
 test('a conflict can be rechecked in place and the saved version opened with a draft copy',async t=>{
   const w=await writer(t)
@@ -1783,10 +1797,19 @@ test('a split on a blank day is visible, and a journal import can fill that day'
   const text='Journal entry '.repeat(30)
   w.file.files=[new File([text],'draft.md')]
   await w.file.onchange()
-  assert.match(w.progress.innerHTML,/Already in your Library · 0/)
+  assert.match(w.progress.innerHTML,/60 words and no date in its name[^]*data-action="import-draft"[^]*data-action="do-import"/)
+  w.file.files=[new File([text],w.day.date+'.md')]
+  await w.file.onchange()
+  assert.match(w.progress.innerHTML,/1 journal day \([^]*Already in your Library · 0/)
+  w.file.files=[new File([text],'draft.md')]
+  await w.file.onchange()
   await w.click('do-import')
   assert.match(w.status.innerHTML,/Imported 1 journal day/)
   assert.equal(w.store.entryFor().text,text)
+  // A second file has nowhere to go in a day that already has writing.
+  await w.file.onchange()
+  assert.match(w.progress.innerHTML,/Today already has a journal entry/)
+  assert.doesNotMatch(w.progress.innerHTML,/do-import/)
   assert.equal(w.store.entryFor().goal,50)
   assert.equal(w.store.entryFor().completedAt,null)
   assert.equal(dailyCount(w.store.entryFor()),0)
@@ -1896,9 +1919,33 @@ test('journal and monthly text exports read another tab’s edits without changi
     const text='Written in a different tab · '+action
     w.days.set(w.day.date,{...w.day,revision:2,text})
     await w.click(action)
+    textChoice.onclick()
     assert.ok((await w.state.backup?.text())?.endsWith(text))
     assert.equal(w.store.entryFor().text,w.day.text)
   }
+})
+
+test('a hidden NUL from an old paste never stops an export from being imported again',async t=>{
+  const w=await writer(t)
+  w.days.set(w.day.date,{...w.day,revision:2,text:'pasted\0words'})
+  await w.click('all-text')
+  textChoice.onclick()
+  assert.equal(parseFile('journal.txt',await w.state.backup?.text()??'')[0]?.text,'pastedwords')
+  const text='pasted\0words <!-- here', chapters=[{title:'',text}]
+  const book=prepareSubmission({kind:'book',title:'Fog',chapters})
+  assert.equal(markedChapters(book.markdown)?.[0]?.text,'pastedwords <!-- here')
+  assert.equal(parseFile('page.md',exportPassage(text))[0]?.text,'pastedwords <!-- here')
+  const script=prepareScript({kind:'script',title:'Fog',chapters:[{title:'',text:'He wa\0lks.'}]})
+  assert.match(readFountain(script.fountain()).text,/He walks\./)
+})
+
+test('a day downloaded as Markdown keeps the title the writer gave it',async t=>{
+  const w=await writer(t)
+  await w.click('export-one')
+  assert.equal(await w.state.backup?.text(),'Private journal')
+  w.days.set(w.day.date,{...w.day,title:'The funeral',revision:2})
+  await w.click('export-one')
+  assert.equal(await w.state.backup?.text(),'# The funeral\n\nPrivate journal')
 })
 
 test('a future-dated backup asks once and restores all dates together',async t=>{

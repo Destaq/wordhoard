@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" spellcheck="false">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
@@ -33,12 +33,14 @@
     <button class="ib" data-go="settings" title="Writing settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings"/></svg></button>
   </div></header>
   <main id="main" class="opening" tabindex="-1"><div class="loading" role="status"><span class="emblem" aria-hidden="true"></span><p>Opening your journal…</p></div></main>
-  <div id="dock" hidden><div class="dock-inner">
+  <div id="dock" role="region" aria-label="Writing tools" hidden><div class="dock-inner">
     <button id="wordcount" title="Daily stats" data-action="daily"></button>
     <button id="save" data-action="save" title="Save now (⌘S)"></button>
     <div id="tools"></div>
   </div></div>
   <div id="toast" role="status"></div>
+  <p id="spoken" class="quiet" role="status"></p>
+  <p id="save-alert" class="quiet" role="alert"></p>
   <dialog id="modal" aria-labelledby="modal-heading"></dialog>
 </body>
 </html>

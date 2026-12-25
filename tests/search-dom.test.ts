@@ -50,7 +50,7 @@ test('library groups use safe, highlighted buttons and retain both filters on re
   root.querySelector<HTMLButtonElement>('#search-summary button')?.click()
   assert.equal(browse.hidden, false)
   assert.equal(root.querySelector('.passages'), null)
-  assert.equal(document.activeElement, field('find'))
+  assert.ok(document.activeElement === field('find'))
   stop()
 })
 

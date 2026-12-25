@@ -20,6 +20,7 @@ from tests.stdio_server import TestServer
 
 
 DAY = "2024-02-29"
+server.DURABLE = False
 PATH = "/api/entries/" + DAY
 PROJECT = {
     "id": "fd7b7832-1765-4400-b53e-87184f3894a3", "title": "The Door", "kind": "story",
@@ -181,8 +182,37 @@ class ServerTest(unittest.TestCase):
     def test_bad_snapshot_location_does_not_lose_content(self):
         saved = self.request("PUT", PATH, {"text": "safe", "revision": 0})
         (self.home / "backups").write_text("block mkdir")
-        self.request("PUT", PATH, dict(saved, text="lost"), status=500)
+        for text in ("also safe", "still safe"):
+            saved = self.request("PUT", PATH, dict(saved, text=text))
+            self.assertIn("backups folder", saved.pop("backupWarning"))
+        self.request("POST", "/api/import", {"entries": [{"date": "2024-03-01", "text": "new"}]}, status=500)
         self.assertEqual(self.request("GET", "/api/entries"), {"entries": [saved]})
+        (self.home / "backups").unlink()
+        self.request("POST", "/api/import", {"entries": [{"date": "2024-03-01", "text": "new"}]})
+
+    def test_a_confirmed_save_is_on_the_disk(self):
+        with patch.object(server, "DURABLE", True), closing(self.httpd.journal.connect()) as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA fullfsync").fetchone(), (1,))
+        flushed = []
+
+        def flush(folder):
+            self.assertFalse((folder / "journal.sqlite3-journal").exists())
+            with closing(sqlite3.connect(folder / "journal.sqlite3")) as db:
+                flushed.append(db.execute("SELECT json_extract(body,'$.text') FROM entries ORDER BY day").fetchall())
+
+        with patch.object(server, "flush", flush):
+            saved = self.request("PUT", PATH, {"text": "one", "revision": 0})
+            self.request("PUT", PATH, dict(saved, text="two"))
+            self.request("POST", "/api/import", {"entries": [{"date": "2024-03-01", "text": "three"}]})
+        self.assertEqual(flushed, [[("one",)], [("two",)], [("two",), ("three",)]])
+        with patch.object(server, "DURABLE", True):
+            server.flush(self.home)
+            server.flush(self.home / "missing")  # The save itself has succeeded.
+            if full := getattr(server.fcntl, "F_FULLFSYNC", None):
+                with patch.object(server.fcntl, "fcntl") as sync:
+                    server.flush(self.home)
+                self.assertEqual([call.args[1] for call in sync.call_args_list], [full])
 
     def test_atomic_import(self):
         saved = self.request("PUT", PATH, {"text": "keep", "revision": 0})

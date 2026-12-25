@@ -21,3 +21,26 @@
  .passages small{flex-basis:100%;text-align:left;padding-left:1.75rem}
  .passages .passage{padding-left:.5rem}
 }
+/* Every match in a manuscript or the journal, under its scene or day */
+#search-all>input{width:100%}
+#search-all .find-options{margin:.7rem 0 .2rem}
+#all-replace{display:flex;gap:.5rem;margin:.6rem 0}
+#all-with{flex:1}
+#all-count{min-height:1.4rem;margin:.5rem 0;color:var(--muted);font-size:.93rem;font-variant-numeric:tabular-nums}
+/* A fixed height keeps the search field still as the results change. */
+#all-results{height:min(48dvh,34rem);overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line);padding:.2rem .75rem .2rem .1rem}
+#all-results h3{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;margin:.9rem 0 .3rem;padding:0 .55rem;font:640 .93rem/1.4 var(--sans);letter-spacing:0;overflow-wrap:anywhere}
+#all-results h3 .scene{margin-left:.4rem;color:var(--muted);font-weight:420}
+#all-results h3 small{color:var(--muted);font-weight:420;font-size:.85rem;font-variant-numeric:tabular-nums}
+#all-results button span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#all-results button{display:block;width:100%;padding:.42rem .55rem;border-radius:.4rem;font:1rem/1.5 var(--face);text-align:left;overflow-wrap:anywhere}
+#all-results button:hover{background:var(--faint)}
+#all-results [aria-selected=true]{background:var(--soft)}
+#all-results mark{background:color-mix(in srgb,var(--paper),var(--accent) 26%);color:var(--ink);font-weight:650}
+#all-results [aria-selected=true] mark{background:color-mix(in srgb,var(--paper),var(--accent) 42%)}
+#search-all .hint{margin:.8rem 0 0}
+@media(pointer:coarse){#search-all .hint{display:none}}
+@media(max-width:620px){
+ #all-results{height:44dvh}
+ #all-results button{font-size:.96rem}
+}

@@ -1,3 +1,4 @@
+import { bookChoices, bookForm, journalMenu, manuscriptSource, scriptChoices, type JournalDay } from './book-export.ts'
 import { prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
@@ -83,23 +84,38 @@ export function submissionDetails(work?: Submission) {
   }
 }
 
-export function exportMenu(source: Manuscript, only?: number) {
+const byline = () => { const d = savedDetails(); return d.byline || d.legalName }
+
+export function exportMenu(source: Manuscript & {id?: string}, only?: number) {
+  const book = (title: string) => {
+    const d = savedDetails(), contact = complete(d) ? [d.legalName, ...d.address.split(/\r?\n/), d.phone, d.email, d.website].filter(Boolean) : []
+    const work = manuscriptSource(source, title, byline(), contact, only)
+    for (const format of ['pdf', 'epub'] as const) $('#export-' + format).onclick = () => void bookForm(format, work)
+  }
   if (source.kind === 'script') {
     const work = prepareScript(source, only)
-    return menu(work, 'Screenplay (.docx)', 'Fountain (.fountain)', () => {
+    menu(work, scriptChoices(), 'Screenplay (.docx)', 'Fountain (.fountain)', () => {
       const d = savedDetails()
       download(work.title + '.fountain', work.fountain(d.byline || d.legalName))
-    }, 'Other screenwriting apps can open Fountain files. The Word file’s title page includes your contact details, which you can edit in Settings.')
+    }, 'Other screenwriting apps can open Fountain files. The title page of the Word and PDF files includes your contact details, which you can edit in Settings.')
+    return book(work.title)
   }
   const work = prepareSubmission(source, only)
-  menu(work, 'Standard Word manuscript (.docx)', 'Markdown (.md)', () => download(work.markdownName + '.md', work.markdown),
+  menu(work, bookChoices(), 'Standard Word manuscript (.docx)', 'Markdown (.md)', () => download(work.markdownName + '.md', work.markdown),
     'The Word file includes your contact details. You can edit them in Settings.')
+  book(work.title)
 }
 
-function menu(work: Submission, word: string, text: string, saveText: () => void, hint: string) {
+export function exportJournal(title: string, days: readonly JournalDay[], saveText: () => void,
+    month: (date: string) => string, day: (date: string) => string) {
+  journalMenu(title, days, byline(), saveText, month, day)
+}
+
+function menu(work: Submission, books: string, word: string, text: string, saveText: () => void, hint: string) {
   popup('Export', `<p class="export-title">${esc(work.title)}</p>
     <div class="menu-list">
       <button type="button" id="export-docx" class="menu-btn" autofocus>${icon('file-text')}${word}</button>
+      ${books}
       <button type="button" id="export-md" class="menu-btn">${icon('download')}${text}</button>
     </div>
     <p class="hint">${hint}</p>

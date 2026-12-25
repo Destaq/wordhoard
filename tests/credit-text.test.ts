@@ -126,7 +126,7 @@ async function replay(seed:number,main:typeof import('../src/editor.ts'),release
     for(const {ed} of both){select(ed,0,ed.value.length);ed.insertText(prefix)}
     await verify('prefix')
     for(const [lead,fragment,to,before,after] of [
-      ['She whispered ','[aside]: Run.',prefix.length,prefix+'\n\n[aside]: Run.',prefix+'[aside]\\: Run.'],
+      ['She whispered ','[aside]: /run.',prefix.length,prefix+'\n\n[aside]: /run.',prefix+'[aside]\\: /run.'],
       ['I skimmed chapter ','3. Then we left.',13,'Read chapter 3. Then we left.\n\nHe said ','Read chapter 3\\. Then we left.\n\nHe said '],
     ] as const){
       for(const {ed,read} of both){

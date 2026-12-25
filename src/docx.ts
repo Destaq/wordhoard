@@ -1,9 +1,10 @@
 import { countWords, number, plainWords } from './journal.ts'
 import { bookDefinitions, chapterMarkdown } from './references.ts'
-import { exportMarkdown, headingTitle } from './markdown.ts'
+import { headingTitle, pastedBreak } from './markdown.ts'
 import { chapterName, chapterTexts, manuscript, type Manuscript } from './manuscript.ts'
 import { titleText, wordContent, type Paragraph, type Run, type Table } from './docx-content.ts'
-import { bare, scriptRows, writeFountain } from './script.ts'
+import { exportPassage } from './scenes.ts'
+import { bare, inline, printedRows, writeFountain } from './script.ts'
 import { zip } from './zip.ts'
 
 export type { Manuscript }
@@ -42,12 +43,15 @@ const inch = 1440
 const single = '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'
 const center = '<w:jc w:val="center"/>'
 const keep = '<w:keepNext/>'
+// Named heading styles fill the Navigation pane and let an editor build a contents list.
+const heading = (level: 1 | 2) => `<w:pStyle w:val="Heading${level}"/>`
 
-function run({text, bold, italic, strike, highlight, code, superscript}: Run) {
+function run({text, bold, italic, strike, highlight, code, superscript, rtl}: Run & {rtl?: boolean}) {
   const style = (code ? '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>' : '') +
     (bold ? '<w:b/><w:bCs/>' : '') + (italic ? '<w:i/><w:iCs/>' : '') + (strike ? '<w:strike/>' : '') +
-    (highlight ? '<w:highlight w:val="yellow"/>' : '') + (superscript ? '<w:vertAlign w:val="superscript"/>' : '')
-  const content = xml(text).replaceAll('\t', '</w:t><w:tab/><w:t xml:space="preserve">')
+    (highlight ? '<w:highlight w:val="yellow"/>' : '') + (superscript ? '<w:vertAlign w:val="superscript"/>' : '') +
+    (rtl ? '<w:rtl/>' : '')
+  const content = xml(text.replace(pastedBreak, '\n')).replaceAll('\t', '</w:t><w:tab/><w:t xml:space="preserve">')
     .replace(/\r\n?|\n/g, '</w:t><w:br/><w:t xml:space="preserve">')
   return '<w:r>' + (style ? '<w:rPr>' + style + '</w:rPr>' : '') +
     '<w:t xml:space="preserve">' + content + '</w:t></w:r>'
@@ -57,15 +61,48 @@ function paragraph(runs: string, properties: string) {
   return '<w:p><w:pPr>' + properties + '</w:pPr>' + runs + '</w:p>'
 }
 
+// Word doesn't work out the direction of a paragraph or run by itself. Let the
+// first letter decide, like dir="auto" in the reader. A phrase in the other
+// direction runs from its first letter to its last letter or number.
+const right = '[\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufefc\\u{10800}-\\u{10fff}\\u{1e800}-\\u{1efff}]'
+const left = `(?!${right})\\p{L}`
+const phrase = (letter: string, other: string) =>
+  new RegExp(`(${letter}(?:(?:(?!${other})[^\\t\\n])*(?!${other})[\\p{L}\\p{M}\\p{N}])?)`, 'u')
+const starts = `(?=[\\p{L}؟])${right}`, leftPhrase = phrase(left, right), rightPhrase = phrase(starts, left)
+const opensRight = new RegExp(`^\\P{L}*${starts}`, 'u')
+export const hasRight = new RegExp(right, 'u')
+const plain = (runs: Run[]) => runs.map(r => r.text).join('')
+
+function directed(runs: Run[], rtl = false) {
+  const text = plain(runs)
+  if (!hasRight.test(text)) return runs.map(run).join('')
+  const parts = text.split(rtl ? leftPhrase : rightPhrase)
+  let out = '', i = 0, room = parts[0]?.length ?? 0
+  for (const r of runs) for (let text = r.text; text;) {
+    while (!room && ++i < parts.length) room = parts[i]?.length ?? 0
+    const piece = text.slice(0, room)
+    out += run({...r, text:piece, rtl:i % 2 ? !rtl : rtl})
+    room -= piece.length
+    text = text.slice(piece.length)
+  }
+  return out
+}
+
+// Under bidi, Word mirrors the indents and swaps left and right alignment.
+function prose(runs: Run[], properties: string) {
+  const rtl = opensRight.test(plain(runs))
+  return paragraph(directed(runs, rtl), rtl ? properties.replace(/<w:(?:spacing|ind|jc)|$/, '<w:bidi/>$&') : properties)
+}
+
 function centered(text: string, properties = '') {
-  return paragraph(run({text}), properties + center)
+  return prose([{text}], properties + center)
 }
 
 const paragraphStyles = {
   body: '<w:ind w:firstLine="720"/>',
   quote: '<w:ind w:left="720" w:right="720"/>',
   code: '<w:ind w:left="720"/>',
-  heading: keep + center,
+  heading: heading(2) + keep + center,
   break: center,
 }
 
@@ -73,7 +110,7 @@ function bodyParagraph({runs, kind, depth}: Paragraph) {
   const extra = kind === 'list' ? ' w:hanging="360"' : kind === 'quote' ? ' w:right="720"' : ''
   const style = kind === 'list' || depth !== undefined
     ? `<w:ind w:left="${720 + (depth ?? 0) * 360}"${extra}/>` : paragraphStyles[kind]
-  return paragraph(runs.map(run).join(''), style)
+  return prose(runs, style)
 }
 
 function table({rows}: Table, width: number) {
@@ -82,7 +119,8 @@ function table({rows}: Table, width: number) {
   const size = Math.floor(width / columns)
   const grid = `<w:gridCol w:w="${size}"/>`.repeat(columns)
   const content = rows.map(row => '<w:tr>' + row.map(({runs, align}) => {
-    const cell = paragraph(runs.map(run).join(''), align ? `<w:jc w:val="${align}"/>` : '')
+    const side = align && align !== 'center' && opensRight.test(plain(runs)) ? (align === 'left' ? 'right' : 'left') : align
+    const cell = prose(runs, side ? `<w:jc w:val="${side}"/>` : '')
     return `<w:tc><w:tcPr><w:tcW w:w="${size}" w:type="dxa"/></w:tcPr>${cell}</w:tc>`
   }).join('') + '</w:tr>').join('')
   return `<w:tbl><w:tblPr><w:tblW w:w="${width}" w:type="dxa"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${content}</w:tbl>`
@@ -97,7 +135,11 @@ function styles(font: string, line = 480) {
         <w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}" w:cs="${font}"/>
         <w:sz w:val="24"/><w:szCs w:val="24"/>
       </w:rPr>
-    </w:style>
+    </w:style>${[1, 2].map(level => `
+    <w:style w:type="paragraph" w:styleId="Heading${level}">
+      <w:name w:val="heading ${level}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
+      <w:pPr><w:outlineLvl w:val="${level - 1}"/></w:pPr>
+    </w:style>`).join('')}
   </w:styles>`
 }
 
@@ -112,7 +154,7 @@ function header(author: string, title: string) {
   const keyword = terms.find(term => !/^(a|an|the)$/i.test(term)) || terms[0] || title
   // PAGE is recalculated by the reader. Its cached value is for the first visible header.
   const page = pageNumber('2')
-  return `<w:hdr xmlns:w="${w}">${paragraph(run({text: surname + ' / ' + keyword + ' / '}) + page,
+  return `<w:hdr xmlns:w="${w}">${paragraph(directed([{text: surname + ' / ' + keyword + ' / '}]) + page,
     single + '<w:jc w:val="right"/>')}</w:hdr>`
 }
 
@@ -130,8 +172,8 @@ function document(work: Document, details: SubmissionDetails, author: string) {
   // Allow roughly 14 pt per contact line so the title stays near 40% of the page.
   const gap = Math.max(480, Math.round(height * .4) - inch - 280 * (contact.length + 1))
   const body = [
-    ...contact.map(text => paragraph(run({text}), single)),
-    paragraph(work.cover.map(run).join('') || run({text:work.title}), keep + `<w:spacing w:before="${gap}"/>` + center),
+    ...contact.map(text => paragraph(directed([{text}]), single)),
+    prose(work.cover.length ? work.cover : [{text:work.title}], keep + `<w:spacing w:before="${gap}"/>` + center),
     centered('by ' + author, (book ? '' : keep) + '<w:spacing w:after="240"/>')
   ]
 
@@ -143,7 +185,7 @@ function document(work: Document, details: SubmissionDetails, author: string) {
       // height on the new page and keep that paragraph with the chapter heading.
       const drop = Math.round(height / 3) - inch
       body.push(paragraph('', keep + `<w:pageBreakBefore/><w:spacing w:line="${drop}" w:lineRule="exact"/>`),
-        paragraph(title.map(run).join(''), keep + '<w:spacing w:after="240"/>' + center))
+        prose(title, (title.length ? heading(1) : '') + keep + '<w:spacing w:after="240"/>' + center))
     } else if (blocks.length && previous && previous.kind !== 'break' && blocks[0]?.kind !== 'break') {
       body.push(centered('#'))
     }
@@ -152,14 +194,14 @@ function document(work: Document, details: SubmissionDetails, author: string) {
   }
   body.push(centered('END', '<w:spacing w:before="240"/>'))
   if (notes.length) {
-    body.push(centered('Notes', keep + '<w:pageBreakBefore/>'))
+    body.push(centered('Notes', heading(1) + keep + '<w:pageBreakBefore/>'))
     for (const note of notes) body.push(bodyParagraph(note))
   }
 
   const rounded = roundedWords(count)
   const label = (rounded === count ? '' : 'About ') + number(rounded) + (rounded === 1 ? ' word' : ' words')
   const tab = `<w:tabs><w:tab w:val="right" w:pos="${width - 2 * inch}"/></w:tabs>`
-  body.unshift(paragraph(run({text: details.legalName + '\t' + label}), tab + single))
+  body.unshift(paragraph(directed([{text: details.legalName + '\t' + label}]), tab + single))
 
   return `<w:document xmlns:w="${w}" xmlns:r="${r}"><w:body>${body.join('')}
     <w:sectPr>
@@ -180,32 +222,34 @@ const scriptStyles = {
   paren: keep + '<w:ind w:left="2304" w:right="2880"/>',
   speech: '<w:ind w:left="1440" w:right="2160"/>',
   shift: '<w:spacing w:before="240"/><w:jc w:val="right"/>',
+  center: '<w:spacing w:before="240"/>' + center,
 }
 
 function scriptDocument(title: string, acts: readonly {title: string, text: string}[], details: SubmissionDetails, author: string) {
   const {width, height} = paperSizes[details.paper]
   const contact = [details.legalName, ...details.address.split(/\r?\n/), details.phone, details.email, details.website]
     .map(line => line.trim()).filter(Boolean)
-  const body = [paragraph(run({text:title.toUpperCase()}), `<w:spacing w:before="${Math.round(height * .3)}"/>` + center),
+  const body = [centered(title.toUpperCase(), `<w:spacing w:before="${Math.round(height * .3)}"/>`),
     centered('Written by', '<w:spacing w:before="480"/>'), centered(author, '<w:spacing w:before="240"/>'),
-    ...contact.map((text, i) => paragraph(run({text}), i ? '' : `<w:spacing w:before="${Math.round(height * .22)}"/>`))]
+    ...contact.map((text, i) => paragraph(directed([{text}]), i ? '' : `<w:spacing w:before="${Math.round(height * .22)}"/>`))]
   let fresh = true
   for (const act of acts) {
     if (act.title) {
-      body.push(paragraph(run({text:act.title.toUpperCase()}), keep + '<w:pageBreakBefore/>' + center))
+      body.push(centered(act.title.toUpperCase(), heading(1) + keep + '<w:pageBreakBefore/>'))
       fresh = false
     }
     let previous = ''
-    for (const row of scriptRows(act.text.replace(/\r\n?/g, '\n').split('\n'))) {
-      if (row.kind !== 'blank') {
-        const text = bare(row), parsed = /[*_~=[`\\&]/.test(text) ? wordContent(text).chapters[0]?.blocks : undefined
+    for (const row of printedRows(act.text)) {
+      if (row.kind === 'page') fresh = true
+      else if (row.kind !== 'blank') {
+        const text = bare(row), parsed = /[*_~=[`\\&]/.test(text) ? wordContent(inline(text)).chapters[0]?.blocks : undefined
         const first = parsed?.length === 1 ? parsed[0] : undefined
         const runs = first && first.kind === 'body' ? first.runs : [{text}]
         // Lines inside one paragraph of action stay together.
         const joined = row.kind === 'action' && previous === 'action'
         const style = joined ? '' : scriptStyles[row.kind]
         const shown = row.kind === 'slug' || row.kind === 'cue' ? runs.map(r => ({...r, text:r.text.toUpperCase()})) : runs
-        body.push(paragraph(shown.map(run).join(''), fresh ? '<w:pageBreakBefore/>' + style.replace(keep, '') : style))
+        body.push(prose(shown, fresh ? '<w:pageBreakBefore/>' + style.replace(keep, '') : style))
         fresh = false
       }
       previous = row.kind
@@ -228,7 +272,7 @@ function scriptHeader() {
 
 // Scripts export as a formatted Word document or as Fountain text.
 export function prepareScript(project: Manuscript, only?: number) {
-  const chapters = project.chapters.map(c => ({title:project.chapters.length > 1 || c.title ? chapterName(project, c) : '', text:c.text}))
+  const chapters = project.chapters.map(c => ({title:project.chapters.length > 1 || c.title ? chapterName(project, c) : '', text:c.text.replaceAll('\0', '')}))
   const acts = only === undefined ? chapters : chapters.slice(only, only + 1)
   const cover = titleText(headingTitle(project.title)) || 'Untitled'
   const title = only === undefined || chapters.length < 2 ? cover : cover + ' - ' + (acts[0]?.title ?? '')
@@ -245,7 +289,7 @@ export function prepareScript(project: Manuscript, only?: number) {
 export function prepareSubmission(project: Manuscript, only?: number) {
   // Snapshot the writing when the menu opens. A novel only needs rendering
   // once the writer has chosen a format and completed the contact form.
-  const source = {title:project.title, kind:project.kind, chapters:project.chapters.map(({title, text}) => ({title, text}))}
+  const source = {title:project.title, kind:project.kind, chapters:project.chapters.map(({title, text}) => ({title, text:text.replaceAll('\0', '')}))}
   const chapter = only === undefined ? undefined : source.chapters[only]
   if (only !== undefined && !chapter) throw new Error('This chapter is missing.')
   const bodies = source.chapters.map(c => c.text)
@@ -260,7 +304,7 @@ export function prepareSubmission(project: Manuscript, only?: number) {
   return {
     title, markdownName,
     get markdown() {
-      return only === undefined ? manuscript(source) : exportMarkdown(chapterMarkdown(bodies, only))
+      return only === undefined ? manuscript(source) : exportPassage(chapterMarkdown(bodies, only))
     },
     docx(details: SubmissionDetails) {
       // Re-parsing Word runs would count list labels and endnotes, and

@@ -206,7 +206,6 @@ footer > a,footer > span {margin-inline:.4rem}
   box-shadow:0 22px 50px -20px rgb(0 0 0/.38),0 2px 6px rgb(0 0 0/.06);
   transform:translateX(-50%);animation:earned-in .5s cubic-bezier(.2,.9,.25,1.15) both;
 }
-.earned-card.above {bottom:auto;top:max(1rem,env(safe-area-inset-top))}
 .earned-card.inline {position:static;transform:none;width:min(27rem,100%);margin:1rem auto;animation-name:earned-fade}
 .earned-card.leaving {animation:earned-out .26s ease-in both;pointer-events:none}
 .earned-card.inline.leaving {animation-name:earned-fade-out}

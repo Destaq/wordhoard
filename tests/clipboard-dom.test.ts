@@ -46,13 +46,13 @@ function dragSelection(t: TestContext, ed: Editor, from: number, to: number, des
     ed.dispatchEvent(Object.assign(new window.Event(kind, {bubbles:true, cancelable:true}), {dataTransfer, clientX:11, clientY:17}))
 }
 
-for (const tail of ['', '\n\n[aside]: Run.']) {
+for (const tail of ['', '\n\n[aside]: /run.']) {
   test('a drag keeps a sentence that resembles a reference visible' + (tail ? ' beside its matching definition' : ''), t => {
     const {ed, day} = writing(t)
-    const original = 'She whispered [aside]: Run.\n\nHe whispered again.' + tail
+    const original = 'She whispered [aside]: /run.\n\nHe whispered again.' + tail
     ed.insertText(original)
     dragSelection(t, ed, original.indexOf('['), original.indexOf('\n'), original.lastIndexOf('whispered'))
-    const expected = ['She','whispered','He','aside','Run','whispered','again']
+    const expected = ['She','whispered','He','aside','run','whispered','again']
     assert.deepEqual(words(day.text), expected)
     assert.deepEqual(vocabularyWords(day), expected)
     assert.equal(dailyCount(day), 7)
@@ -63,22 +63,22 @@ for (const tail of ['', '\n\n[aside]: Run.']) {
 
 test('cut removes exactly the selection even when that exposes a definition', t => {
   const {ed, day} = writing(t)
-  ed.insertText('She whispered [aside]: Run.\n\nHe spoke.')
+  ed.insertText('She whispered [aside]: /run.\n\nHe spoke.')
   ed.setSelectionRange(0, ed.value.indexOf('['))
   const first = transfer(ed, 'cut')
-  assert.equal(day.text, '[aside]: Run.\n\nHe spoke.')
+  assert.equal(day.text, '[aside]: /run.\n\nHe spoke.')
   ed.setSelectionRange(ed.value.indexOf('spoke'))
   transfer(ed, 'paste', first)
-  assert.equal(day.text, '[aside]: Run.\n\nHe She whispered spoke.')
+  assert.equal(day.text, '[aside]: /run.\n\nHe She whispered spoke.')
   ed.undo()
   ed.undo()
   ed.setSelectionRange(ed.value.indexOf('['), ed.value.indexOf('\n'))
   const second = transfer(ed, 'cut')
-  assert.equal(second.getData('text/plain'), '[aside]: Run.')
+  assert.equal(second.getData('text/plain'), '[aside]: /run.')
   ed.setSelectionRange(0)
   transfer(ed, 'paste', second)
-  assert.equal(day.text, '[aside]\\: Run.She whispered \n\nHe spoke.')
-  assert.deepEqual(vocabularyWords(day), ['aside','Run','She','whispered','He','spoke'])
+  assert.equal(day.text, '[aside]\\: /run.She whispered \n\nHe spoke.')
+  assert.deepEqual(vocabularyWords(day), ['aside','run','She','whispered','He','spoke'])
 })
 
 test('a drop maps its destination through both rebalanced lines of emphasis', t => {
@@ -94,10 +94,10 @@ test('a drop maps its destination through both rebalanced lines of emphasis', t 
 
 test('one clipboard fragment can contain both a literal example and a real declaration', t => {
   const {ed, day} = writing(t)
-  const source = 'She said [aside]: Run.\n\n[map]: /west\n\nHe checked [map].'
+  const source = 'She said [aside]: /run.\n\n[map]: /west\n\nHe checked [map].'
   ed.insertText(source)
   dragSelection(t, ed, source.indexOf('['), source.indexOf('\n\nHe'), source.indexOf('checked'))
-  assert.deepEqual(words(day.text), ['She','said','He','aside','Run','checked','map'])
+  assert.deepEqual(words(day.text), ['She','said','He','aside','run','checked','map'])
   assert.deepEqual(vocabularyWords(day), words(day.text))
   assert.match(day.text, /\[map\]: \/west/)
 })
@@ -272,6 +272,44 @@ test('copying, pasting and deleting the original keeps the words earned', t => {
   ed.setSelectionRange(day.text.indexOf('word0'), ed.value.length)
   ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true, cancelable:true}))
   assert.equal(dailyCount(day), 2)
+})
+
+test('later deletions look for a deleted copy only where the text has changed', t => {
+  const {ed, day} = writing(t)
+  const long = Array.from({length:40}, (_, i) => 'Line ' + i + ' of rain.').join('\n')
+  ed.insertText(long + '\n\n' + 'The end came slowly. '.repeat(200))
+  ed.setSelectionRange(0, long.length)
+  const clip = transfer(ed, 'copy')
+  ed.setSelectionRange(ed.value.length)
+  transfer(ed, 'paste', clip)
+  const earned = dailyCount(day)
+  function erase(from: number, to: number) {
+    ed.setSelectionRange(from, to)
+    ed.dispatchEvent(new InputEvent('beforeinput', {inputType:'deleteContentBackward', bubbles:true, cancelable:true}))
+  }
+  erase(0, long.length)
+  assert.equal(dailyCount(day), earned)
+  erase(ed.value.length - long.length, ed.value.length)
+  assert.equal(dailyCount(day), 800)
+  const indexOf = String.prototype.indexOf, includes = String.prototype.includes
+  let read = 0
+  String.prototype.indexOf = function(text, from) {
+    if (text.startsWith('Line ')) read += this.length - (from ?? 0)
+    return indexOf.call(this, text, from)
+  }
+  String.prototype.includes = function(text, from) {
+    if (text.startsWith('Line ')) read += this.length - (from ?? 0)
+    return includes.call(this, text, from)
+  }
+  try { erase(1000, 1004) }
+  finally { String.prototype.indexOf = indexOf; String.prototype.includes = includes }
+  assert.ok(read > 0 && read < ed.value.length, String(read))
+  // Undo brings back the copy, then the original.
+  ed.undo()
+  ed.undo()
+  assert.equal(dailyCount(day), earned)
+  ed.undo()
+  assert.equal(dailyCount(day), earned)
 })
 
 test('a copied scene keeps its credit once the original is deleted from another scene', t => {
@@ -1015,7 +1053,7 @@ function copyFromView(html: string, selector?: string, drag = false, offset?: nu
 test('Reading view copies preserve a literal list number and a definition-like phrase', t => {
   for (const [prefix, fragment, destination, expected] of [
     ['I skimmed chapter ', '3. Then we left.', 'Read chapter ', 'Read chapter 3\\. Then we left.'],
-    ['She whispered ', '[aside]: Run.', 'He said ', 'He said [aside]\\: Run.'],
+    ['She whispered ', '[aside]: /run.', 'He said ', 'He said [aside]\\: /run.'],
   ] as const) {
     const {ed, day} = writing(t)
     ed.insertText(destination)
@@ -1319,7 +1357,7 @@ test('Copy summary and the selected manual fallback both copy uncredited text', 
     assert.equal(field.hidden, !manual)
     if (manual) {
       assert.equal(message.textContent, 'Copy the selected summary below.')
-      assert.equal(document.activeElement, field)
+      assert.ok(document.activeElement === field)
       assert.equal(field.value.slice(field.selectionStart, field.selectionEnd), expected)
       copy()
     } else assert.equal(message.textContent, 'Summary copied.')
@@ -1357,4 +1395,22 @@ for (const [text, html] of [
   for (const [id, offsets] of Object.entries(previous)) assert.deepEqual(day.live?.[id], offsets)
   ed.undo()
   assert.equal(day.text, 'Before.\n\nAfter.')
+})
+
+test('a Google Docs paste keeps its headings and italics across paragraphs, and undoes in one step', t => {
+  const {ed} = writing(t)
+  ed.insertText('Before.[^1]\n\n')
+  const clip = new DataTransfer(), before = ed.value
+  // Its plain text has one line break between paragraphs, its HTML has two blocks.
+  clip.setData('text/plain', 'Night one\nIt really rained.\nIt stopped.')
+  clip.setData('text/html', '<meta charset="utf-8"><b style="font-weight:normal" id="docs-internal-guid-1"><h2><span style="font-weight:400">Night one</span></h2>' +
+    '<p><span>It </span><span style="font-style:italic">really</span><span> rained.</span></p><p><span>It stopped.</span></p></b>')
+  transfer(ed, 'paste', clip)
+  assert.equal(ed.value, before + '## Night one\n\nIt *really* rained.\n\nIt stopped.')
+  ed.undo()
+  assert.equal(ed.value, before)
+  // In the middle of a line the heading still gets a line of its own.
+  ed.setSelectionRange(3)
+  transfer(ed, 'paste', clip)
+  assert.equal(ed.value, 'Bef\n\n## Night one\n\nIt *really* rained.\n\nIt stopped.ore.[^1]\n\n')
 })

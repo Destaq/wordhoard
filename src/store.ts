@@ -1,10 +1,10 @@
-import {isRecord,isList,uuid,isProjectTarget,isSplit,hasValidSplits,validDraftCounts,validLegacyOrigins} from './types.ts';
+import {isRecord,isList,uuid,isProjectTarget,isCast,isSplit,projectLook,hasValidSplits,validDraftCounts,validLegacyOrigins} from './types.ts';
 import type {
   Backup, BadgeRecords, Chapter, ChaptersResponse, Conflict, Credit, DatedChapter, DayDraft, DraftsResponse, Earned,
   EntriesResponse, Entry, ImportBatch, ImportRequest, ImportResponse, Project, ProjectsResponse,
   ProjectUpdate, SavedProject, Settings, TextRanges, Version
 } from './types.ts';
-import {blankEntry,closeDay,closeEntry,done,holdingProgress,iso,migrateCredit,placeholder,projectSize} from './journal.ts';
+import {blankEntry,closeDay,closeEntry,done,holdingProgress,iso,joinDay,migrateCredit,placeholder,projectSize} from './journal.ts';
 import {rangeKeys,uniform,validTokens,validRanges,validOrigins,validSources,validIds,validWordSet} from './origins.ts';
 import {remember,read} from './ui.ts';
 import {fitWriting,pageLimit,requestLimit} from './credit-size.ts';
@@ -200,8 +200,11 @@ const optionalCount=(v: unknown,min=0)=>v===undefined || (integer(v) && v>=min &
 const optionalRanges=(v: unknown,text: string)=>v===undefined || validRanges(v,text);
 const nullableNumber=(v: unknown)=>v===null || integer(v);
 const version=(v: Fields)=>integer(v.revision) && integer(v.updatedAt);
+// The day as last confirmed on disk, to tell what another window changed.
+let savedPage: Entry | undefined;
 function acknowledges(saved: Entry | Project,request: unknown) {
   if(!isRecord(request) || !integer(request.revision) || saved.revision!==request.revision+1)return false;
+  if('date' in saved)savedPage=saved;
   return 'date' in saved ? saved.date===request.date : saved.id===request.id;
 }
 function isEntry(v: unknown): v is Entry {
@@ -259,7 +262,7 @@ function isProject(v: unknown): v is Project {
     (v.bank===undefined || validWordSet(v.bank)) &&
     (v.legacyFloors===undefined || isRecord(v.legacyFloors) &&
       Object.entries(v.legacyFloors).every(([id,value])=>uuid.test(id) && isCredit(value))) &&
-    (v.target===undefined || isProjectTarget(v.target)) &&
+    (v.target===undefined || isProjectTarget(v.target)) && (v.cast===undefined || isCast(v.cast)) &&
     typeof v.archived==='boolean' && optionalCount(v.frozen) && optionalNumber(v.written) && (v.credit===undefined || isCredit(v.credit)) &&
     isList(v.chapters) && v.chapters.every(isChapter) && validRemoved(v.removedChapters,v.chapters);
 }
@@ -572,6 +575,7 @@ async function readAll(){
     draftHistory=undefined;
     entries.clear(); projects.clear(); savedChapters.clear();
     days.entries.forEach(e=>{migrateCredit(e,[]);entries.set(e.date,e);});
+    savedPage=structuredClone(entries.get(iso()));
     migrateCredit(undefined,books.projects);
     books.projects.forEach(p=>{projects.set(p.id,p);trackBook(p);});
     window.dispatchEvent(new Event('journalloaded'));
@@ -756,12 +760,12 @@ function proseOnly(key:string,draft:Pending,when:number,retained=false){
   const prose={...draft,when,journalId,compact:true,...(retained && {retained}),
     entry:entry && {date:entry.date,title:entry.title,text:entry.text,revision:entry.revision,updatedAt:entry.updatedAt},
     project:book && {id:book.id,kind:book.kind,title:book.title,archived:book.archived,
-      target:isProjectTarget(book.target)?book.target:undefined,
+      target:isProjectTarget(book.target)?book.target:undefined,cast:isCast(book.cast)?book.cast:undefined,...projectLook(book),
       revision:book.revision,updatedAt:book.updatedAt,chapters:book.chapters.map(({id,title,text})=>
         ({id,title,text:id===keepText || saved?.get(id)?.text!==text?text:undefined}))}};
   if(remember(key,prose))return true;
-  if(!prose.project?.target)return false;
-  prose.project.target=undefined;
+  if(!prose.project?.target && !prose.project?.cast)return false;
+  prose.project.target=prose.project.cast=undefined;
   return remember(key,prose);
 }
 function keepDraft(key:string,draft:Pending){
@@ -867,12 +871,14 @@ export function drafts() {
           revision:integer(entry.revision)?entry.revision:0,updatedAt:integer(entry.updatedAt)?entry.updatedAt:0}:null;
       let p=isProject(project)?project:null;
       if(!p && isRecord(project) && isList(project.chapters)){
-        const {id,title,kind,archived,revision,updatedAt,chapters,target}=project;
-        const prose={id,title,kind,archived,revision,updatedAt,...(isProjectTarget(target) && {target}),chapters:chapters.map(c=>
+        const {id,title,kind,archived,revision,updatedAt,chapters,target,cast}=project;
+        const prose={id,title,kind,archived,revision,updatedAt,...(isProjectTarget(target) && {target}),...(isCast(cast) && {cast}),...projectLook(project),chapters:chapters.map(c=>
           isRecord(c)?{id:c.id,title:c.title,text:c.text}:c)};
         if(isProject(prose))p=prose;
       }
       if(!p && !e)continue;
+      // A damaged look must not reach the store, which would drop it.
+      if(p){const look=projectLook(p);delete p.sceneBreak;delete p.icon;Object.assign(p,look);}
       const book=p && projects.get(p.id), day=e && entries.get(e.date);
       if(d.retained || !matches(p,book) || !matches(e,day))list.push({project:p,entry:e,key:k,when:d.when,retained:d.retained===true,
         editedChapter:isString(d.editedChapter)?d.editedChapter:null});
@@ -936,7 +942,6 @@ export function mark(project: Project | null,entry: Entry | null=null,editedChap
   if(editedChapter && (!entry || !project?.chapters.some(c=>c.id===editedChapter)))
     throw new Error('Chapter edits require a manuscript and daily activity.');
   pending={project,entry:entry||pending?.entry||null,editedChapter:editedChapter||pending?.editedChapter||null};
-  if(!canReopen())failed=null;
   cache();
   clearTimeout(debounce);
   debounce=setTimeout(flush,450);
@@ -1076,6 +1081,14 @@ export async function flush(recheck=false): Promise<boolean> {
         // lost. Check both halves of the original transaction, never live text.
         const current=error instanceof SaveError && error.conflict;
         if(!current || !matches(project,current.project) || !matches(entry,current.entry)) {
+          // Another window's journal page or other book is no conflict.
+          const day=current && current.entry, page=entry?.revision?savedPage:entry && blankEntry(entry.date);
+          if(day && live.entry && page?.date===day.date && page.revision===entry?.revision && (current.project?.revision??0)===(project?.revision??0) &&
+             [live.entry,entry].every(e=>joinDay(e,page,day,project?.id))){
+            savedPage=day;unconfirmed=null;
+            window.dispatchEvent(new Event('creditsettled'));
+            continue;
+          }
           // A refused deletion leaves the original chapter in place.
           // Keep other conflicts, including newly written chapter titles.
           if(chapterResult && error instanceof SaveError &&
@@ -1109,6 +1122,8 @@ export async function flush(recheck=false): Promise<boolean> {
       if(project && (live.staged || entry && entry.date!==draftHistory?.today))draftHistory=undefined;
       if(entry && live.entry)stamp(entry,live.entry);
       if(project && live.project)stamp(project,live.project);
+      // The page answers this event by asking whether saving still fails.
+      failed=null;
       if(!attempt.provisional)window.dispatchEvent(new SavedRevision(entry,project));
       unconfirmed=null;
       retriedGoal=false;
@@ -1126,7 +1141,6 @@ export async function flush(recheck=false): Promise<boolean> {
       const next=earlierDays[0];
       if(next?.sent.project && next.live.project)stamp(next.sent.project,next.live.project);
       if(next?.sent.entry && next.live.entry)stamp(next.sent.entry,next.live.entry);
-      failed=null;
       cache();
       if(chapterResult){
         const result=chapterResult;

@@ -3,6 +3,7 @@ import {plainWords} from './journal.ts'
 import {proseLines, type ChapterProse} from './scenes.ts'
 import {densityStats, type Measures, type Samples} from './density.ts'
 import type {Frequency, SectionStats} from './types.ts'
+import type {Mentions} from './names.ts'
 import type {Quotations, Span} from './quotations.ts'
 
 type Person = 'first' | 'second' | 'third'
@@ -55,7 +56,7 @@ function outsideQuotes(text: string, spans: Span[]) {
   return result+text.slice(end)
 }
 
-export function craftStats(parts: ChapterProse[], cast: Frequency[], sections: SectionStats[], nameKeys: Set<string>,
+export function craftStats(parts: ChapterProse[], cast: Frequency[], named: Mentions[], sections: SectionStats[], nameKeys: Set<string>,
     quotations: Quotations[], measure: (text: string)=>Measures | null, cached: Samples=[]) {
   const names=new Set(cast.map(([name])=>name))
   const samples: (Measures | null)[]=[]
@@ -66,15 +67,15 @@ export function craftStats(parts: ChapterProse[], cast: Frequency[], sections: S
     const sample=(sections[index]?.total ?? 0)<300?null:cached[index]
     const prose: string[]=[]
     function finishScene() {
-      const present=[...scene].sort()
-      for (const [i,a] of present.entries()) for (const b of present.slice(i+1)) increment(together,a+' and '+b)
+      const pair=[...scene].sort()
+      for (const [i,a] of pair.entries()) for (const b of pair.slice(i+1)) increment(together,a+' and '+b)
       scene.clear()
     }
     let total=0, echoes=0, ending: Ending | null=null, first: Span | null=null, last: Span | null=null
     let current=0, firstText='', lastText=''
     for (const line of proseLines(part)) {
       if (line.scene!==current) { finishScene(); current=line.scene }
-      const {text}=line, tokens=plainWords(text)
+      const {text}=line, tokens=plainWords(text), present=named[index]?.get(line.index) ?? []
       const quotes=quotations[index]?.get(line.index) ?? []
       if (!tokens.length) continue
       if (sample===undefined) prose.push(outsideQuotes(text,quotes))
@@ -86,6 +87,10 @@ export function craftStats(parts: ChapterProse[], cast: Frequency[], sections: S
       ending=quotes.at(-1)?.[1]===end.length ? 'dialogue'
         : /[?？][!?.…]*$/.test(end) ? 'question' : tokens.length<=5 ? 'short line' : 'narration'
       let offset=0, q=0
+      for (const {start,name} of present) if (names.has(name)) {
+        scene.add(name)
+        if (!quotes.some(([from,to])=>from<=start && start<to)) increment(mentions,name)
+      }
       for (const token of tokens) {
         const pos=text.indexOf(token,offset)
         offset=pos+token.length
@@ -93,14 +98,11 @@ export function craftStats(parts: ChapterProse[], cast: Frequency[], sections: S
         let quote=quotes[q]
         while (quote && quote[1]<=pos) quote=quotes[++q]
         const narration=!quote || pos<quote[0]
-        const form=token.replaceAll('’',"'"), word=form.toLowerCase(), name=form.replace(/'s$/,'')
-        if (names.has(name)) {
-          scene.add(name)
-          if (narration) increment(mentions,name)
-        }
+        const form=token.replaceAll('’',"'"), word=form.toLowerCase()
         const person=pronouns.get(word)
         if (person && narration) increment(people,person)
-        if (person || word.length<2 || STOPWORDS.has(word) || !/\p{L}/u.test(word) || nameKeys.has(word.replace(/'s$/,''))) continue
+        if (person || word.length<2 || STOPWORDS.has(word) || !/\p{L}/u.test(word) || word!==form && nameKeys.has(word.replace(/'s$/,'')) ||
+          present.some(({start,end})=>start<=pos && pos<end)) continue
         const {start,end}=part.sourceRange(line.index+pos,line.index+offset)
         echoes+=echo(word,total,[start,end],token)
       }

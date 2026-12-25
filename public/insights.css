@@ -379,6 +379,8 @@
 .ins-chapters .ins-freq { display:block; margin:.3rem 0 0 auto; width:82%; height:.23rem; }
 .ins-cast tbody tr:first-child :is(th,td) { font-weight:650; }
 .ins-cast :is(td,th):not(:first-child) { text-align:center; }
+.ins-cast thead button { text-align:center; padding:0; min-height:0; line-height:inherit; text-decoration-color:transparent; }
+.ins-cast thead button:is(:hover,:focus-visible) { text-decoration-color:currentColor; }
 .ins-cast td { background-color:color-mix(in srgb,var(--accent) var(--weight,0%),transparent); }
 @container stats (max-width: 32rem) {
   .ins-table th:first-child { width:7rem; }
@@ -465,3 +467,14 @@
 .ins-balance b { position:absolute; top:calc(100% + .4rem); left:50%; transform:translateX(-50%); font-weight:400; }
 .ins-balance span:hover i { opacity:.7; }
 .ins-calendar+.ins-note{margin-bottom:1rem}
+/* Two break labels rarely fit side by side on a phone. */
+@container stats (max-width: 32rem) { .ins-gap~.ins-gap small { display:none; } }
+
+/* Correcting the cast */
+.cast-changes { margin:1rem 0 0; }
+.cast-forms { list-style:none; margin:0 0 1.2rem; padding:0; }
+.cast-forms li { display:flex; align-items:baseline; gap:.75rem; padding:.55rem 0; border-bottom:1px solid var(--line); }
+.cast-forms li > span { flex:1; min-width:0; overflow-wrap:anywhere; }
+#cast-form label { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem .75rem; }
+#cast-form select { max-width:100%; }
+.cast-forms small { color:var(--muted); }

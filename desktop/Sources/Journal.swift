@@ -22,6 +22,9 @@ struct Journal: Sendable {
     let journalID: String
     private let path: String
     private let protectedBackups: Set<String>
+    // Row numbers of the damaged pages and manuscripts found on opening.
+    // Even reading one can end the transaction of an unrelated save.
+    private var unreadable = [String: String]()
     private let backups = Backups()
 
     private struct Import {
@@ -103,6 +106,9 @@ struct Journal: Sendable {
         close(fd)
         guard changed == 0 else { throw JournalError.database }
         journalID = try Self.createSchema(db)
+        for table in ["entries", "projects"] {
+            unreadable[table] = Self.unreadable(db, table, "").joined(separator: ",")
+        }
     }
 
     private static let identityQuery = "SELECT value FROM settings WHERE name='journalId'"
@@ -193,16 +199,21 @@ struct Journal: Sendable {
         }
     }
 
-    private func earned(_ db: SQLite) throws -> Record {
-        let sql = "SELECT json_group_object(substr(name,7),value) FROM settings WHERE name GLOB 'badge:*'"
+    private func earned(_ db: SQLite, strict: Bool = false) throws -> Record {
+        var sql = "SELECT json_group_object(substr(name,7),value) FROM settings WHERE name GLOB 'badge:*'"
+        if !strict { // Leave a damaged badge out.
+            sql += " AND name GLOB 'badge:[a-z]*' AND name NOT GLOB 'badge:*[^a-z0-9-]*' AND value IS date(value)"
+        }
         return try Self.earnedData(decode(db.scalar(sql) ?? "{}"))
     }
 
     private func addBadges(_ db: SQLite, _ records: Any?, table: String = "settings") throws {
-        // The first date survives a concurrent writer, a recount or a restore.
+        // The first valid date survives a concurrent writer, a recount or a restore.
         let badges = try Self.earnedData(records)
-        try db.run("INSERT OR IGNORE INTO \(table)(name,value) SELECT 'badge:' || key,value FROM json_each(?)",
-                   [encode(badges)])
+        try db.run("""
+            INSERT INTO \(table)(name,value) SELECT 'badge:' || key,value FROM json_each(?) WHERE true
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value WHERE value IS NOT date(value)
+            """, [encode(badges)])
     }
 
     func saveBadges(_ raw: Any) throws -> Record {
@@ -215,32 +226,39 @@ struct Journal: Sendable {
 
     // Read the identity and the requested data from the same SQLite snapshot.
     private func readSnapshot<T>(_ action: (SQLite) throws -> T) throws -> T {
+        // Close without a commit, which fails after meeting a damaged page.
         let db = try SQLite(path)
-        return try db.transaction(immediate: false) {
-            try checkIdentity(db)
-            return try action(db)
-        }
+        try db.run("BEGIN")
+        try checkIdentity(db)
+        return try action(db)
     }
 
-    private func write(_ connection: SQLite? = nil,
+    private func write(_ connection: SQLite? = nil, durable: Bool = true,
                        _ action: (SQLite, () throws -> Void) throws -> (Int, Record)) throws -> (Int, Record) {
         if let file = try DataFolder.info(URL(filePath: path)), file.st_mode & S_IWUSR == 0 { throw JournalError.readOnly }
         let db = try connection ?? SQLite(path)
-        return try db.transaction {
+        let reply = try db.transaction {
             try DataFolder.checkJournalSchema(db, at: path, opening: false)
             try checkIdentity(db)
             // An import can change several tables. Attempt one snapshot before
             // the first change, even if damaged data prevents its publication.
+            // Without a copy, a save goes on with a warning. An import stops.
             var attempted = false, warning: String?
             var (status, response) = try action(db) {
                 guard !attempted else { return }
                 attempted = true
-                do { warning = try snapshot(db) }
+                do { warning = try snapshot(again: connection != nil) }
                 catch let damage as Backups.Damage { warning = damage.warning }
+                catch where connection == nil {
+                    warning = "Wordhoard couldn’t make today’s automatic backup. Your writing is still being saved. " +
+                        "Check the backups folder and the free space on this disk."
+                }
             }
             response["backupWarning"] = warning
             return (status, response)
         }
+        if durable, reply.0 == 200 { DataFolder.flush(home) }
+        return reply
     }
 
     private func changedGoal(_ db: SQLite, _ raw: Record, _ entry: Record?, _ current: Record?) throws -> Int? {
@@ -305,11 +323,30 @@ struct Journal: Sendable {
         if let day {
             return try readSnapshot { try history($0, Self.day(day), selection: selection) }
         }
-        return ["entries": try readSnapshot(allEntries)]
+        return try readSnapshot { db in
+            if let pages = try? allEntries(db) { return ["entries": pages] }
+            // One is damaged. Read each page on its own to find the others.
+            var days = [String](), pages = [Record](), damaged = [String]()
+            try db.run("SELECT DISTINCT ifnull(date(day),'an unknown date') FROM entries ORDER BY 1 DESC") { days.append($0) }
+            for day in days {
+                if let page = try? currentEntry(db, day) { pages.append(page) } else { damaged.append(day) }
+            }
+            var result: Record = ["entries": pages]
+            if !damaged.isEmpty {
+                result["backupWarning"] = "The journal page for \(damaged.joined(separator: ", ")) is damaged. Wordhoard left it unopened."
+            }
+            return result
+        }
     }
 
     private func allEntries(_ db: SQLite) throws -> [Record] {
-        try records(db, "SELECT body FROM entries ORDER BY day DESC", entries: true)
+        var pages = [Record]()
+        try db.run("SELECT day||body FROM entries ORDER BY day DESC") { row in
+            let page = try Self.storedEntry(decode(String(row.dropFirst(10))))
+            guard try page.field("date") == row.prefix(10) else { throw JournalError.invalid }
+            pages.append(page)
+        }
+        return pages
     }
 
     func projects(_ id: String? = nil, selection: String? = nil) throws -> Record {
@@ -317,14 +354,19 @@ struct Journal: Sendable {
             return try readSnapshot { try history($0, Self.identifier(id), selection: selection, project: true) }
         }
         return try readSnapshot { db in
-            var result = Record(), projects = [Record]()
-            try db.run("SELECT json_object('key',id,'book',json(body)) FROM projects") { body in
-                let row = try self.decode(body)
-                guard let book = row["book"] as? Record, let key = row["key"] as? String, book["id"] as? String == key else {
-                    result["backupWarning"] = "A manuscript has a damaged ID. Wordhoard left it unopened."
-                    return
+            var result = Record(), projects = [Record](), rows = [String]()
+            do { try db.run("SELECT rowid FROM projects NOT INDEXED") { rows.append($0) } }
+            catch { // The index still lists the others.
+                rows = []
+                try db.run("SELECT rowid FROM projects") { rows.append($0) }
+            }
+            for row in rows {
+                let stored = "SELECT json(body) FROM projects WHERE rowid=? AND id=json_extract(body,'$.id')"
+                if let body = try? db.scalar(stored, [row]), let book = try? Self.storedProject(decode(body)) {
+                    projects.append(book)
+                } else {
+                    result["backupWarning"] = "A manuscript is damaged. Wordhoard left it unopened."
                 }
-                projects.append(try Self.storedProject(book))
             }
             result["projects"] = projects.sorted { ($0["updatedAt"] as? Int ?? 0) > ($1["updatedAt"] as? Int ?? 0) }
             return result
@@ -344,7 +386,7 @@ struct Journal: Sendable {
         result["goal"] = try Backups.checked("daily goal") {
             try configuredGoal(db).map { try Self.integer($0, 100_000, minimum: 1) }
         }
-        let badges = try Backups.checked("badge record") { try earned(db) }
+        let badges = try Backups.checked("badge record") { try earned(db, strict: true) }
         if !badges.isEmpty { result["earned"] = badges }
         return result
     }
@@ -399,18 +441,26 @@ struct Journal: Sendable {
             .filter { Self.matches($0.lastPathComponent, #"before-[0-9.]+\.sqlite3"#) }
             .map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
             .sorted { $0.1 > $1.1 }
-        for (old, _) in copies.dropFirst(3) { try? files.removeItem(at: old) }
+        // The copy just made stays, whatever dates the others carry.
+        for (old, _) in copies.dropFirst(3) where old.lastPathComponent != copy.lastPathComponent {
+            try? files.removeItem(at: old)
+        }
     }
 
-    private func snapshot(_ db: SQLite) throws -> String? {
-        try backups.publish(db, in: home.appending(component: "backups"), day: Self.today, protected: protectedBackups) {
+    private func snapshot(again: Bool) throws -> String? {
+        // A connection that has met a damaged page refuses every change.
+        // Nothing has changed yet, so read the journal through another.
+        let db = try SQLite(path)
+        return try backups.publish(db, in: home.appending(component: "backups"), day: Self.today, protected: protectedBackups, again: again) {
             try encode(backupSettings(db))
         }
     }
 
     private func currentEntry(_ db: SQLite, _ day: String) throws -> Record? {
-        guard let body = try db.scalar("SELECT body FROM entries WHERE day=?", [day]) else { return nil }
-        let entry = try Self.storedEntry(decode(body))
+        guard let entry = try Backups.checked("journal page for \(day)", {
+            try db.scalar("SELECT CASE WHEN json_valid(body) THEN body ELSE '' END FROM entries WHERE day=?", [day])
+                .map { try Self.storedEntry(decode($0)) }
+        }) else { return nil }
         // Closing a day and changing its goal write by the stored date.
         guard entry["date"] as? String == day else { throw JournalError.invalid }
         return entry
@@ -441,30 +491,83 @@ struct Journal: Sendable {
         return try encode(record)
     }
 
-    private func archive(_ db: SQLite, _ current: Record, key: String, projectBody: String? = nil) throws {
+    // Whether a save takes out one long passage, or more than half of the text.
+    private static func largeCut(_ before: String, _ after: String, limit: Int) -> Bool {
+        if (before as NSString).isEqual(to: after) { return false }
+        let old = Array(before.unicodeScalars), new = Array(after.unicodeScalars)
+        let shared = min(old.count, new.count)
+        var start = 0, end = 0
+        while start < shared, old[start] == new[start] { start += 1 }
+        while end < shared - start, old[old.count - end - 1] == new[new.count - end - 1] { end += 1 }
+        return old.count - start - end > min(limit, old.count / 2)
+    }
+
+    private static func versions(project: Bool) -> (table: String, key: String) {
+        project ? ("project_revisions", "id") : ("revisions", "day")
+    }
+
+    private func archive(_ db: SQLite, _ current: Record, key: String, projectBody: String? = nil, keep: Bool) throws {
         guard let revision = current["revision"] as? Int else { throw JournalError.invalid }
-        let (table, column) = projectBody == nil ? ("revisions", "day") : ("project_revisions", "id")
+        let (table, column) = Self.versions(project: projectBody != nil)
         try db.run("INSERT INTO \(table) (\(column),revision,body) VALUES (?,?,?)",
                    [key, String(revision), projectBody ?? encode(current)])
-        // Use the time index so autosave never parses every previous manuscript.
+        // Mark the version from before a large change, so that it outlives the
+        // saves right after it. Earlier releases ignore these settings.
+        let mark = "kept:\(table):\(key):"
+        if keep {
+            try db.run("INSERT OR REPLACE INTO settings VALUES (?,strftime('%s','now'))", [mark + String(revision)])
+            try db.run("""
+                DELETE FROM settings WHERE name GLOB ? AND name NOT IN (
+                    SELECT name FROM settings WHERE name GLOB ? ORDER BY CAST(substr(name,length(?)+1) AS INTEGER) DESC LIMIT 50
+                )
+                """, [mark + "*", mark + "*", mark])
+        }
+    }
+
+    // Thin out the older versions once the save is on disk. SQLite can't
+    // remove a version that it can't read, and a connection that has met a
+    // damaged page refuses every change. Neither may cost the writer a save.
+    private func prune(_ key: String, project: Bool = false, damaged: [String] = []) {
+        let (table, column) = Self.versions(project: project), mark = "kept:\(table):\(key):"
+        // Use the time index so a save never parses every previous manuscript.
         // Keep the opening copy even when work resumes after a long gap.
         // Group days locally but use elapsed time for ten-minute intervals
         // so both occurrences of an hour survive when clocks go back.
-        try db.run("""
+        // Count the days written, not the calendar. Then a save under a wrong
+        // date takes one place among the 30 and leaves the others alone.
+        let thin = """
             WITH versions AS (
                 SELECT revision, json_extract(body,'$.updatedAt') / 1000 AS stamp
                 FROM \(table) INDEXED BY \(table)_time WHERE \(column)=?
+                    AND rowid NOT IN (SELECT value FROM json_each(?))
             ), recent AS (SELECT revision FROM versions ORDER BY revision DESC LIMIT 5),
-            dated AS (SELECT revision, date(stamp,'unixepoch','localtime') AS saved, stamp/600 AS slot FROM versions)
+            dated AS (SELECT revision, date(stamp,'unixepoch','localtime') AS saved, stamp/600 AS slot FROM versions),
+            daily AS (SELECT max(revision) AS revision FROM dated WHERE saved<>date('now','localtime')
+                      GROUP BY saved ORDER BY saved DESC LIMIT 30)
             DELETE FROM \(table) WHERE \(column)=? AND revision IN (
                 SELECT revision FROM versions
                 EXCEPT SELECT revision FROM recent
                 EXCEPT SELECT min(revision) FROM dated WHERE saved=date('now','localtime') GROUP BY slot
-                EXCEPT SELECT max(revision) FROM dated WHERE saved BETWEEN
-                    date('now','localtime','-30 days') AND date('now','localtime','-1 day') GROUP BY saved
+                EXCEPT SELECT revision FROM daily
                 EXCEPT SELECT max(revision) FROM dated WHERE saved<date('now','localtime')
+                EXCEPT SELECT CAST(substr(name,length(?)+1) AS INTEGER) FROM settings WHERE name GLOB ?
             )
-            """, [key, key])
+            """
+        let skipped = "[" + damaged.joined(separator: ",") + "]"
+        if (try? write(durable: false) { db, _ in
+            try db.run(thin, [key, skipped, key, mark, mark + "*"])
+            return (200, [:])
+        }) != nil { return }
+        // Leave the damaged versions where they are and thin out the others.
+        guard damaged.isEmpty, let db = try? SQLite(path) else { return }
+        let rows = Self.unreadable(db, table, "WHERE \(column)=?", [key])
+        if !rows.isEmpty { prune(key, project: project, damaged: rows) }
+    }
+
+    private static func unreadable(_ db: SQLite, _ table: String, _ condition: String, _ values: [String] = []) -> [String] {
+        var rows = [String]()
+        try? db.run("SELECT rowid FROM \(table) \(condition)", values) { rows.append($0) }
+        return rows.filter { (try? db.scalar("SELECT json_valid(body) FROM \(table) WHERE rowid=?", [$0])) != "1" }
     }
 
     private func writeEntry(_ db: SQLite, _ entry: inout Record, _ current: Record?) throws {
@@ -479,7 +582,7 @@ struct Journal: Sendable {
             }
             if changed("text") || changed("title") || current["origins"] as? NSArray != entry["origins"] as? NSArray ||
                current["ids"] as? NSDictionary != entry["ids"] as? NSDictionary {
-                try archive(db, current, key: day)
+                try archive(db, current, key: day, keep: Self.largeCut(current.field("text"), entry.field("text"), limit: 19))
             }
         }
         try db.run("INSERT OR REPLACE INTO entries (day,body) VALUES (?,?)", [day, savedVersion(&entry)])
@@ -488,7 +591,7 @@ struct Journal: Sendable {
     func save(_ day: String, _ raw: Any) throws -> (Int, Record) {
         guard let raw = raw as? Record else { throw JournalError.invalid }
         let (entry, repaired) = try Self.saveEntry(raw, on: day)
-        return try write { db, snapshot in
+        let reply = try write { db, snapshot in
             let current = try currentEntry(db, day)
             if stale(entry, current) {
                 if var current, try replay(db, day, raw, current) {
@@ -506,6 +609,8 @@ struct Journal: Sendable {
             if result.changed { page["settled"] = true }
             return (200, page)
         }
+        if reply.0 == 200 { prune(day) }
+        return reply
     }
 
     private static let draftAdjustments = ["editGrowth", "joinedCuts", "joinedRewrites", "nonWriting", "remainingImport",
@@ -559,7 +664,7 @@ struct Journal: Sendable {
         }
         func prose(_ group: [Record]) throws -> String {
             // Splitting consumes the ornament line. Match isSceneBreak in src/markdown.ts.
-            let scene = #"(?m)^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|#(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+)[ \t]*\r?$"#
+            let scene = #"(?m)^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|(?:#+|#(?:[ \t]+#)+)(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+|[⁂❧•·🌙🐑☾✦~]+(?:[ \t]+[⁂❧•·🌙🐑☾✦~]+)+)[ \t]*\r?$"#
             let text = try group.map { try $0.field("text") }.joined(separator: "\n")
             return text.replacingOccurrences(of: scene, with: "", options: .regularExpression)
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -815,7 +920,7 @@ struct Journal: Sendable {
         if let joined {
             guard replace, selected.count == 1, !selected.contains(joined) else { throw JournalError.invalid }
         }
-        return try write { db, snapshot in
+        let reply = try write { db, snapshot in
             let row = try db.scalar("SELECT body FROM projects WHERE id=?", [id])
             let current = try row.map { try Self.project(decode($0), id: id, stored: true) }
             if joined != nil, current == nil { throw JournalError.invalid }
@@ -835,7 +940,14 @@ struct Journal: Sendable {
             let result = try settleSave(db, activity, previous, project, current, repaired: repaired)
             if let book = result.project { project = book }
             let backfilled = try current.map { try backfill(db, $0, project, activity?["date"] as? String) } ?? false
-            if let current { try archive(db, current, key: id, projectBody: row) }
+            if let current {
+                var texts = [String: String]()
+                for chapter in project["chapters"] as? [Record] ?? [] { texts[try chapter.field("id")] = try chapter.field("text") }
+                let keep = try replace || (current["chapters"] as? [Record] ?? []).contains {
+                    try Self.largeCut($0.field("text"), texts[$0.field("id")] ?? "", limit: 999)
+                }
+                try archive(db, current, key: id, projectBody: row, keep: keep)
+            }
             try db.run("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", [id, savedVersion(&project)])
             if var activity = result.page {
                 try writeEntry(db, &activity, previous)
@@ -860,6 +972,11 @@ struct Journal: Sendable {
             if backfilled { project["backfilled"] = true }
             return (200, project)
         }
+        if reply.0 == 200 {
+            prune(id, project: true)
+            if let day = activity?["date"] as? String { prune(day) }
+        }
+        return reply
     }
 
     // Remove the connection from the shared map before using it. Only one
@@ -1217,7 +1334,7 @@ struct Journal: Sendable {
         var books = [Record]()
         try db.run("""
             SELECT CASE WHEN json_valid(body) AND id=json_extract(body,'$.id') THEN body ELSE '' END
-            FROM projects WHERE id<>? AND typeof(body)='text'
+            FROM projects WHERE id<>? AND typeof(body)='text' AND rowid NOT IN (\(unreadable["projects", default: ""]))
             """, [excluded], skipInvalidUTF8: true) { body in
             guard let book = try? Backups.Section.projects.stored(decode(body)),
                   let id = book["id"] as? String, !keys.contains(id) else { return }
@@ -1231,7 +1348,7 @@ struct Journal: Sendable {
         var rows = [Record]()
         try db.run("""
             SELECT body FROM entries INDEXED BY open_credit_days WHERE day NOT IN (?,?) AND \(Self.openDay)
-            AND typeof(body)='text' AND day=json_extract(body,'$.date')
+            AND typeof(body)='text' AND day=json_extract(body,'$.date') AND rowid NOT IN (\(unreadable["entries", default: ""]))
             """, [active, max(active, Self.today)], skipInvalidUTF8: true) { body in
             if let page = try? Backups.Section.entries.stored(decode(body)) { rows.append(page) }
         }
@@ -1264,7 +1381,8 @@ struct Journal: Sendable {
         // Covering index, no prose, timelines or survivor sets in this scan.
         try db.run("""
             SELECT day||json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins'))
-            FROM entries INDEXED BY page_origins WHERE json_type(body,'$.ids')='object'
+            FROM entries INDEXED BY page_origins
+            WHERE json_type(body,'$.ids')='object' AND rowid NOT IN (\(unreadable["entries", default: ""]))
             """, skipInvalidUTF8: true) { row in
             if !days.contains(String(row.prefix(10))) {
                 var page = Record()
@@ -1532,7 +1650,8 @@ struct Journal: Sendable {
         var ignored = 0
         let drafts = try records(db, """
             SELECT d.body FROM incoming_day_drafts d LEFT JOIN entries e USING(day)
-            WHERE json_type(d.body,'$.origins')='array' OR json_type(e.body,'$.tokens')='text'
+            WHERE json_type(d.body,'$.origins')='array'
+               OR CASE WHEN json_valid(e.body) THEN json_type(e.body,'$.tokens')='text' END
             """)
         for var draft in drafts {
             let day = try draft.field("date"), key = try draft.field("projectId"), chapter = try draft.field("chapterId")
@@ -1592,7 +1711,8 @@ struct Journal: Sendable {
         let today = Self.today
         try db.run("""
             SELECT i.body FROM incoming_entries i LEFT JOIN entries e USING(day)
-            WHERE (json_extract(e.body,'$.text')='' OR (e.day IS NULL AND json_type(i.body,'$.goal') IS NULL))
+            WHERE (CASE WHEN json_valid(e.body) THEN json_extract(e.body,'$.text')='' END
+                   OR (e.day IS NULL AND json_type(i.body,'$.goal') IS NULL))
               AND i.rowid IN (SELECT min(rowid) FROM incoming_entries GROUP BY day)
             """) { body in
             let incoming = try decode(body)

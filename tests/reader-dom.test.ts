@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import './dom.mjs'
 import {createEditor} from '../src/editor.ts'
 import {readerRange} from '../src/highlight.ts'
 import {markdown, readingPage} from '../src/markdown.ts'
 import {chapterTexts, type Manuscript} from '../src/manuscript.ts'
 import {searchText} from '../src/search-text.ts'
-import type {Project} from '../src/types.ts'
+import type {Chapter, Project} from '../src/types.ts'
 
 document.body.innerHTML = '<button data-action="outline">Outline</button><dialog id="modal"></dialog>'
 const {$, modal, popup} = await import('../src/ui.ts')
@@ -36,22 +36,52 @@ test('replacing an open dialog focuses its new heading unless a control asks for
   assert.equal(document.activeElement?.localName, 'input')
 })
 
-test('a story’s outline has one flat list of scenes', async t => {
-  const {setupOutline} = await import('../src/outline.ts')
-  Object.defineProperty(globalThis, 'matchMedia', {configurable:true, value:window.matchMedia})
-  t.after(() => { Reflect.deleteProperty(globalThis, 'matchMedia') })
-  const chapter = {id:'a', title:'At home', text:'First.\n\n***\n\nLast.'}
-  const project: Project = {kind:'story', id:'story', title:'Travel', revision:1, updatedAt:1, archived:false,
-    chapters:[chapter, {id:'b', title:'Away', text:'Gone.'}]}
+async function openOutline(t: TestContext, project: Project, chapter: Chapter) {
+  const {setupOutline} = await import('../src/outline.ts'), {bookPage} = await import('../src/book-page.ts')
+  const stubs = ['matchMedia', 'ResizeObserver', 'scrollY', 'innerHeight'] as const
+  for (const name of stubs) Object.defineProperty(globalThis, name, {configurable:true, value:window[name]})
   const ed = createEditor()
   ed.value = chapter.text
-  document.body.append(ed)
-  const outline = setupOutline(ed, project, chapter, () => {})
-  t.after(() => { outline.dispose(); ed.dispose(); ed.remove() })
+  const book = bookPage(() => {})
+  document.body.append(book.root)
+  book.show(project, chapter, ed, [])
+  const outline = setupOutline(ed, project, chapter, book, () => {})
+  t.after(() => {
+    outline.dispose()
+    book.dispose()
+    ed.dispose()
+    book.root.remove()
+    for (const name of stubs) Reflect.deleteProperty(globalThis, name)
+  })
+  return {outline, root:book.root}
+}
+
+test('a story’s outline has one flat list of scenes', async t => {
+  const chapter = {id:'a', title:'At home', text:'First.\n\n***\n\nLast.'}
+  const {outline} = await openOutline(t, {kind:'story', id:'story', title:'Travel', revision:1, updatedAt:1, archived:false,
+    chapters:[chapter, {id:'b', title:'Away', text:'Gone.'}]}, chapter)
   outline.toggle()
   assert.equal($('.outline-chapters').previousElementSibling?.firstChild?.textContent?.trim(), 'Scenes')
   assert.deepEqual(Array.from(document.querySelectorAll('.outline-chapters button span'), el => el.textContent), ['At home', 'Away'])
   assert.equal(document.querySelector('.scene-list'), null)
+})
+
+test('the outline finds the scene on screen whatever line endings a chapter was saved with', async t => {
+  const chapter = {id:'a', title:'At home', text:'Start.'}, text = 'One.\n\n***\n\nTwo.\n\n***\n\nThree.'
+  for (const end of ['\n', '\r\n', '\r']) {
+    const {outline, root} = await openOutline(t, {kind:'book', id:'book', title:'Travel', revision:1, updatedAt:1, archived:false,
+      chapters:[chapter, {id:'b', title:'Away', text:text.replaceAll('\n', end)}]}, chapter)
+    // Happy DOM has no layout. Give each line 100 pixels, with the second
+    // scene on the reading line.
+    const copy = root.querySelector<HTMLElement>('.chapter-copy'), reading = window.innerHeight * .31
+    assert.ok(copy)
+    root.querySelector('section')!.getBoundingClientRect = () => new window.DOMRect(0, -1000, 100, 100)
+    for (const [i, line] of [...copy.children].entries()) line.getBoundingClientRect = () => new window.DOMRect(0, reading + (i - 3) * 100, 100, 30)
+    copy.parentElement!.getBoundingClientRect = () => new window.DOMRect(0, reading - 400, 100, 900)
+    outline.toggle()
+    assert.equal($('.scene-list [aria-current]').textContent, 'Two.1')
+    outline.close()
+  }
 })
 
 test('reading a book or a chapter preserves title hashes without changing authored heading syntax', () => {

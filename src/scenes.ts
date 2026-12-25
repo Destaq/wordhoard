@@ -1,12 +1,12 @@
 import { blocks, inlineStyle } from './blocks.ts'
 import { applySplit, plainWords } from './journal.ts'
-import { exportMarkdown, headingTitle, isSceneBreak, lexMarkdown, orderedMarker } from './markdown.ts'
+import { breakMark, exportMarkdown, former, formerly, hardBreaks, headingTitle, isSceneBreak, lexMarkdown, orderedMarker, softBreaks } from './markdown.ts'
 import type { Manuscript } from './manuscript.ts'
 import { bodyText, parsedTokens } from './prose.ts'
 import { bare, scriptRows } from './script.ts'
 import { searchText } from './search-text.ts'
 import { beforeAppend, bookDefinitions, manuscriptChapters, splitSections, type Correction, type Definitions } from './references.ts'
-import type { Chapter, Entry, Project } from './types.ts'
+import { isSceneMark, type Chapter, type Entry, type Project } from './types.ts'
 import { Lexer, walkTokens, type Token } from './vendor/marked.esm.ts'
 
 export interface Scene { start: number, title: string, words: number }
@@ -224,6 +224,14 @@ function linkedLines(text: string, definitions: Definitions) {
   return lines
 }
 
+// The line that starts a scene in a story isn't kept in its text. Unless the
+// writer has chosen a mark, keep the first ornament as the mark of the story.
+function keepMark(project: Project, dividers: string) {
+  if (project.kind !== 'story' || project.sceneBreak !== undefined) return
+  const mark = dividers.split('\n').filter(isSceneBreak).map(line => breakMark(line)).find(isSceneMark)
+  if (mark) project.sceneBreak = mark
+}
+
 // Apply to the staged copy of the manuscript. Keep the first chapter's
 // identity and explicit title. Later chapters get their names from headings.
 export function splitScenes(project: Project, chapter: Chapter, entry: Entry): Chapter[] {
@@ -262,6 +270,7 @@ export function splitScenes(project: Project, chapter: Chapter, entry: Entry): C
   if (before.length !== after.length || before.some((link, i) => link !== after[i]))
     throw Error('Couldn’t split safely. Markdown would change a link. Check the lines beside the scene breaks.')
   applySplit(project, chapter, parts, result.map(scene => scene.start), entry)
+  keepMark(project, result.slice(1).map((scene, i) => text.slice(result[i]?.to, scene.from)).join('\n'))
   project.chapters.splice(index, 1, ...parts)
   return parts
 }
@@ -288,6 +297,7 @@ export function startScene(project: Project, chapter: Chapter, entry: Entry, at:
   if (visible(parts.map(part => bodyText(part.text, split)).join(' ')) !==
       visible(bodyText(before, definitions) + ' ' + bodyText(after, definitions))) return
   applySplit(project, chapter, parts, [0, at.end + rest.length - after.length], entry)
+  keepMark(project, text.slice(at.start, at.end))
   project.chapters.splice(index, 1, ...parts)
   return next
 }
@@ -324,38 +334,84 @@ export function chapterName(project: Manuscript, chapter: Passage) {
 // A leading ## can already serve as the chapter title. Every chapter
 // gets a boundary, including a single chapter with an automatic title.
 const openingTitle = /^(?:[ \t]*\r?\n)*## [ \t]*\S/
-function normalizeLines(text: string, edits: Correction[], title = false) {
+const anyTitle = /^((?:[ \t]*\r?\n)*)#{1,6}( +(?!#+[ \t]*\r?(?:\n|$))\S.*)/
+function flatTitle(text: string, edits: Correction[]) {
   let removed = 0
-  return text.replace(title ? /[\r\n]+/g : /\r\n?/g, (raw, at: number) => {
+  return text.replace(/[\r\n]+/g, (raw, at: number) => {
     edits.push([at - removed, 1, raw])
     removed += raw.length - 1
-    return title ? ' ' : '\n'
+    return ' '
   })
 }
 
+// Undo has a part for each kind of change, then the number of the rules that
+// wrote it. Without the number, a file follows the rules of version 1.0.7.
+const rules = '/2'
+interface Marked { label: string, kind: string, undo: string, body: string }
+const undoList = (edits: Correction[]) => edits.map(([at, length, raw]) => at + ':' + length + ':' + encodeURIComponent(raw)).join(',')
+function writeMarked(chapters: Marked[], numbered: boolean) {
+  return chapters.map(({label, kind, undo, body}) => {
+    const changes = numbered ? undo + rules : undo.replace(/\/+$/, '')
+    return `${label}${kind}]: #${chapters.length}${changes ? ' "' + changes + '"' : ''}\n\n${body}`
+  })
+}
+
+// Older versions can still open a file that comes out the same as before.
 export function exportChapters(project: Manuscript, mark = true) {
+  if (!mark) return chapterParts(project, false).map(c => c.body)
+  // Chapters remember their names, so look up the former ones on a copy.
+  const copy = {...project, chapters:project.chapters.map(c => ({...c}))}
+  const before = writeMarked(formerly(() => chapterParts(copy)), false), now = chapterParts(project)
+  return writeMarked(now, writeMarked(now, false).join('\n\n') !== before.join('\n\n'))
+}
+
+// A chapter on its own needs no title, only a way back to what was typed.
+export function exportPassage(text: string) {
+  text = text.replaceAll('\0', '')
+  const lines: Correction[] = [], escapes: Correction[] = []
+  const body = hardBreaks(exportMarkdown(softBreaks(text, lines), escapes)), label = unusedLabel([text])
+  if (body === text.replace(/\r\n?/g, '\n') && label === firstLabel) return text
+  const undo = [escapes, [], lines, []].map(undoList).join('/')
+  return writeMarked([{label, kind:'text', undo, body}], true).join('')
+}
+
+// The way back. Anything another app put above the passage stays above it.
+export function importPassage(source: string) {
+  const at = source.search(/^\[wordhoard-chapter(?:-\d+)?:text\]: #1(?: "[^"\n]*")?(?:\n\n|$)/m)
+  if (at < 0) return source
+  const file = source.slice(at), [passage] = markedChapters(file, 'story') ?? editedChapters(file, 'story') ?? []
+  return source.slice(0, at) + (passage?.text ?? withoutMarkers(file))
+}
+
+// Reserve a label that occurs nowhere else, even in examples.
+const firstLabel = '[wordhoard-chapter:'
+function unusedLabel(texts: string[]) {
+  const used = new Set<string>()
+  for (const text of texts) for (const [label] of text.matchAll(/\[wordhoard-chapter(?:-\d+)?:/gi)) used.add(label.toLowerCase())
+  let label = firstLabel
+  for (let i = 2; used.has(label); i++) label = `[wordhoard-chapter-${i}:`
+  return label
+}
+
+function chapterParts(project: Manuscript, mark = true): Marked[] {
   const chapters = project.chapters.map(c => {
-    const kind = c.title ? 'title' : openingTitle.test(c.text) ? 'scene' : 'auto'
+    // On screen and in print an opening heading of any level is the title.
+    const text = mark || c.title || project.kind === 'script' ? c.text :
+      c.text.replace(anyTitle, (all, before: string, title: string) => isSceneBreak(all.trim()) ? all : before + '##' + title)
+    const kind = c.title ? 'title' : openingTitle.test(text) ? 'scene' : 'auto'
     const heading: Correction[] = [], lines: Correction[] = [], labels: Correction[] = []
     let name = kind === 'scene' ? '' : chapterName(project, c)
     if (mark && c.title) {
-      const flat = normalizeLines(name, heading, true)
+      const flat = flatTitle(name, heading)
       name = headingTitle(flat)
       if (name !== flat) heading.push([name.lastIndexOf('\\'), 1, ''])
     }
-    const body = mark ? normalizeLines(c.text, lines) : c.text
+    const body = mark ? softBreaks(c.text, lines) : text
     return {kind, text:name ? `## ${name}\n\n${body}` : body, heading, lines, labels}
   })
-  if (!mark) return chapters.map(c => c.text)
+  if (!mark) return chapters.map(({kind, text}) => ({label:'', kind, undo:'', body:text}))
 
-  // Reserve a label that occurs nowhere else, even in examples.
-  const used = new Set<string>()
-  for (const {text} of [{text:project.title}, ...chapters]) {
-    for (const [label] of text.matchAll(/\[wordhoard-chapter(?:-\d+)?:/gi)) used.add(label.toLowerCase())
-  }
-  let label = '[wordhoard-chapter:'
-  for (let i = 2; used.has(label); i++) label = `[wordhoard-chapter-${i}:`
-
+  const label = unusedLabel([project.title, ...chapters.map(c => c.text)])
   const sources = manuscriptChapters(['# ' + headingTitle(project.title), ...chapters.map(c => c.text)],
     [[], ...chapters.map(c => c.labels)])
   return chapters.map(({kind, labels, lines, heading}, i) => {
@@ -367,10 +423,7 @@ export function exportChapters(project: Manuscript, mark = true) {
     // Ordinary Markdown reference definitions stay invisible in other
     // readers. Their optional title records only changed syntax. Separate
     // the heading and body before restoring their original line endings.
-    const undo = [escapes, labels, lines, heading].map(edits =>
-      edits.map(([at, length, raw]) => at + ':' + length + ':' + encodeURIComponent(raw)).join(',')
-    ).join('/').replace(/\/+$/, '')
-    return `${label}${kind}]: #${chapters.length}${undo ? ' "' + undo + '"' : ''}\n\n${body}`
+    return {label, kind, undo:[escapes, labels, lines, heading].map(undoList).join('/'), body:hardBreaks(body)}
   })
 }
 
@@ -392,25 +445,35 @@ function undoExport(text: string, changes?: string) {
 // Check the complete set before interpreting a reference as a boundary.
 // Keep the writer's scene heading, remove an added one and only store
 // explicit titles so an untitled chapter keeps following its first heading.
-export function markedChapters(source: string) {
-  const cover = /^# ([^\n]*)\n\n/.exec(source)
+export const markedChapters = (source: string, kind: Project['kind'] = 'book') => readMarked(source, kind)
+
+// An edit made in another app voids the corrections. Then keep the chapters
+// and the text just as they stand in the file.
+export const editedChapters = (source: string, kind: Project['kind'] = 'book') => readMarked(source, kind, true)
+
+function readMarked(source: string, kind: Project['kind'], edited = false): Passage[] | undefined {
+  const cover = /^# ([^\n]*)\n\n/.exec(source), whole = source
   source = source.slice(cover?.[0].length ?? 0)
   const label = /^\[wordhoard-chapter(?:-\d+)?:/.exec(source)?.[0]
   if (!label) return
+  const numbered = /^[^\n]*\/2"(?:\n|$)/.test(source)
+  if (!numbered && !former) return formerly(() => readMarked(whole, kind, edited))
+  const soft = (text: string) => numbered ? softBreaks(text) : text
+  source = soft(source)
   const parts = source.slice(label.length).split('\n\n' + label)
   const chapters: Passage[] = [], automatic = new Map<Passage, string>()
   let corrected = false
   for (const part of parts) {
-    const marker = /^(title|auto|scene)\]: #(\d+)(?: "([^"\n]+)")?\n\n/.exec(part)
-    if (!marker || Number(marker[2]) !== parts.length) return
-    const [escapes, labels, lines, heading] = marker[3]?.split('/') ?? []
-    corrected ||= !!marker[3]
+    const marker = /^(title|auto|scene|text)\]: #(\d+)(?: "([^"\n]+)")?\n\n/.exec(part)
+    if (!marker || Number(marker[2]) !== parts.length || marker[1] === 'text' && parts.length > 1) return
+    const [escapes, labels, lines, heading] = edited ? [] : marker[3]?.split('/') ?? []
+    corrected ||= !edited && !!marker[3]
     const raw = undoExport(part.slice(marker[0].length), escapes)
     if (raw === undefined) return
     const body = undoExport(raw, labels)
     if (body === undefined) return
-    const header = marker[1] === 'scene' ? null : /^## ([^\n]+)\n\n/.exec(body)
-    if (!header && (marker[1] !== 'scene' || !openingTitle.test(body))) return
+    const header = marker[1] === 'title' || marker[1] === 'auto' ? /^## ([^\n]+)\n\n/.exec(body) : null
+    if (!header && marker[1] !== 'text' && (marker[1] !== 'scene' || !openingTitle.test(body))) return
     const text = undoExport(body.slice(header?.[0].length ?? 0), lines)
     const title = undoExport(header?.[1] ?? '', heading)
     if (text === undefined || title === undefined) return
@@ -420,8 +483,18 @@ export function markedChapters(source: string) {
   }
   // Never let a stale or forged correction replace a writer's edits.
   // Accept it only if exporting the result reproduces the entire body.
-  const book: Manuscript = {kind:'book', title:cover?.[1] ?? '', chapters}
-  if (corrected && exportChapters(book).join('\n\n') !== source) return
+  const book: Manuscript = {kind, title:cover?.[1] ?? '', chapters}
+  const again = () => parts[0]?.startsWith('text]') ? exportPassage(chapters[0]?.text ?? '') : exportChapters(book).join('\n\n')
+  if (corrected && soft(again()) !== source) return
   for (const [chapter, title] of automatic) if (title !== chapterName(book, chapter)) chapter.title = title
-  return chapters
+  // Leave behind the names that were looked up by other rules.
+  return chapters.map(c => ({...c}))
+}
+
+// When a chapter was taken out as well, just leave out the lines that mark them.
+export function withoutMarkers(source: string) {
+  const label = /^(?:# [^\n]*\n\n)?\[(wordhoard-chapter(?:-\d+)?:)/.exec(source)?.[1]
+  if (!label) return source
+  return source.replace(/^# [^\n]*\n\n/, '')
+    .replace(new RegExp('^\\[' + label + '(?:title|auto|scene|text)\\]: #\\d+(?: "[^"\\n]*")?(?:\\n\\n|$)', 'gm'), '')
 }

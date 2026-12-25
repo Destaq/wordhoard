@@ -1,5 +1,6 @@
 import { hasEntry, plural } from './journal.ts'
 import { libraryIndex, searchYear, type SearchDocument, type SearchResult, type Snippet } from './search.ts'
+import { projectIcon } from './project-look.ts'
 import type { Chapter, Entries, Project, Projects } from './types.ts'
 import { $, escape as esc, icon } from './ui.ts'
 
@@ -37,14 +38,15 @@ function highlighted({text, marks}: Snippet) {
   return html + esc(text.slice(at))
 }
 
-function result({destination, heading, hits}: SearchResult) {
+function result({destination, heading, hits}: SearchResult, projects: Projects) {
   const journal = 'date' in destination
   const target = journal ? `data-action="date" data-day="${esc(destination.date)}"` :
     `data-action="open" data-id="${esc(destination.id)}" data-chapter="${esc(destination.chapter)}"`
   const jump = (hit?: {start: number, end: number}) => hit ? `${target} data-pos="${hit.start}" data-end="${hit.end}"` : target
   const kind = journal ? 'Journal' : destination.archived ? 'Archived manuscript' : 'Manuscript'
+  const project = journal ? undefined : projects.get(destination.id)
   return `<section class="passages">
-    <h2><button type="button" ${jump(hits[0])}>${icon(journal ? 'notebook-text' : 'book')}<span>${highlighted(heading)}</span>
+    <h2><button type="button" ${jump(hits[0])}>${icon(journal ? 'notebook-text' : project ? projectIcon(project) : 'book')}<span>${highlighted(heading)}</span>
       <small>${kind}</small></button></h2>
     ${hits.map(hit => `<button type="button" class="passage" ${jump(hit)}>
       <span>${highlighted(hit)}</span>${icon('chevron-right')}</button>`).join('')}
@@ -77,7 +79,7 @@ export function mountSearch(root: HTMLElement, browse: HTMLElement, library: Lib
   let limit = library.search?.limit ?? 30, scroll = library.scroll, moreFrom: number | undefined
   const index = libraryIndex(docs, page => {
     status.textContent = page.total ? plural(page.total, 'document') : 'No matches'
-    results.innerHTML = page.results.map(result).join('')
+    results.innerHTML = page.results.map(r => result(r, library.projects)).join('')
     if (page.total > limit) {
       const more = document.createElement('button')
       more.type = 'button'

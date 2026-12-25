@@ -57,32 +57,48 @@ function lines(rows: Row[], {esc,fold,note}: Helpers, script: boolean) {
     `<ol class="craft-lines">${items}</ol>`)
 }
 
-function echoes(rows: Row[], worst: CraftStats['worst'], {esc,note,decimal,fold}: Helpers) {
+function echoExample({word,hits,spellings,distance}: CraftStats['worst'][number], text: string, title: string, id: string, {esc}: Pick<Helpers,'esc'>) {
+  const first=hits[0], last=hits.at(-1)
+  const target=spellings.at(-1)
+  if (!first || !last || !target) return ''
+  let cursor=Math.max(0,first[0]-32), sample=cursor?'…':''
+  const fragment=(from: number, to: number)=>esc(text.slice(from,to).replace(/[*_#>]/g,''))
+  for (const [i,[start,end]] of hits.entries()) {
+    sample+=fragment(cursor,start)+'<mark>'+esc(spellings[i] ?? word)+'</mark>'
+    cursor=end
+  }
+  sample+=fragment(cursor,cursor+32)+(cursor+32<text.length?'…':'')
+  const label=(title?title+' · ':'')+hits.length+' times in '+(distance+1)+' words'
+  if (!id) return `<p><b>${label}</b>${sample}</p>`
+  return `<p><button type="button" class="ins-link" data-open-chapter="${esc(id)}" data-offset="${last[0]}"
+      data-length="${last[1]-last[0]}" data-echo="${esc(target)}" aria-label="Jump to ${esc(word)} in ${label}">${label}</button>${sample}</p>`
+}
+const echoNote='An echo is a word you’ve used in the last 40 words. Wordhoard skips common words and likely names.'
+
+function echoes(rows: Row[], worst: CraftStats['worst'], helpers: Helpers) {
+  const {note,decimal,fold}=helpers
   const count=rows.reduce((sum,row)=>sum+row.echoes,0)
   const peak=rows.reduce((max,row)=>Math.max(max,row.rate),1)
   const rates=rows.map(({title,rate,first})=>`<div><dt>${title}</dt><dd>
     <span class="ins-freq" aria-hidden="true"><i style="width:${100*rate/peak}%"></i></span>
     <span>${first?decimal(rate):'—'}</span></dd></div>`).join('')
-  const examples=worst.map(({part,word,hits,spellings,distance})=>{
-    const row=rows[part], first=hits[0], last=hits.at(-1)
-    const target=spellings.at(-1)
-    if (!row || !first || !last || !target) return ''
-    const {text,title,id}=row
-    let cursor=Math.max(0,first[0]-32), sample=cursor?'…':''
-    const fragment=(from: number, to: number)=>esc(text.slice(from,to).replace(/[*_#>]/g,''))
-    for (const [i,[start,end]] of hits.entries()) {
-      sample+=fragment(cursor,start)+'<mark>'+esc(spellings[i] ?? word)+'</mark>'
-      cursor=end
-    }
-    sample+=fragment(cursor,cursor+32)+(cursor+32<text.length?'…':'')
-    const label=title+' · '+hits.length+' times in '+(distance+1)+' words'
-    return `<p><button type="button" class="ins-link" data-open-chapter="${esc(id)}" data-offset="${last[0]}"
-      data-length="${last[1]-last[0]}" data-echo="${esc(target)}" aria-label="Jump to ${esc(word)} in ${label}">${label}</button>${sample}</p>`
+  const examples=worst.map(echo=>{
+    const row=rows[echo.part]
+    return row?echoExample(echo,row.text,row.title,row.id,helpers):''
   }).join('')
   return fold('Echoes',number(count)+(count===1?' echo':' echoes'),
-    note('An echo is a word you’ve used in the last 40 words. Wordhoard skips common words and likely names.')+
+    note(echoNote)+
     `<div class="ins-cols craft-echoes"><section><h3>Echoes per 1,000 words</h3><dl class="ins-dist">${rates}</dl></section>
       ${examples?`<section class="ins-excerpts"><h3>Closest repetitions</h3>${examples}</section>`:''}</div>`)
+}
+
+// One entry has nothing to compare, so it shows the repetitions alone.
+export function entryEchoes({rows,worst}: CraftStats, source: string, helpers: Helpers) {
+  const row=rows[0]
+  if (!row?.echoes) return ''
+  const text=source.replace(/\r\n?/g,'\n')
+  return helpers.fold('Echoes',number(row.echoes)+(row.echoes===1?' echo':' echoes'),
+    helpers.note(echoNote)+`<div class="ins-excerpts">${worst.map(echo=>echoExample(echo,text,'','',helpers)).join('')}</div>`)
 }
 
 export function craftReport(stats: CraftStats, project: Project, chapter: string, unit: string, helpers: Helpers) {

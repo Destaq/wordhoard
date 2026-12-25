@@ -245,7 +245,7 @@ struct WebService: Sendable {
         } catch let error as JournalError where error == .invalid || error == .goalChanged {
             response = .error(400, error.localizedDescription)
         } catch let error as Backups.Damage {
-            let message = request.path == "/api/day-drafts" ? error.warning : error.message
+            let message = request.path == "/api/backup" ? error.message : error.warning
             response = try! .json(500, ["error": message, "backupWarning": error.warning])
         } catch {
             response = .fileError

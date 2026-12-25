@@ -111,3 +111,33 @@ test('save errors, alerts and placeholders have AA contrast against their render
   }
   assert.deepEqual(failures, [])
 })
+
+test('each choice in a new project stays on one line at every width and text size', async t => {
+  t.after(async () => {
+    await page.setViewportSize({width:1280, height:720})
+    await page.evaluate(() => { document.documentElement.style.fontSize = '' })
+  })
+  await open()
+  await page.click('[data-go=library]')
+  await page.click('[data-action=new]')
+  await page.waitForSelector('.choose')
+  const failures = []
+  for (const size of [12, 16, 20, 24, 28]) for (const width of [320, 375, 480, 600, 601, 700, 900, 1280]) {
+    await page.setViewportSize({width, height:900})
+    const bad = await page.evaluate(size => {
+      document.documentElement.style.fontSize = size + 'px'
+      const labels = [...document.querySelectorAll('.choose label')]
+      const right = document.querySelector('.choose').getBoundingClientRect().right
+      const wraps = labels.some(label => {
+        const range = document.createRange()
+        range.selectNodeContents(label.lastChild)
+        return range.getClientRects().length > 1
+      })
+      const rows = new Set(labels.map(label => Math.round(label.getBoundingClientRect().top))).size
+      return wraps || rows === 2 || labels.some(label => label.scrollWidth > label.clientWidth + 1 ||
+        label.getBoundingClientRect().right > right + 1)
+    }, size)
+    if (bad) failures.push(size + 'px at ' + width)
+  }
+  assert.deepEqual(failures, [])
+})

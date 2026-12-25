@@ -1,5 +1,6 @@
 import type {Entry, TimelinePoint} from './types.ts'
 import type {JournalVocabulary} from './vocabulary.ts'
+import {keptTimeline} from './sessions.ts'
 
 interface Run {
   date: string
@@ -92,7 +93,7 @@ export function habitStats(entries: TimingDay[], today: string): HabitTiming {
   const waits: number[]=[], monthly=new Map<string,{waits:number[],longest:Run}>()
   let longest: Run | null=null
   for (const {date,timeline,sessionTimeline,startedAt,breaks} of entries.filter(e=>e.date<=today).sort((a,b)=>a.date.localeCompare(b.date))) {
-    const samples=minutes(sessionTimeline??timeline), month=date.slice(0,7)
+    const samples=minutes(keptTimeline({timeline,sessionTimeline})), month=date.slice(0,7)
     const first=samples[0]?.first
     if (!first) continue
     const recorded=startedAt!=null && startedAt<=first[0] && minute(startedAt)===minute(first[0])

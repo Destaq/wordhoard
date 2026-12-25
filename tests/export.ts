@@ -33,8 +33,8 @@ export function roundTrip(source: string | Manuscript, only?: number) {
   const index = typeof source === 'string' ? 0 : only
   const first = prepareSubmission(book, index).markdown
   if (index === undefined) {
-    if (book.kind === 'book')
-      assert.deepEqual(markedChapters(bookSource(first, book.title)), book.chapters.map(({title, text}) => ({title, text})))
+    if (book.kind !== 'script')
+      assert.deepEqual(markedChapters(bookSource(first, book.title), book.kind), book.chapters.map(({title, text}) => ({title, text})))
     const editor = createEditor()
     try {
       editor.value = first
@@ -46,7 +46,9 @@ export function roundTrip(source: string | Manuscript, only?: number) {
     const chapters = book.chapters.map(c => c.text)
     const refs = bookDefinitions(chapters), original = chapters[index] ?? ''
     const excerpt = chapterMarkdown(chapters, index)
-    const reopened = story(first)
+    const [passage] = markedChapters(first, 'story') ?? [{text:first}]
+    assert.equal(passage?.text, excerpt)
+    const reopened = story(excerpt)
     const second = prepareSubmission(reopened, 0).markdown
     // Dropping uncited notes may change the endnote list alone. Escaping
     // the resulting excerpt must preserve that list too.

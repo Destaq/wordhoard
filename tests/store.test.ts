@@ -524,7 +524,7 @@ test('a project and daily credit commit together, with no partial write on a sta
   assert.equal('activity' in staleBook, false)
 
   recordEdit(entry, 'Journal notes from the first tab', Date.now())
-  author.mark(null, entry)
+  author.mark(book, entry)
   assert.equal(await author.flush(), true)
   recordManuscriptEdit(staleEntry, staleBook, staleBook.chapters[0], staleBook.chapters[0].text + ' more', Date.now())
   other.mark(staleBook, staleEntry)
@@ -549,6 +549,27 @@ test('a project and daily credit commit together, with no partial write on a sta
   other.discardLocal()
   assert.equal(other.dirty(), false)
   assert.deepEqual(reopened.drafts(), [])
+})
+
+test('a journal page, a goal and two books saved from separate windows never block each other', async t => {
+  const novel = await fixture(t), entry = novel.entryFor(), book = manuscript(novel, entry, 'It began.'), [chapter] = book.chapters
+  assert.ok(chapter)
+  const save = (store: Store, book: Project | null, day: Entry) => (store.mark(book, day), store.flush())
+  assert.ok(await save(novel, book, entry))
+  const diary = await tab(t), page = diary.entryFor()
+  await novel.setGoal(6)
+  recordEdit(page, 'Dear diary.', Date.now())
+  assert.ok(await save(diary, manuscript(diary, page, 'Other book.'), page))
+  recordManuscriptEdit(entry, book, chapter, 'It began. More.', Date.now())
+  assert.ok(await save(novel, book, entry))
+  recordEdit(page, 'Dear diary. Bye.', Date.now())
+  assert.ok(await save(diary, null, page))
+  const day = (await tab(t)).entryFor()
+  assert.deepEqual(day, page)
+  assert.deepEqual([day.text, day.goal, dailyCount(day), day.peakWords, done(day)], ['Dear diary. Bye.', 6, 8, 8, true])
+  // Two versions of the page itself still need the writer.
+  recordEdit(entry, 'Dear diary. Hello.', Date.now())
+  assert.equal(await save(novel, null, entry), false)
 })
 
 test('a lost success response and retry never double-count manuscript words', async t => {
@@ -589,6 +610,25 @@ async function failSave(store: Store) {
     globalThis.fetch = send
   }
 }
+
+test('typing after a failed save keeps the failure on screen until a save succeeds', async t => {
+  const store = await fixture(t)
+  const entry = store.entryFor()
+  recordEdit(entry, 'Before the fault.', Date.now())
+  store.mark(null, entry)
+  await failSave(store)
+  recordEdit(entry, 'Before the fault. More words.', Date.now())
+  store.mark(null, entry)
+  assert.match(store.problem()?.message ?? '', /Offline/)
+  // The page says that saving works again, and must not find the old failure.
+  const problems: unknown[] = []
+  window.addEventListener('savedrevision', () => problems.push(store.problem()))
+  assert.equal(await store.flush(), true)
+  // The refused words are saved first, then the newer ones.
+  assert.deepEqual(problems, [null, null])
+  assert.equal(store.problem(), null)
+  assert.equal((await tab(t)).entryFor().text, entry.text)
+})
 
 test('offline drafts remain available until a successful retry', async t => {
   const store = await fixture(t)
@@ -1566,6 +1606,27 @@ test('prose takes priority when even the target would exceed recovery space', as
   const recovered = (await tab(t)).drafts()[0]?.project
   assert.equal(recovered?.chapters[0]?.text, book.chapters[0]?.text)
   assert.equal(recovered?.target, undefined)
+})
+
+test('recovery keeps the look of a manuscript and leaves out a damaged one', async t => {
+  const store = await fixture(t), entry = store.entryFor()
+  const book = manuscript(store, entry, 'A new chapter. '.repeat(100))
+  Object.assign(book, {sceneBreak:'🐑', icon:'sheep'})
+  limitStorage(2500)
+  store.mark(book, entry)
+  const [key] = Object.keys(localStorage)
+  assert.ok(key)
+  const cached = JSON.parse(localStorage.getItem(key) ?? '{}')
+  assert.ok(cached.compact)
+  const reopened = await tab(t), look = () => {
+    const project = reopened.drafts()[0]?.project
+    assert.equal(project?.chapters[0]?.text, book.chapters[0]?.text)
+    return [project?.sceneBreak, project?.icon]
+  }
+  assert.deepEqual(look(), ['🐑', 'sheep'])
+  Object.assign(cached.project, {sceneBreak:'a\nb', icon:7})
+  localStorage.setItem(key, JSON.stringify(cached))
+  assert.deepEqual(look(), [undefined, undefined])
 })
 
 test('compact recovery keeps unsaved prose when another window shortens a different chapter', async t => {

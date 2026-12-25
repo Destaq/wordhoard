@@ -6,8 +6,9 @@ import {createEditor, installClipboard} from '../src/editor.ts'
 import {badgeCount, blankEntry, dailyCount, done, importProject, recordEdit,
   recordManuscriptEdit, restoreChapters, shift, splitChapter} from '../src/journal.ts'
 import {markdown} from '../src/markdown.ts'
+import {projected} from '../src/origins.ts'
 import {exportBackup, parseImport} from '../src/transfer.ts'
-import type {Chapter, DayDraft, Entry, Project} from '../src/types.ts'
+import type {Chapter, DayDraft, Entry, OriginRun, Project, RunId} from '../src/types.ts'
 
 Object.defineProperty(globalThis,'HTMLTextAreaElement',{value:window.HTMLTextAreaElement})
 installClipboard()
@@ -214,4 +215,26 @@ test('Salmon loses deleted split writing even when the new chapter gains 500 oth
   assert.deepEqual(salmon(),[1,false])
   recordManuscriptEdit(today,book,chapter,chapter.text+' sleet'.repeat(499),6)
   assert.deepEqual(salmon(),[500,true])
+})
+
+test('passing over imported text finds the same credit as looking at each of its words', () => {
+  const lines = ['Rain fell.', 'well-known', 'don’t', 'שלום 🌙', '', '1887', 'e\u0301t\u00e9 x'], ids = Array.from({length:5}, () => crypto.randomUUID())
+  let seed = 5
+  const random = (n: number) => (seed = seed * 48271 % 2147483647) % n
+  for (let i = 0; i < 400; i++) {
+    const text = Array.from({length:random(40) + 1}, () => lines[random(lines.length)]).join('\n') + '\nEnd'
+    const origins: OriginRun[] = [], runIds: Record<string, RunId> = {}
+    for (let at = 0; at < text.length;) {
+      const end = Math.min(text.length, at + 1 + random(random(3) ? 60 : 4)), kind = (['typed', 'short paste', 'pasted', 'legacy'] as const)[random(4)] ?? 'pasted'
+      if (kind !== 'pasted' && random(4)) {
+        runIds[origins.length] = [ids[random(5)] ?? '', at]
+        origins.push([at, end, kind, random(2) ? monday : tuesday])
+      } else origins.push([at, end, 'pasted'])
+      at = end
+    }
+    // One styled word at the end makes the prose differ from its source.
+    const styled = text + '\n\n*x*', length = text.length
+    const plain = projected({text, origins, ids:runIds}, tuesday)
+    assert.deepEqual(plain, projected({text:styled, origins:[...origins, [length, styled.length, 'pasted']], ids:runIds}, tuesday), text)
+  }
 })

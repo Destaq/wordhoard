@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
+import { memoryUsage } from 'node:process'
 import test from 'node:test'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import './dom.mjs'
 import { roundTrip } from './export.ts'
 import { Marked } from '../src/vendor/marked.esm.ts'
 import { blocks } from '../src/blocks.ts'
 import { countWords, words } from '../src/journal.ts'
-import { combineChapters, htmlDocument, inlineTokens, markdown, renderMarkdown, safeLink } from '../src/markdown.ts'
+import { combineChapters, formerly, htmlDocument, inlineTokens, lexMarkdown, markdown, renderMarkdown, safeLink } from '../src/markdown.ts'
+import { withoutMarkers } from '../src/scenes.ts'
 
 test('inline tokens retain exact source offsets across nesting and triple-star boundaries', () => {
   for (const line of ['**very *bold***', '*very **bold***', '**bold*x***', '***both***',
@@ -202,7 +206,7 @@ test('standard Markdown readers see the written dates, including inside quotes a
     '3. First\n9. Last\n1945. Home\n\n- 2000. Here\n\n    1945. Also here'
   const file = roundTrip(source)
   assert.equal(markdown(file), markdown(source))
-  assert.ok(file.startsWith('1945\\. We fled.\n\n1968\\. We returned.\n\n1989\\.'))
+  assert.ok(withoutMarkers(file).startsWith('1945\\. We fled.\n\n1968\\. We returned.\n\n1989\\.'))
   assert.ok(file.includes('> 123456\\) Later'))
   assert.ok(file.includes('3. First\n9. Last\n\n1945\\. Home'))
   const article = document.createElement('article')
@@ -218,12 +222,12 @@ test('date escapes preserve surrounding block boundaries and literal examples', 
     assert.equal(markdown(roundTrip(source)), markdown(source))
   }
   const code = '    1945. Code\n\n```\n1968. Code\n```\n\n`start\n1989. Code\nend`'
-  assert.equal(roundTrip(code + '\n\n1945. Prose'), code + '\n\n1945\\. Prose')
+  assert.equal(withoutMarkers(roundTrip(code + '\n\n1945. Prose')), code + '\n\n1945\\. Prose')
   for (const source of ['1945. News\n===', '> 1945. News\n> ---']) {
     assert.equal(markdown(roundTrip(source)), markdown(source))
   }
   const mixed = '1945. News\r\n\r\n```\n1968. Code\n```'
-  assert.equal(roundTrip(mixed), mixed.replace('1945.', '1945\\.'))
+  assert.equal(withoutMarkers(roundTrip(mixed)), '1945\\. News\n\n```\n1968. Code\n```')
 })
 
 test('a year at the start of a Setext title or table header stays visible', () => {
@@ -239,7 +243,7 @@ test('a year at the start of a Setext title or table header stays visible', () =
 test('an escaped date keeps a footnote and the following divider outside the paragraph', () => {
   const source = '1945. We fled.[^when]\n[^when]: In May.\n---\nHome at last.'
   const file = roundTrip(source)
-  assert.ok(file.startsWith('1945\\.'))
+  assert.ok(withoutMarkers(file).startsWith('1945\\.'))
   assert.equal(countWords(file), 6)
   assert.equal(renderMarkdown(file), '<p>1945. We fled.<sup>1</sup></p>\n<hr>\n<p>Home at last.</p>\n' +
     '<ol class="footnotes"><li>In May.</li></ol>')
@@ -343,4 +347,205 @@ test('literal ordered markers survive sanitization and HTML download without dou
       ['003) First', '7) Last', '01. Again', 'Plain'])
   }
   assert.deepEqual(words(file), ['First','Last','Again','Plain'])
+})
+
+// Each key press reads the whole chapter. Timing these in Node would prove
+// nothing: V8 stops early at rules that WebKit tries at every character.
+function readBy(text: string, chosen: (rule: RegExp) => boolean) {
+  const exec = RegExp.prototype.exec, rules = new Map<string, number>()
+  RegExp.prototype.exec = function(source) {
+    const match = exec.call(this, source)
+    if (chosen(this)) {
+      const end = match ? match.index + match[0].length : source.length
+      rules.set(this.source, (rules.get(this.source) ?? 0) + end)
+    }
+    return match
+  }
+  try { lexMarkdown(text) } finally { RegExp.prototype.exec = exec }
+  return rules
+}
+const page = ['Plain words.', 'A *b* ==c== `d` [e](https://example.org)', '- one\n- [ ] two', '1. one\n2. two',
+  '> quote', '| a | b |\n|---|---|\n| c | d |', 'Title\n===', '***', '<!-- note -->'].join('\n\n') + '\n\n'
+
+test('a Markdown rule without a leading caret reads the chapter only once', () => {
+  const text = page.repeat(30) + 'Cited.[^1]\n\n[^1]: Note.'
+  let anchored = 0
+  const rules = readBy(text, rule => {
+    if (rule.source.startsWith('^')) anchored++
+    return !rule.global && !rule.source.startsWith('^')
+  })
+  assert.ok(anchored > 1000)
+  for (const [rule, read] of rules) assert.ok(read < text.length * 2, read + ' of ' + text.length + ' by ' + rule)
+})
+
+test('the next highlight is found once, not again for each line of a paragraph', () => {
+  const text = 'A line of prose\n'.repeat(500) + 'one ==two== three'
+  const indexOf = String.prototype.indexOf
+  let searches = 0
+  String.prototype.indexOf = function(mark, from) {
+    if (mark === '==') searches++
+    return indexOf.call(this, mark, from)
+  }
+  try { lexMarkdown(text + '.') } finally { String.prototype.indexOf = indexOf }
+  assert.ok(searches < 5, String(searches))
+  for (const [rule, read] of readBy(text, rule => !rule.global && !rule.source.startsWith('^')))
+    assert.ok(read < text.length * 2, read + ' of ' + text.length + ' by ' + rule)
+  assert.match(renderMarkdown(text), /<br>one <mark>two<\/mark> three<\/p>/)
+  assert.match(renderMarkdown('a\nb *c ==d== e* f\n==g=='), /<em>c <mark>d<\/mark> e<\/em> f<br><mark>g<\/mark>/)
+})
+
+test('an underline further on still makes a title, in a quote or without blank lines', () => {
+  const types = (text: string) => lexMarkdown(text).map(token => token.type).join(' ')
+  assert.equal(types('One\n===\ntwo\nthree\n  ==\nfour'), 'heading heading paragraph')
+  assert.equal(types('- one\ntwo\n\nthree\n===\n> four\n> ===\n\nfive'), 'list space heading blockquote space paragraph')
+  assert.equal(types('a\n=== \nb'), 'heading paragraph')
+  assert.equal(types('a\n---\nb\n===\nc'), 'paragraph hr heading paragraph')
+  const text = page.replace('Title\n===', 'Title').repeat(30)
+  const rules = readBy(text, rule => rule.source.includes('(=+|-+)'))
+  assert.equal(rules.size, 0)
+})
+
+test('open marks can cross a scene break, and closed ones leave it alone', () => {
+  const types = (text: string) => lexMarkdown(text).map(token => token.type).join(' ')
+  assert.equal(types('A *b* c\n⁂\nd\n🐑\ne'), 'paragraph hr paragraph hr paragraph')
+  assert.equal(types('A *b\n⁂\nc* d\n⁂\ne'), 'paragraph hr paragraph')
+  assert.equal(types('A `b` `[`\n⁂\nc] d'), 'paragraph')
+  // Each mark is still open at the ornament, some of them inside another.
+  for (const text of ['**A `b**\n⁂\nc` d', '*a __b*\n⁂\nc__', 'a _b\n🐑\nc_ d', 'a ~~b\n⁂\nc~~ d', '*a <b c="d*\n⁂\ne"> f'])
+    assert.equal(types(text), 'paragraph', text)
+  const deep = '*a _a '.repeat(31) + '*x*' + ' a_ a*'.repeat(31)
+  assert.equal(types('*Hi*\n\n' + deep + '\n⁂\n'), 'paragraph space paragraph hr')
+  assert.equal(types('A `b` [c\n⁂\nd](https://example.org)'), 'paragraph')
+})
+
+test('a chapter without blank lines is read in proportion to its length', () => {
+  const text = '- Item\n' + 'A line of *prose*.\n⁂\n'.repeat(300)
+  // The rules which can run on past an ornament or the end of a line.
+  const rules = readBy(text, rule => rule.source.includes('(=+|-+)') || rule.source.startsWith('^([^\\n]+'))
+  for (const [rule, read] of rules) assert.ok(read < text.length * 4, read + ' of ' + text.length + ' by ' + rule)
+})
+
+test('one key press reads the same text only once, in the editor and in the count', async () => {
+  const text = 'A *line* of prose.', tokens = lexMarkdown(text)
+  // The browser runs microtasks between two listeners of an event.
+  await Promise.resolve()
+  lexMarkdown('*line*')
+  assert.equal(lexMarkdown(text, new Map()), tokens)
+  const definitions = new Map([['a', {raw:'[a]: https://example.org', link:{href:'https://example.org', title:undefined}}]])
+  assert.notEqual(lexMarkdown(text, definitions), tokens)
+  await new Promise(resolve => setTimeout(resolve))
+  assert.notEqual(lexMarkdown(text), tokens)
+})
+
+test('a divider with words between tildes is prose and leaves the rest of the chapter alone', () => {
+  const article = document.createElement('article')
+  for (const line of ['~~~ Three days later ~~~', '~~~Later~~~', '~~~ Three days later', '~~~~ * ~~~~']) {
+    for (const gap of ['\n', '\n\n']) {
+      article.innerHTML = markdown('One.' + gap + line + gap + 'Two *was* late.\n\n***\n\nThree.')
+      assert.equal(article.textContent.replace(/\n/g, ''), 'One.' + line + 'Two was late.Three.')
+      assert.equal(article.querySelectorAll('em, hr').length, 2, line)
+    }
+  }
+  for (const code of ['~~~\n*x*\n~~~', '~~~ python \n*x*\n~~~', '~~~ {.py .long}\n*x*\n~~~', '```js title\n*x*\n```']) assert.match(markdown(code), /<pre[^]*\*x\*/)
+})
+
+// Edits like a writer's: letters, Return, deletions, pasted marks and undo.
+const pieces = ['“Come here,” she said.', 'A *b* and ==c==', '⁂', '- one\n- two', '```\ncode\n\n```', 'Title\n===', '*a\nb* c', '> quote',
+  'שלום 🌙', '    code', '| a | b |\n|---|---|\n| c | d |', 'INT. HARBOUR - NIGHT\n\nMARA\n(softly)\nWait.', '## Two', '***']
+const typed = ['a', ' ', '\n', '\n\n', '*', '```\n', '===', '- ', '> ', '    ', '⁂\n', '\n\n\n', '\t', '[a]: b', '<!--', '\r\n']
+function* edits(count: number) {
+  let text = Array.from({length:240}, (_, i) => pieces[i % 5 ? 0 : i / 5 % pieces.length]).join('\n\n') + '\n', seed = 7
+  const random = (n: number) => (seed = seed * 48271 % 2147483647) % n
+  for (let i = 0; i < count; i++) {
+    const at = i % 9 ? random(text.length) : text.length, before = text
+    text = text.slice(0, at) + typed[random(typed.length - (i % 20 ? 3 : 0))] + text.slice(at + random(3) * random(12))
+    yield text
+    if (i % 20 === 0) yield text = before
+  }
+}
+const soon = () => new Promise(resolve => setTimeout(resolve))
+const brackets = '[a]\n\n'.repeat(500)
+
+test('only the paragraphs around an edit are read again, with the same tokens and lines as the whole chapter', async () => {
+  const texts = [...edits(400)], results: string[] = []
+  let kept = 0, lines = 0, before = new Set<unknown>()
+  const read = (text: string) => JSON.stringify([lexMarkdown(text), blocks(text.split('\n'))])
+  for (const text of texts) {
+    results.push(read(text))
+    const rows = blocks(text.split('\n'))
+    kept += rows.filter(row => before.has(row)).length
+    lines += rows.length
+    before = new Set(rows)
+    await soon()
+  }
+  assert.ok(kept > lines * .7, kept + ' of ' + lines)
+  for (const [i, text] of texts.entries()) {
+    // Nothing of a chapter with brackets is kept for the next one.
+    lexMarkdown(brackets)
+    await soon()
+    assert.ok(read(text) === results[i], text)
+    await soon()
+  }
+})
+
+test('a tilde divider becomes code when a closing fence is typed far below it', async () => {
+  const text = 'Rain.\n\n~~~ Three days later\n\n' + 'Rain.\n\n'.repeat(400)
+  const read = (value: string) => JSON.stringify([lexMarkdown(value), blocks(value.split('\n'))])
+  lexMarkdown(text)
+  await soon()
+  const typed = read(text + '~~~\n')
+  lexMarkdown(brackets)
+  await soon()
+  assert.ok(read(text + '~~~\n') === typed)
+})
+
+test('tildes typed one by one far below a divider turn it into code, as in the whole chapter', async () => {
+  const prose = 'Rain.\n\n'.repeat(400)
+  let text = prose
+  // Each key continues from the paragraphs kept by the one before.
+  for (const added of [...'~~~ Days later\n\n', prose, ...'~~~']) {
+    text += added
+    lexMarkdown(text)
+    await soon()
+  }
+  const typed = JSON.stringify(lexMarkdown(text))
+  lexMarkdown(brackets)
+  await soon()
+  assert.ok(typed === JSON.stringify(lexMarkdown(text)))
+})
+
+test('spaces at the end of a chapter belong to the paragraph typed after them', async () => {
+  const text = 'Rain.\n\n'.repeat(400)
+  for (const end of ['\t', '  ', '\n ', '⁂\n ']) {
+    lexMarkdown(text + end)
+    assert.equal(lexMarkdown(text + end + 'She').map(token => token.raw).at(-1), end.replace(/^[^]*\n/, '') + 'She', JSON.stringify(end))
+    await soon()
+  }
+})
+
+test('editing many paragraphs of a long chapter does not keep every version of it in memory', async () => {
+  setFlagsFromString('--expose-gc')
+  const collect = runInNewContext('gc')
+  const heap = () => { collect(); return memoryUsage().heapUsed / 1e6 }
+  const row = '| A lantern on the pier | A letter under the stone |'
+  const paragraphs = Array.from({length:3000}, (_, i) => i % 10 ? 'Rain fell on the grey roof and she held the lantern, ' + i : row + '\n|---|---|\n' + row)
+  let rows = blocks([]), before = 0
+  for (let i = 0; i < 160; i++) {
+    // The table above it is read again too.
+    paragraphs[i * 10 + 1] = 'She wrote one more word, ' + i
+    rows = blocks(paragraphs.join('\n\n').split('\n'))
+    await soon()
+    if (i === 9) before = heap()
+  }
+  // Each version of this chapter is almost 0.2 MB.
+  const grown = heap() - before
+  assert.ok(rows.length > 6000 && grown < 5, grown + ' MB')
+})
+
+test('a chapter read by the rules of older files leaves nothing for the current ones', async () => {
+  const text = 'Rain.\n\n'.repeat(400) + '🐑 🐑\n\nEnd'
+  const type = () => lexMarkdown(text + '.').at(-3)?.type
+  lexMarkdown(text)
+  assert.equal(formerly(() => { lexMarkdown(text); return type() }), 'paragraph')
+  assert.equal(type(), 'hr')
 })

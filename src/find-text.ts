@@ -1,17 +1,22 @@
-import { replaceMarkdown } from './editor.ts'
+import { replaceMarkdown, unevenQuotes } from './editor.ts'
 import { lexMarkdown } from './markdown.ts'
 import { bodyText } from './prose.ts'
+import { marksFor, quoteStyle } from './quotes.ts'
 import { bookDefinitions, type Definitions } from './references.ts'
 import { searchText } from './search-text.ts'
 import type { Chapter, Project } from './types.ts'
 import { walkTokens } from './vendor/marked.esm.ts'
 
 export interface FindOptions { caseSensitive?: boolean, wholeWord?: boolean }
-export interface Match { from: number, to: number, start: number, end: number }
+export interface Match { from: number, to: number, start: number, end: number, replacement?: string }
 
 export function findMatches(view: ReturnType<typeof searchText>, query: string, options: FindOptions = {}) {
   if (!query) return []
-  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/['’]/g, "['’]")
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Beside words, straight and curly quotes are the same. On its own, a mark
+  // may be the very kind the writer wants to replace.
+  const literal = /[\p{L}\p{N}]/u.test(query) ? escaped.replace(/['‘’‚]/g, "['‘’‚]").replace(/["“”„]/g, '["“”„]')
+    : escaped.replace(/['’]/g, "['’]")
   // A name should also match its possessive, but never the start of another
   // name, including one with a combining accent or a non-Latin letter.
   const letter = /[\p{L}\p{N}\p{M}\p{Pc}]/u.source
@@ -73,6 +78,9 @@ export function replacementEdit(source: string, visible: string, matches: Match[
 // Chapters outside the editor retain their original line endings.
 export function replaceMatches(source: string, visible: string, matches: Match[], replacement: string, definitions?: Definitions) {
   const {text} = replacementEdit(source.replace(/\r\n?/g, '\n'), visible, matches, replacement, definitions)
+  return withEndings(source, text)
+}
+function withEndings(source: string, text: string) {
   if (!source.includes('\r')) return text
   const endings = source.matchAll(/\r\n?|\n/g)
   return text.replace(/\n/g, () => endings.next().value?.[0] ?? '\n')
@@ -96,6 +104,25 @@ export function manuscriptChanges(project: Project, query: string, replacement: 
     if (!matches.length) continue
     const text = replaceMatches(chapter.text, view.text, matches, replacement, definitions)
     changes.push({chapter, visible:view.text, matches, text})
+  }
+  return changes
+}
+
+// Give every quote the same kind the writer types now, straight or curly.
+// Code, links and measurements such as 6'2" keep theirs.
+export function quoteChanges(project: Pick<Project, 'chapters'> & {kind?: Project['kind']}) {
+  const texts = project.chapters.map(c => c.text), definitions = bookDefinitions(texts)
+  const marks = quoteStyle() === 'straight' ? undefined : marksFor(texts)
+  const changes: ChapterChanges[] = []
+  for (const chapter of project.chapters) {
+    const source = chapter.text.replace(/\r\n?/g, '\n')
+    const found = unevenQuotes(source, marks, definitions, project.kind === 'script')
+    if (!found.length) continue
+    let text = '', at = 0
+    for (const {start, end, replacement} of found) { text += source.slice(at, start) + replacement; at = end }
+    // The preview shows the source, which also has the notes Find skips.
+    const matches = found.map(m => ({...m, from:m.start, to:m.end}))
+    changes.push({chapter, visible:source, matches, text:withEndings(chapter.text, text + source.slice(at))})
   }
   return changes
 }

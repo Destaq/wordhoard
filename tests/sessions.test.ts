@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {badgeCount,blankEntry,dailyCount,recordEdit,recordManuscriptEdit,restoreEntry} from '../src/journal.ts'
-import {createSessions} from '../src/sessions.ts'
+import {createSessions,keptTimeline} from '../src/sessions.ts'
+import {badgeStats} from '../src/badges.ts'
 import {exportBackup,parseImport} from '../src/transfer.ts'
 import type {Entry,Project,TimelinePoint} from '../src/types.ts'
 
@@ -9,12 +10,95 @@ const minute=60000
 const midnight=new Date(2026,0,1).getTime()
 const before='2025-12-31', after='2026-01-01'
 const day=(date:string,...timeline:TimelinePoint[]):Entry=>({
-  ...blankEntry(date),timeline,projectWords:timeline.at(-1)?.[1]??0
+  ...blankEntry(date),timeline,projectWords:timeline.at(-1)?.[1]??0,
+  startedAt:timeline.length?Math.min(...timeline.map(([time])=>time)):null
 })
 function sessions(...days:Entry[]){
   const measure=createSessions()
   return days.map(e=>measure(e,dailyCount(e)))
 }
+
+// Types a word at a time, now and then taking the last one back.
+function writer(e:Entry,start:number,changeEvery=4){
+  let time=start, previous=0, n=0
+  const step=(text:string,type:string)=>{
+    time+=3000
+    recordEdit(e,text,time,previous,type)
+    previous=time
+  }
+  return {
+    rest(ms:number){time+=ms},
+    write(words:number){
+      for(let i=0;i<words;i++){
+        step(e.text+'word ','insertText')
+        if(++n%changeEvery)continue
+        step(e.text.slice(0,-5),'deleteWordBackward')
+        step(e.text+'other ','insertText')
+      }
+    }
+  }
+}
+const fox=(...days:Entry[])=>badgeStats(days,[],days.at(-1)?.date??after).badges.find(b=>b.id===5)
+
+test('800 words, an hour away and 200 more are two sittings, however many words were retyped',()=>{
+  const e=blankEntry(after), pen=writer(e,midnight+17*60*minute)
+  pen.write(800)
+  pen.rest(60*minute)
+  pen.write(200)
+  assert.equal(dailyCount(e),1000)
+  // A quarter of the words were typed twice, enough to fill the gap.
+  assert.ok((e.sessionTimeline?.at(-1)?.[1]??0)>=1200)
+  assert.equal(sessions(e)[0]?.sitting,800)
+  assert.equal(fox(e)?.earned,false)
+  const {entries}=parseImport('backup.json',exportBackup([e]),after)
+  assert.equal(sessions(...entries)[0]?.sitting,800)
+  pen.rest(60*minute)
+  pen.write(1000)
+  assert.equal(sessions(e)[0]?.sitting,1000)
+  assert.equal(fox(e)?.earned,true)
+})
+
+test('a sitting keeps its words when the day is cut down later, and undo gives them back',()=>{
+  const e=blankEntry(after), start=midnight+9*60*minute
+  recordEdit(e,'word '.repeat(900),start)
+  const text=e.text
+  recordEdit(e,'',start+minute,start,'deleteByCut')
+  recordEdit(e,text,start+2*minute,start,'historyUndo',null,{start:0,end:0,internal:true,origins:[[0,text.length,'typed',after]]})
+  recordEdit(e,text+'more '.repeat(100),start+3*minute)
+  assert.equal(dailyCount(e),1000)
+  assert.equal(sessions(e)[0]?.sitting,1000)
+  recordEdit(e,'',start+60*minute,0,'deleteByCut')
+  assert.equal(dailyCount(e),0)
+  assert.equal(sessions(e)[0]?.sitting,1000)
+})
+
+test('words brought back in a later sitting still belong to the one they were written in',()=>{
+  const e=blankEntry(after), later=60*minute
+  e.origins=[]
+  e.sessionTimeline=[[0,700],[later,900],[later+minute,900],[later+2*minute,1200]]
+  e.timeline=[[0,700],[later,200],[later+minute,900],[later+2*minute,1200]]
+  assert.equal(createSessions()(e,1200).sitting,700)
+  // Cutting the older pages leaves the new ones alone.
+  e.sessionTimeline=[[0,700],[later,1700],[later+minute,1700]]
+  e.timeline=[[0,700],[later,1700],[later+minute,1000]]
+  assert.equal(createSessions()(e,1000).sitting,1000)
+})
+
+test('a trace too thin to show an unbroken hour proves no sitting',()=>{
+  const thin={...blankEntry(after),projectWords:1000,timeline:[[midnight+60*minute,1000]] as TimelinePoint[]}
+  assert.equal(sessions(thin)[0]?.sitting,200)
+  assert.equal(sessions({...thin,startedAt:midnight})[0]?.sitting,200)
+  assert.equal(sessions({...thin,startedAt:midnight+59*minute})[0]?.sitting,1000)
+  assert.equal(sessions(day(after,[midnight,1],[midnight+60*minute,1000]))[0]?.sitting,200)
+})
+
+test('hourly gains and runs leave out words that were typed twice',()=>{
+  const e=blankEntry(after), pen=writer(e,midnight+17*60*minute)
+  pen.write(200)
+  assert.equal(e.sessionTimeline?.at(-1)?.[1],250)
+  assert.equal(keptTimeline(e).at(-1)?.[1],200)
+  assert.deepEqual(keptTimeline(e).map(([time])=>time),e.sessionTimeline?.map(([time])=>time))
+})
 
 test('a five-minute pause between a page and a manuscript keeps one sitting, independent of goals',()=>{
   const e=blankEntry(after)
@@ -52,7 +136,7 @@ test('rewriting fewer words than an earlier manuscript cut still counts at midni
   recordManuscriptEdit(day,book,chapter,'',midnight-59*minute,'deleteByCut')
   recordManuscriptEdit(day,book,chapter,'dusk',midnight-minute,'insertText')
   recordEdit(next,'dawn',midnight+minute)
-  assert.deepEqual(sessions(day,next).at(-1),{sitting:2,nightjar:1})
+  assert.deepEqual(sessions(day,next).at(-1),{sitting:500,nightjar:1})
 })
 
 test('rewrites within one sitting cannot earn more than daily credit',()=>{
@@ -107,9 +191,9 @@ test('undo, paste and restore after a cut supply no new session credit',()=>{
 
 test('longer pauses split sittings at the prior total and the best sitting survives later edits',()=>{
   const gap=5*minute+1
-  const e=day(after,[0,501],[gap,1000],[2*gap,1700])
+  const e=day(after,[0,501],[gap,600],[gap+minute,1000],[3*gap,1100],[3*gap+minute,1700])
   assert.equal(sessions(e)[0]?.sitting,700)
-  e.timeline.push([2*gap+minute,2000],[4*gap,2010])
+  e.timeline.push([3*gap+2*minute,2000],[6*gap,2010])
   e.projectWords=2010
   assert.equal(sessions(e)[0]?.sitting,1000)
 })

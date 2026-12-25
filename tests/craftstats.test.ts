@@ -91,7 +91,7 @@ test('a pair counts once per scene, across paragraphs, including names in speech
 
 test('pairings use the ten cast names, while echoes exclude even less frequent detected names',()=>{
   const names='Ada Berta Carla Dora Elise Finn Greta Hugo Ilse Jori Karel'.split(' ')
-  const {pairs,rows}=analyze('I saw '+names.join(' ')+' and '+names.join(' ')+'.')
+  const {pairs,rows}=analyze('I saw '+names.join(', ')+'. I met '+names.join(', ')+'.')
   assert.equal(pairs.length,45)
   assert.ok(!pairs.some(([pair])=>pair.includes('Karel')))
   assert.equal(rows[0]?.echoes,0)

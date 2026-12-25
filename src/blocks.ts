@@ -1,4 +1,4 @@
-import { blockRows, lexMarkdown } from './markdown.ts'
+import { blockRows, lexSource } from './markdown.ts'
 import type { Definitions } from './references.ts'
 import type { Element } from './script.ts'
 import type { Token, Tokens } from './vendor/marked.esm.ts'
@@ -167,8 +167,27 @@ function layout(lines: string[], tokens: Token[]) {
   return rows
 }
 
+// The lines of tokens kept from the last version of a chapter stay the same
+// objects, so the editor can tell at once that they need no new drawing.
+const known = new WeakMap<Token[], ReturnType<typeof layout>>()
+function lineAt(lines: string[], length: number) {
+  let i = 0
+  while (length > 0 && i < lines.length) length -= (lines[i++]?.length ?? 0) + 1
+  return i
+}
 export function blocks(lines: string[], definitions?: Definitions) {
-  return layout(lines, lexMarkdown(lines.join('\n'), definitions))
+  const {tokens, reused} = lexSource(lines.join('\n'), definitions)
+  let rows = known.get(tokens)
+  if (rows) return rows
+  const old = reused && known.get(reused.tokens)
+  if (old) {
+    const head = lineAt(lines, reused.start), tail = lineAt(lines, reused.end)
+    // Split the copy, so that these rows don't hold the whole chapter either.
+    const part = reused.part.split('\n').slice(0, tail - head)
+    rows = [...old.slice(0, head), ...layout(part, reused.middle), ...old.slice(old.length - (lines.length - tail))]
+  } else rows = layout(lines, tokens)
+  known.set(tokens, rows)
+  return rows
 }
 
 // Only the start of a top-level paragraph can begin a new chapter.

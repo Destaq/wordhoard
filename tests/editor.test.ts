@@ -147,8 +147,8 @@ test('multiline WebKit text and dictation preserve both styled edges and exact s
     editor.setSelectionRange(original.indexOf('old'), original.indexOf(' idea'))
     const event = new InputEvent('beforeinput', {inputType, cancelable: true, data: 'fresh'})
     assert.equal(editor.dispatchEvent(event), false)
-    assert.equal(editor.value, 'A *very* fresh **idea**.', inputType)
-    assert.equal(editor.selectionStart, 'A *very* fresh'.length)
+    assert.equal(editor.value, 'A *very fresh* **idea**.', inputType)
+    assert.equal(editor.selectionStart, 'A *very fresh'.length)
     editor.undo()
     assert.equal(editor.value, original)
   }
@@ -317,16 +317,16 @@ test('dictation in and beside formatted dialogue preserves Markdown runs', () =>
   editor.dispose()
 })
 
-test('dictation preserves each unselected run when a selection crosses its boundaries', () => {
+test('dictation over a selection takes the style of its first letter and preserves each unselected run', () => {
   editorDOM()
   const editor = createEditor()
   for (const [source, selected, expected] of [
-    ['I *really disliked* that idea.', 'disliked* that', 'I *really* liked idea.'],
+    ['I *really disliked* that idea.', 'disliked* that', 'I *really liked* idea.'],
     ['I disliked **that idea**.', 'disliked **that', 'I liked **idea**.'],
-    ['I _really disliked_ **that idea**.', 'disliked_ **that', 'I _really_ liked **idea**.'],
-    ['I *disliked* **that** idea.', 'disliked* **that', 'I liked idea.'],
-    ['I **really _disliked_ that idea**.', 'disliked_ that', 'I **really liked idea**.'],
-    ['I *really disliked*\n~~that idea~~.', 'disliked*\n~~that', 'I *really* liked ~~idea~~.'],
+    ['I _really disliked_ **that idea**.', 'disliked_ **that', 'I _really liked_ **idea**.'],
+    ['I *disliked* **that** idea.', 'disliked* **that', 'I *liked* idea.'],
+    ['I **really _disliked_ that idea**.', 'disliked_ that', 'I **really _liked_ idea**.'],
+    ['I *really disliked*\n~~that idea~~.', 'disliked*\n~~that', 'I *really liked* ~~idea~~.'],
   ] as const) {
     editor.value = source
     const start = source.indexOf(selected)
@@ -473,6 +473,7 @@ function writer(t: TestContext, beforeEdit?: () => void) {
     append(text: string) { this.innerHTML += text }
     set textContent(data: string) { this.childNodes = [Object.assign(new TextNode(), {data})] }
     replaceChildren() {}
+    querySelectorAll() { return [] }
     setAttribute() {}
     focus() {}
   }

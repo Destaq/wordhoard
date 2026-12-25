@@ -1,8 +1,9 @@
-import { isRecord, isList, uuid, isProjectTarget, validDraftCounts, validLegacyOrigins } from './types.ts'
+import { isRecord, isList, uuid, isProjectTarget, isCast, projectLook, validDraftCounts, validLegacyOrigins } from './types.ts'
 import type { Backup, BackupHistory, Chapter, Credit, DatedChapter, DayDraft, Earned, Entries, Entry, ImportRequest, Project, TextRanges } from './types.ts'
 import { blankEntry, countWords, dailyCount, fullDate, GOAL, iso, recordImport } from './journal.ts'
 import { rangeKeys, validTokens, validRanges, validOrigins, validSources, validIds, validWordSet } from './origins.ts'
 import { fitWriting, requestLimit } from './credit-size.ts'
+import { importPassage } from './scenes.ts'
 
 function checkedDate(date: unknown) {
   // Date.parse alone silently turns February 30 into a day in March.
@@ -395,6 +396,11 @@ function readProjects(projects: unknown = [], mode: 'current' | 'legacy' | 'hist
       const { words, mode, deadline } = project.target
       result.target = { words, mode, ...(deadline ? { deadline } : {}) }
     }
+    if (project.cast !== undefined) {
+      if (!isCast(project.cast)) throw new Error('Invalid cast in the manuscript.')
+      result.cast = project.cast.map(([name, as]) => [name, as])
+    }
+    Object.assign(result, projectLook(project))
     if (project.removedChapters !== undefined) {
       result.removedChapters = readRemovedChapters(project.removedChapters, chapterIds)
     }
@@ -490,12 +496,13 @@ export function parseFile(filename: string, rawText: string, today = iso(), goal
   const defaults = {today, goal, existing}
   if (/\.json$/i.test(filename)) return readEntries(readBackup(source).entries, defaults)
   let entries
-  if (entryMarker.test(source) || dateHeader.test(source) || bodyMarker.test(source)) {
+  if (!source.startsWith('[wordhoard-chapter') && (entryMarker.test(source) || dateHeader.test(source) || bodyMarker.test(source))) {
     entries = readMonthly(source)
   } else {
     const dates = filename.match(/(?<!\d)\d{4}-(?=[\d.-]|$)\d*(?:-\d+)?/g) ?? []
     if (dates.length > 1) throw new Error('Use just one date in the file name.')
-    entries = [textEntry(dates[0] ?? today, source)]
+    // A page saved as Markdown comes back as it was typed.
+    entries = [textEntry(dates[0] ?? today, importPassage(source).replace(/\r\n?/g, '\n'))]
   }
   for (const entry of entries) {
     inferGoal(entry, defaults)
@@ -532,9 +539,9 @@ export function exportBackup(source: Backup | Entry[], projects: Project[] = [],
 
 // Assign IDs at download so importing the same file twice still finds the
 // first copy. Never transfer the original's counters, split links or revisions.
-function recoveryProject({id, title, kind, archived, target, chapters}: Project, identify = (id: string) => id): Project {
+function recoveryProject({id, title, kind, archived, target, cast, chapters, ...rest}: Project, identify = (id: string) => id): Project {
   return {
-    id: identify(id), title, kind, archived, revision: 0, updatedAt: 0, ...(target ? {target} : {}),
+    id: identify(id), title, kind, archived, revision: 0, updatedAt: 0, ...(target ? {target} : {}), ...(cast ? {cast} : {}), ...projectLook(rest),
     chapters: chapters.map(({id, title, text}) => ({id: identify(id), title, text})),
   }
 }

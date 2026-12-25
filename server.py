@@ -15,7 +15,7 @@ editedChapters keeps end-of-day copies independent of word totals.
 """
 import argparse
 from bisect import bisect_left
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import date
 import errno
 import fcntl
@@ -44,7 +44,7 @@ PUBLIC = Path(__file__).resolve().parent / "public"
 DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 # Keep in sync with isSceneBreak in src/markdown.ts. Splitting consumes
 # the whole line, including the ornament.
-SCENE = re.compile(r"^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|#(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+)[ \t]*\r?$", re.M)
+SCENE = re.compile(r"^[ \t]*(?:\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|(?:#+|#(?:[ \t]+#)+)(?![ \t])|[⁂❧•·🌙🐑☾✦*~]+|[⁂❧•·🌙🐑☾✦~]+(?:[ \t]+[⁂❧•·🌙🐑☾✦~]+)+)[ \t]*\r?$", re.M)
 ENTRY_PATH = re.compile(r"/api/entries/(" + DAY + r")")
 HISTORY = r"/revisions(?:/(list|[0-9]{1,16}))?"
 HISTORY_PATH = re.compile(ENTRY_PATH.pattern + HISTORY)
@@ -68,6 +68,9 @@ def dumps(value):
 
 def invalid_constant(value):
     raise ValueError("Invalid JSON number")
+
+
+DURABLE = True  # Most tests turn this off. Emptying the drive's cache takes time.
 
 
 class DamagedText(sqlite3.DatabaseError):
@@ -364,7 +367,9 @@ def retained_document(section, key, body):
 
 def retained_projects(db, excluded=()):
     skip = next(iter(excluded)) if len(excluded) == 1 else ""
-    for key, body in db.execute("SELECT id,CAST(body AS BLOB) FROM projects WHERE id<>? AND typeof(body)='text'", (skip,)):
+    # Merely reading a damaged row can end the transaction of an unrelated save.
+    for key, body in db.execute("SELECT id,CAST(body AS BLOB) FROM projects WHERE id<>? AND typeof(body)='text' "
+                                "AND readable('projects',rowid)", (skip,)):
         if key not in excluded:
             project = retained_document("projects", key, body)
             if project:
@@ -388,7 +393,7 @@ def close_days(db, active, before=None):
     # A delayed save for an earlier date must leave today's page open.
     rows = db.execute(f"""
         SELECT day,CAST(body AS BLOB) FROM entries INDEXED BY open_credit_days
-        WHERE day NOT IN (?,?) AND typeof(body)='text' AND {OPEN_DAY}
+        WHERE day NOT IN (?,?) AND typeof(body)='text' AND {OPEN_DAY} AND readable('entries',rowid)
     """, (active, max(active, date.today().isoformat())))
     pages = [page for day, body in rows if (page := retained_document("entries", day, body))]
     if pages:
@@ -410,7 +415,7 @@ class Ownership:
         # record separately so an invalid byte cannot interrupt the scan.
         for day, raw in db.execute("""
             SELECT day,CAST(json_object('ids',json_extract(body,'$.ids'),'origins',json_extract(body,'$.origins')) AS BLOB)
-            FROM entries INDEXED BY page_origins WHERE json_type(body,'$.ids')='object'
+            FROM entries INDEXED BY page_origins WHERE json_type(body,'$.ids')='object' AND readable('entries',rowid)
         """):
             if day not in days:
                 page = {}
@@ -698,6 +703,17 @@ def title(raw, key="title"):
     return value
 
 
+def cast_edits(edits):
+    # Pairs of names, up to 120 UTF-16 units each like the page counts them.
+    if not isinstance(edits, list) or len(edits) > 200:
+        raise ValueError("Invalid cast")
+    for pair in edits:
+        if (not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(name, str) for name in pair) or
+                not pair[0] or any(len(name.encode("utf-16-le")) > 240 for name in pair)):
+            raise ValueError("Invalid cast")
+    return edits
+
+
 def chapter_ids(ids, chapter_id):
     if not isinstance(ids, list) or len(ids) > 10000 or any(checked_id(key) == chapter_id for key in ids):
         raise ValueError("Invalid chapter IDs")
@@ -758,6 +774,21 @@ def with_chapter(project, retired):
             key = f"{(int(key[:4], 16) + 1) % 65536:04x}" + key[4:]
         project["chapters"] = [{"id": key, "title": "", "text": ""}]
     return project
+
+
+# The same rules as isSceneMark and isIconName in src/types.ts. Lone
+# surrogates can't be stored as UTF-8.
+SCENE_MARK = re.compile("(?! )[^\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]{1,40}(?<! )")
+ICON_NAME = re.compile(r"[a-z0-9-]{1,40}")
+
+
+def project_look(raw):
+    # Only how a manuscript looks. A value this version can't use is left
+    # out, and never stops the manuscript from opening or saving.
+    return {
+        key: raw[key] for key, pattern in (("sceneBreak", SCENE_MARK), ("icon", ICON_NAME))
+        if isinstance(raw.get(key), str) and pattern.fullmatch(raw[key])
+    }
 
 
 def project_data(raw, project_id=None, *, stored=False):
@@ -831,6 +862,14 @@ def project_data(raw, project_id=None, *, stored=False):
         project["target"] = {"words": integer(target.get("words"), 10**7, 1), "mode": target["mode"]}
         if "deadline" in target:
             project["target"]["deadline"] = checked_day(target["deadline"])
+    if "cast" in raw:
+        try:
+            project["cast"] = cast_edits(raw["cast"])
+        except ValueError:
+            # These only correct names in Stats. Never lock a manuscript over them.
+            if not stored:
+                raise
+    project.update(project_look(raw))
 
     def removed_chapters(removed):
         if not isinstance(removed, list) or len(removed) > 10000:
@@ -1057,6 +1096,15 @@ def stale(document, current):
     return document["revision"] != (current["revision"] if current else 0)
 
 
+def large_cut(before, after, limit):
+    """Whether a save takes out one long passage, or more than half of the text."""
+    if after.startswith(before):
+        return False
+    start = len(os.path.commonprefix((before, after)))
+    end = len(os.path.commonprefix((before[start:][::-1], after[start:][::-1])))
+    return len(before) - start - end > min(limit, len(before) // 2)
+
+
 class GoalChanged(ValueError):
     pass
 
@@ -1106,7 +1154,9 @@ class BackupDamage(Exception):
 def checking_backup(label):
     try:
         yield
-    except (ValueError, TypeError, RecursionError, DamagedText):
+    except sqlite3.OperationalError:
+        raise  # A lock or a failed read is not damage.
+    except (ValueError, TypeError, RecursionError, sqlite3.DatabaseError):
         raise BackupDamage(label) from None
 
 
@@ -1231,8 +1281,9 @@ def existing_journal(path):
         # Another launch may have published the journal and started a write.
         info = file_info(path)
         if info is None:
-            hint = f"Newest backup is backups/{newest.name}." if newest else "Keep the SQLite temporary files."
-            raise ValueError(f"Missing journal.sqlite3 in {path.parent}. {hint} Restore the journal before restarting.")
+            hint = (f"Newest backup is backups/{newest.name}. To use it instead, move everything in this folder somewhere safe, "
+                    "reopen Wordhoard and import the file from Settings." if newest else "Keep the SQLite temporary files.")
+            raise ValueError(f"Missing journal.sqlite3 in {path.parent}. Restore the journal before restarting. {hint}")
     if stat.S_ISLNK(info.st_mode):
         raise PermissionError("The journal database cannot be a symbolic link")
     if not stat.S_ISREG(info.st_mode) or not info.st_size:
@@ -1240,6 +1291,25 @@ def existing_journal(path):
     if not info.st_mode & stat.S_IWUSR:
         raise ReadOnlyJournal()
     return True
+
+
+def flush(folder):
+    """Empty the drive's cache once a save is complete.
+
+    SQLite ends a save by deleting its rollback journal. After a power cut that
+    file can return and undo the save. The save itself has succeeded, so ignore
+    a failure here.
+    """
+    if not DURABLE:
+        return
+    with suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        except (AttributeError, OSError):  # Only macOS needs more than fsync.
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def inside_public(directory, public):
@@ -1276,7 +1346,9 @@ def check_journal_schema(db, path, *, opening=True):
             continue  # Older journals may only have entries.
         if columns != expected:
             raise error
-    if opening:
+    # A journal ID proves that the file is ours. One damaged page must not keep
+    # the rest closed, so Journal.read() reports it instead.
+    if opening and not (db.execute("SELECT 1 FROM pragma_table_info('settings')").fetchone() and Journal.stored_id(db)):
         for day, body in db.execute("SELECT day,body FROM entries"):
             try:
                 if not isinstance(body, str) or stored_entry(body)["date"] != day:
@@ -1374,6 +1446,7 @@ class Journal:
             if not isinstance(identity, str) or not UUID4.fullmatch(identity):
                 raise sqlite3.DatabaseError("Invalid journal ID")
             self.journal_id = identity
+            self._unreadable = {table: self.unreadable(db, table, "") for table in ("entries", "projects")}
 
     @staticmethod
     def stored_id(db):
@@ -1398,6 +1471,13 @@ class Journal:
             raise ReadOnlyJournal()
         db = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=15, check_same_thread=check_same_thread)
         db.text_factory = stored_text
+        # macOS lets a drive write in any order unless a program asks for more.
+        # The rollback journal must reach the disk before the change that it can
+        # undo. EXTRA also syncs its deletion.
+        if DURABLE:
+            db.execute("PRAGMA fullfsync=1")
+        db.execute("PRAGMA synchronous=EXTRA")
+        db.create_function("readable", 2, lambda table, row: row not in self._unreadable[table])
         return db
 
     @staticmethod
@@ -1408,18 +1488,21 @@ class Journal:
     @contextmanager
     def reader(self):
         # The identity and the requested data must come from one SQLite snapshot.
-        with closing(self.connect()) as db, db:
+        # Close without a commit, which fails once a damaged page has been met.
+        with closing(self.connect()) as db:
             db.execute("BEGIN")
             self.check_identity(db)
             yield db
 
     @contextmanager
-    def writer(self):
+    def writer(self, *, durable=True):
         with closing(self.connect(writing=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             check_journal_schema(db, self.path, opening=False)
             self.check_identity(db)
             yield db
+        if durable:
+            flush(self.home)
 
     def settings(self):
         with self.reader() as db:
@@ -1431,14 +1514,17 @@ class Journal:
         return result
 
     @staticmethod
-    def earned(db):
-        rows = db.execute("SELECT substr(name,7),value FROM settings WHERE name GLOB 'badge:*'")
-        return earned_data(dict(rows))
+    def earned(db, *, strict=False):
+        sql = "SELECT substr(name,7),value FROM settings WHERE name GLOB 'badge:*'"
+        if not strict:  # Leave a damaged badge out.
+            sql += " AND name GLOB 'badge:[a-z]*' AND name NOT GLOB 'badge:*[^a-z0-9-]*' AND value IS date(value)"
+        return earned_data(dict(db.execute(sql)))
 
     @staticmethod
     def add_badges(db, earned, table="settings"):
-        # The first date survives a concurrent writer, a recount or a restore.
-        db.executemany(f"INSERT OR IGNORE INTO {table}(name,value) VALUES (?,?)",
+        # The first valid date survives a concurrent writer, a recount or a restore.
+        db.executemany(f"""INSERT INTO {table}(name,value) VALUES (?,?) ON CONFLICT(name)
+                           DO UPDATE SET value=excluded.value WHERE value IS NOT date(value)""",
                        (("badge:" + key, day) for key, day in earned_data(earned).items()))
 
     def save_badges(self, raw):
@@ -1497,26 +1583,46 @@ class Journal:
     def read(self, day=None, selection=None):
         if day is not None:
             return self.history(checked_day(day), selection)
+        entries, damaged = [], []
         with self.reader() as db:
-            return {"entries": self.all_entries(db)}
+            with suppress(BackupDamage), checking_backup("journal entry"):
+                return {"entries": self.all_entries(db)}
+            # One is damaged. Read each page on its own to find the others.
+            days = db.execute("SELECT DISTINCT ifnull(date(day),'an unknown date') FROM entries ORDER BY 1 DESC").fetchall()
+            for day, in days:
+                page = None
+                with suppress(BackupDamage, ValueError):
+                    page = self.current_entry(db, day)
+                (entries if page else damaged).append(page or day)
+        result = {"entries": entries}
+        if damaged:
+            result["backupWarning"] = f"The journal page for {', '.join(damaged)} is damaged. Wordhoard left it unopened."
+        return result
 
     @staticmethod
     def all_entries(db):
-        rows = db.execute("SELECT body FROM entries ORDER BY day DESC")
         # Older journals have no timeline, project credit or custom goal.
-        return [stored_entry(body) for (body,) in rows]
+        pages = [(day, stored_entry(body)) for day, body in db.execute("SELECT day,body FROM entries ORDER BY day DESC")]
+        if any(page["date"] != day for day, page in pages):
+            raise ValueError("Mismatched entry date")
+        return [page for _, page in pages]
 
     def projects(self, project_id=None, selection=None):
         if project_id is not None:
             return self.history(checked_id(project_id), selection, project=True)
         with self.reader() as db:
             result = {"projects": []}
-            for key, body in db.execute("SELECT id,body FROM projects"):
-                raw = json.loads(body)
-                if not isinstance(raw, dict) or raw.get("id") != key:
-                    result["backupWarning"] = "A manuscript has a damaged ID. Wordhoard left it unopened."
-                    continue
-                result["projects"].append(project_data(raw, key, stored=True))
+            try:
+                rows = db.execute("SELECT rowid FROM projects NOT INDEXED").fetchall()
+            except sqlite3.DatabaseError:  # The index still lists the others.
+                rows = db.execute("SELECT rowid FROM projects").fetchall()
+            for row in rows:
+                try:
+                    with checking_backup("manuscript"):
+                        key, body = db.execute("SELECT id,body FROM projects WHERE rowid=?", row).fetchone()
+                        result["projects"].append(project_data(json.loads(body), key, stored=True))
+                except BackupDamage:
+                    result["backupWarning"] = "A manuscript is damaged. Wordhoard left it unopened."
             result["projects"].sort(key=lambda project: project["updatedAt"], reverse=True)
             return result
 
@@ -1533,7 +1639,7 @@ class Journal:
             if goal is not None:
                 settings["goal"] = integer(goal, 100000, 1)
         with checking_backup("badge record"):
-            earned = self.earned(db)
+            earned = self.earned(db, strict=True)
             if earned:
                 settings["earned"] = earned
         return settings
@@ -1747,6 +1853,15 @@ class Journal:
         return changed
 
     def snapshot(self, db):
+        try:
+            return self.daily_copy(db)
+        except (OSError, sqlite3.Error):
+            warning = ("Wordhoard couldn’t make today’s automatic backup. Your writing is still being saved. "
+                       "Check the backups folder and the free space on this disk.")
+            self._snapshot_failure = self.home / "backups" / f"{date.today()}.json", time.monotonic() + 60, warning
+            return {"backupWarning": warning}
+
+    def daily_copy(self, db):
         """Only the first change of the day needs to read the entire journal."""
         folder = self.home / "backups"
         target = folder / (date.today().isoformat() + ".json")
@@ -1769,8 +1884,11 @@ class Journal:
             return {}
         folder.mkdir(mode=0o700, exist_ok=True)
         try:
-            if not self.write_snapshot(db, target, info):
-                return {}
+            # A connection that has met a damaged page refuses every change.
+            # Nothing has changed yet, so read the journal through another.
+            with closing(self.connect()) as reader:
+                if not self.write_snapshot(reader, target, info):
+                    return {}
             self._verified_snapshot = snapshot_stamp(target.lstat())
             damaged = self.prune_snapshots(folder, target)
         except BackupDamage as error:
@@ -1853,42 +1971,91 @@ class Journal:
 
     @staticmethod
     def current_entry(db, day):
-        row = db.execute("SELECT body FROM entries WHERE day=?", (day,)).fetchone()
-        entry = stored_entry(row[0]) if row else None
+        with checking_backup(f"journal page for {day}"):
+            row = db.execute("SELECT body FROM entries WHERE day=?", (day,)).fetchone()
+            entry = stored_entry(row[0]) if row else None
         # Closing the day and changing a goal write by the document's date.
         if entry and entry["date"] != day:
             raise ValueError("Mismatched entry date")
         return entry
 
     @staticmethod
-    def archive(db, key, revision, body, project=False):
-        table, column = ("project_revisions", "id") if project else ("revisions", "day")
+    def versions(project):
+        return ("project_revisions", "id") if project else ("revisions", "day")
+
+    @staticmethod
+    def archive(db, key, revision, body, project=False, keep=False):
+        table, column = Journal.versions(project)
         db.execute(f"INSERT INTO {table} ({column},revision,body) VALUES (?,?,?)", (key, revision, body))
-        # Use the time index so autosave never parses every previous manuscript.
+        # Mark the version from before a large change, so that it outlives the
+        # saves right after it. Earlier releases ignore these settings.
+        mark = f"kept:{table}:{key}:"
+        if keep:
+            db.execute("INSERT OR REPLACE INTO settings VALUES (?,strftime('%s','now'))", (mark + str(revision),))
+            db.execute("""
+                DELETE FROM settings WHERE name GLOB ? AND name NOT IN (
+                    SELECT name FROM settings WHERE name GLOB ? ORDER BY CAST(substr(name,length(?)+1) AS INTEGER) DESC LIMIT 50
+                )
+            """, (mark + "*", mark + "*", mark))
+
+    def prune(self, key, project=False, damaged=()):
+        """Thin out the older versions once the save is on disk.
+
+        SQLite can't remove a version that it can't read, and a connection that
+        has met a damaged page refuses every change. Neither may cost a save.
+        """
+        table, column = self.versions(project)
+        mark = f"kept:{table}:{key}:"
+        # Use the time index so a save never parses every previous manuscript.
         # Keep the opening copy even when work resumes after a long gap.
         # Group days locally but use elapsed time for ten-minute intervals
         # so both occurrences of an hour survive when clocks go back.
-        db.execute(f"""
+        # Count the days written, not the calendar. Then a save under a wrong
+        # date takes one place among the 30 and leaves the others alone.
+        thin = f"""
             WITH versions AS (
                 SELECT revision, json_extract(body,'$.updatedAt') / 1000 AS stamp
                 FROM {table} INDEXED BY {table}_time WHERE {column}=?
+                    AND rowid NOT IN (SELECT value FROM json_each(?))
             ), recent AS (SELECT revision FROM versions ORDER BY revision DESC LIMIT 5),
-            dated AS (SELECT revision, date(stamp,'unixepoch','localtime') AS saved, stamp/600 AS slot FROM versions)
+            dated AS (SELECT revision, date(stamp,'unixepoch','localtime') AS saved, stamp/600 AS slot FROM versions),
+            daily AS (SELECT max(revision) AS revision FROM dated WHERE saved<>date('now','localtime')
+                      GROUP BY saved ORDER BY saved DESC LIMIT 30)
             DELETE FROM {table} WHERE {column}=? AND revision IN (
                 SELECT revision FROM versions
                 EXCEPT SELECT revision FROM recent
                 EXCEPT SELECT min(revision) FROM dated WHERE saved=date('now','localtime') GROUP BY slot
-                EXCEPT SELECT max(revision) FROM dated WHERE saved BETWEEN
-                    date('now','localtime','-30 days') AND date('now','localtime','-1 day') GROUP BY saved
+                EXCEPT SELECT revision FROM daily
                 EXCEPT SELECT max(revision) FROM dated WHERE saved<date('now','localtime')
+                EXCEPT SELECT CAST(substr(name,length(?)+1) AS INTEGER) FROM settings WHERE name GLOB ?
             )
-        """, (key, key))
+        """
+        try:
+            with self.writer(durable=False) as db:
+                db.execute(thin, (key, dumps(list(damaged)), key, mark, mark + "*"))
+        except (OSError, ValueError, sqlite3.Error):
+            # Leave the damaged versions where they are and thin out the others.
+            if not damaged:
+                with suppress(OSError, sqlite3.Error), closing(self.connect()) as db:
+                    if rows := self.unreadable(db, table, f"WHERE {column}=?", key):
+                        self.prune(key, project, rows)
+
+    @staticmethod
+    def unreadable(db, table, where, *key):
+        def valid(rowid):
+            with suppress(sqlite3.Error):
+                return db.execute(f"SELECT * FROM {table} WHERE rowid=? AND json_valid(body)", (rowid,)).fetchone()
+
+        with suppress(sqlite3.Error):  # The index itself can be damaged.
+            return [rowid for rowid, in db.execute(f"SELECT rowid FROM {table} {where}", key).fetchall() if not valid(rowid)]
+        return []
 
     @staticmethod
     def write_entry(db, entry, current):
         day = entry["date"]
         if current and any(current.get(key) != entry.get(key) for key in ("text", "title", "origins", "ids")):
-            Journal.archive(db, day, current["revision"], dumps(current))
+            Journal.archive(db, day, current["revision"], dumps(current),
+                            keep=large_cut(current["text"], entry["text"], 19))
         db.execute("INSERT OR REPLACE INTO entries (day,body) VALUES (?,?)", (day, saved_version(entry)))
 
     def close_day(self, day, raw):
@@ -1919,6 +2086,7 @@ class Journal:
             remember_save(db, day, raw)
             if changed:
                 entry["settled"] = True
+        self.prune(day)
         entry.update(notice)
         return 200, entry
 
@@ -1966,7 +2134,9 @@ class Journal:
             changed = settle_save(db, activity, previous, project, current, repaired)
             backfilled = current and self.backfill(db, current, project, activity and activity["date"])
             if current:
-                self.archive(db, project_id, current["revision"], row[0], project=True)
+                texts = {c["id"]: c["text"] for c in project["chapters"]}
+                keep = replace or any(large_cut(c["text"], texts.get(c["id"], ""), 999) for c in current["chapters"])
+                self.archive(db, project_id, current["revision"], row[0], project=True, keep=keep)
             db.execute("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", (project_id, saved_version(project)))
             if activity:
                 self.write_entry(db, activity, previous)
@@ -1988,6 +2158,9 @@ class Journal:
                 project["settled"] = True
             if backfilled:
                 project["backfilled"] = True
+        self.prune(project_id, project=True)
+        if activity:
+            self.prune(activity["date"])
         project.update(notice)
         return 200, project
 
@@ -2120,7 +2293,9 @@ class Journal:
 
             if version == 2:
                 self.check_history(db)
-            return self.publish_import(db, version, "projects" in data or bool(key), "dayDrafts" in data or bool(key))
+            report = self.publish_import(db, version, "projects" in data or bool(key), "dayDrafts" in data or bool(key))
+            flush(self.home)
+            return report
         finally:
             if db is not None:
                 db.close()
@@ -2133,7 +2308,9 @@ class Journal:
         def snapshot(db):
             nonlocal notice
             if notice is None:
-                notice = self.snapshot(db)
+                # A save goes on without a copy from before. An import stops.
+                self._snapshot_failure = None
+                notice = self.daily_copy(db)
 
         def publish(table, keys):
             count = db.execute(f"SELECT count(*) FROM incoming_{table}").fetchone()[0]
@@ -2241,7 +2418,8 @@ class Journal:
         ignored = 0
         rows = db.execute("""
             SELECT d.body FROM incoming_day_drafts d LEFT JOIN entries e USING(day)
-            WHERE json_type(d.body,'$.origins')='array' OR json_type(e.body,'$.tokens')='text'
+            WHERE json_type(d.body,'$.origins')='array'
+               OR CASE WHEN json_valid(e.body) THEN json_type(e.body,'$.tokens')='text' END
         """).fetchall()
         for body, in rows:
             draft = json.loads(body)
@@ -2287,7 +2465,8 @@ class Journal:
         # writer lock. The first occurrence of each date wins, as in publish().
         rows = db.execute("""
             SELECT i.body FROM incoming_entries i LEFT JOIN entries e USING(day)
-            WHERE (json_extract(e.body,'$.text')='' OR (e.day IS NULL AND json_type(i.body,'$.goal') IS NULL))
+            WHERE (CASE WHEN json_valid(e.body) THEN json_extract(e.body,'$.text')='' END
+                   OR (e.day IS NULL AND json_type(i.body,'$.goal') IS NULL))
               AND i.rowid IN (SELECT min(rowid) FROM incoming_entries GROUP BY day)
         """)
         replacements = []

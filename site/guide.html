@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Guide | Wordhoard</title>
-  <meta name="description" content="How to start a book, add scenes and chapters, set a daily goal and back up your writing in Wordhoard for Mac.">
+  <meta name="description" content="How to start a book, bring in a Word draft, add scenes and chapters, export a PDF and back up your writing in Wordhoard for Mac.">
   <link rel="canonical" href="https://wordhoard.simonilincev.com/guide">
   <meta name="theme-color" content="#fffefa">
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://wordhoard.simonilincev.com/guide">
   <meta property="og:title" content="Wordhoard guide">
-  <meta property="og:description" content="How to start a book, add scenes and chapters, set a daily goal and back up your writing.">
+  <meta property="og:description" content="How to start a book, bring in a Word draft, add scenes and chapters, export a PDF and back up your writing.">
   <meta property="og:image" content="https://wordhoard.simonilincev.com/og.png">
   <link rel="icon" href="favicon.ico" sizes="48x48">
   <link rel="icon" href="favicon-192.png" type="image/png" sizes="192x192">
@@ -34,11 +34,15 @@
     <ul class="contents">
       <li><a href="#today">Write today’s entry</a></li>
       <li><a href="#book">Start a book or story</a></li>
+      <li><a href="#import">Bring in a draft</a></li>
       <li><a href="#scenes">Scenes and chapters</a></li>
+      <li><a href="#find">Find and replace</a></li>
       <li><a href="#scripts">Scripts</a></li>
       <li><a href="#focus">Focus mode</a></li>
       <li><a href="#counts">What counts</a></li>
+      <li><a href="#spelling">Spelling</a></li>
       <li><a href="#tools">Prompts, sprints and dictation</a></li>
+      <li><a href="#export">Export</a></li>
       <li><a href="#backups">Backups and earlier versions</a></li>
       <li><a href="#updates">Updates</a></li>
       <li><a href="#keys">Keyboard shortcuts</a></li>
@@ -57,24 +61,40 @@
 
     <section id="book">
       <h2>Start a story, book or script</h2>
-      <p>Go to <strong>Library → New project</strong>. Give it a title and choose <strong>Short story</strong>, <strong>Book</strong> or <strong>Script</strong>. You can also load a draft from a text or Markdown file here, or a script from a Fountain file.</p>
+      <p>Go to <strong>Library → New project</strong>. Give it a title and choose <strong>Short story</strong>, <strong>Book</strong> or <strong>Script</strong>.</p>
       <p>The whole manuscript is one page. Click where you want to write.</p>
+      <p>To change a manuscript’s icon, open its options (<strong>…</strong>) in the Library and click <strong>Choose icon</strong>. There are 23 drawings, including a skull, a ship and a cat.</p>
+    </section>
+
+    <section id="import">
+      <h2>Bring in a draft</h2>
+      <p>Go to <strong>Library → New project</strong> and choose your file under <strong>Start with a draft</strong>. Wordhoard opens Word (.docx), OpenDocument, RTF, HTML, Markdown and plain text files, and Fountain files for scripts. If your draft is in Google Docs, download it as Microsoft Word first. Save a Pages document or an older .doc file as .docx.</p>
+      <p>Headings, lists, bold, italics and footnotes come with it. In a book, the chapter headings become chapters. Comments, pictures and text deleted with Track Changes are left out, and the window tells you if your file has any. Imported words don’t count toward your daily goal.</p>
     </section>
 
     <section id="scenes">
       <h2>Scenes and chapters</h2>
-      <p>To start a new scene, type three hyphens on a line of their own and press Return.</p>
+      <p>To start a new scene, type three hyphens or three asterisks on a line of their own and press Return.</p>
       <pre>She shut the gate behind her.
 
 ---
 
 By morning the snow had gone.</pre>
+      <p>To change the mark between scenes, open the manuscript’s options (<strong>…</strong>) in the Library and choose <strong>Scene breaks</strong>. Pick asterisks, a leaf, a sheep or a blank space, or type an emoji or up to three characters of your own.</p>
+      <p>The mark appears in PDFs and e-books. In a book, you’ll also see it on the page as you write. It doesn’t change the text you typed.</p>
       <p>A short story is a list of scenes and has no chapters. Click a scene’s name to rename it. If you didn’t mean to start one, press Delete at the top of it to join it back to the scene before.</p>
       <p>In a book, scenes live inside chapters. A heading like <code># The Ledger</code> starts a scene and names it.</p>
       <p>To start a new chapter, press <kbd>⌘ Return</kbd> or click <strong>New chapter</strong> at the end of the manuscript. The shortcut puts the chapter after the one you’re in.</p>
       <p>You can write in scenes and make chapters later. Click the chapter’s name above the page and choose <strong>Turn scenes into chapters</strong>. Each scene in that chapter becomes a chapter of its own. To undo part of it, choose <strong>Join with next chapter</strong>.</p>
       <p>You can cut and paste between scenes and chapters. Words you wrote today still count after you move them.</p>
-      <p>Click <strong>Outline</strong> above the page to see every chapter and jump to one. To rename, split, join or reorder chapters, click the current chapter’s name above the page.</p>
+      <p>Click <strong>Outline</strong> above the page to see every chapter and jump to one. As you scroll, it highlights the scene you’re reading. In a wide window, you can leave it open beside the page.</p>
+      <p>To rename, split, join or reorder chapters, click the current chapter’s name above the page.</p>
+    </section>
+
+    <section id="find">
+      <h2>Find and replace</h2>
+      <p>Press <kbd>⌘ F</kbd> to find a word in the chapter or entry you’re in. In a script, it searches the act, and in a short story, the scene. Press <kbd>⌘ Shift F</kbd> to search the whole manuscript or, from a journal page, every entry.</p>
+      <p>Press <kbd>⌘ Option F</kbd> to replace. To change a word in every chapter, choose <strong>Preview in manuscript</strong>. You’ll see each change before you apply it, and you can undo them all in <strong>Version history</strong>.</p>
     </section>
 
     <section id="scripts">
@@ -88,7 +108,7 @@ MARA
 (quietly)
 There were six this morning.</pre>
       <p>A line starting with <code>INT.</code> or <code>EXT.</code> begins a scene. A name in capitals is followed by that character’s lines. Press Return after a name to write the dialogue, and again to go back to action. Scripts are divided into acts instead of chapters.</p>
-      <p>You can export a script as a Word document in screenplay format or as a <a href="https://fountain.io">Fountain</a> file, which other screenwriting apps can open.</p>
+      <p>You can export a script as a PDF or Word document in screenplay format, as an ePub or as a <a href="https://fountain.io">Fountain</a> file, which other screenwriting apps can open.</p>
     </section>
 
     <section id="focus">
@@ -101,10 +121,26 @@ There were six this morning.</pre>
       <p>New words in your entry and in your manuscripts count toward the same goal. Typing, dictation and pastes under 100 words count. Larger pastes and imports don’t. Text you move around in Wordhoard keeps the credit it already had. If you delete words you wrote today, the count goes down.</p>
     </section>
 
+    <section id="spelling">
+      <h2>Spelling</h2>
+      <p>Turn on <strong>Settings → Underline misspelled words</strong>. Wordhoard checks the whole page, including what you wrote before you turned it on. Right-click a marked word to correct, ignore or learn it.</p>
+      <p>Wordhoard uses your Mac’s own spell checker, so it knows your languages and any names you’ve taught it in other apps. On macOS 14.0 and 14.1, it can only mark words you type or move the cursor through.</p>
+    </section>
+
     <section id="tools">
       <h2>Prompts, sprints and dictation</h2>
       <p>The buttons at the bottom right open a writing prompt, a sprint timer and ambient sounds. The headphones turn green while something is playing.</p>
       <p>On supported Macs with macOS 26 or later, press <kbd>⌘ Shift D</kbd> to dictate. Your Mac transcribes what you say.</p>
+    </section>
+
+    <section id="export">
+      <h2>Export</h2>
+      <p>Open a manuscript’s options (<strong>…</strong>) in the Library and choose <strong>Export</strong>. You can save a book or story as a PDF, an ePub, a Word document or Markdown. To export one chapter, click its name above the page and choose <strong>Export current chapter</strong>. For a web page, choose <strong>Read manuscript</strong> in the options, then <strong>Download HTML</strong>.</p>
+      <p>The PDF is laid out like a printed book. Choose one of four paperback sizes, US Letter or A4. Open <strong>Page layout</strong> to change the margins and line spacing. With <strong>Different left and right pages</strong> ticked, there’s more room at the spine, and in a book or journal you can start each chapter on a right-hand page.</p>
+      <p>Script PDFs come in US Letter or A4 with standard screenplay margins.</p>
+      <p>The Word document for a book or story is in standard manuscript format, the layout many agents and magazines ask for. The first time you export to Word, Wordhoard asks for your legal name, address, phone and email. They go on the first page and are kept on your Mac. For a copy without them, export a PDF, an ePub or Markdown.</p>
+      <p>For a script, your details go on the title page of the Word document. Once you’ve saved them, they’re on the title page of the PDF too.</p>
+      <p>For your journal, use <strong>Settings → Export journal</strong>. It saves plain text, or a PDF or ePub with a chapter for each month.</p>
     </section>
 
     <section id="backups">
@@ -130,7 +166,9 @@ There were six this morning.</pre>
         <div><dt>Outline</dt><dd><kbd>⌘ O</kbd></dd></div>
         <div><dt>Focus mode</dt><dd><kbd>⌘ Shift Return</kbd></dd></div>
         <div><dt>Jump to an entry or chapter</dt><dd><kbd>⌘ P</kbd></dd></div>
-        <div><dt>Find</dt><dd><kbd>⌘ F</kbd></dd></div>
+        <div><dt>Find in this chapter or entry</dt><dd><kbd>⌘ F</kbd></dd></div>
+        <div><dt>Search the whole manuscript or journal</dt><dd><kbd>⌘ Shift F</kbd></dd></div>
+        <div><dt>Find and replace</dt><dd><kbd>⌘ Option F</kbd></dd></div>
         <div><dt>Italic, bold</dt><dd><kbd>⌘ I</kbd> <kbd>⌘ B</kbd></dd></div>
         <div><dt>Dictate</dt><dd><kbd>⌘ Shift D</kbd></dd></div>
         <div><dt>Settings</dt><dd><kbd>⌘ ,</kbd></dd></div>

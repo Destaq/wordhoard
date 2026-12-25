@@ -25,12 +25,12 @@ A writer revising a book can compare chapters in Stats. For example, they can ch
 - The Mac app requires macOS 14 or later. It uses Swift and AppKit to display the web app in a WKWebView. The download is at wordhoard.simonilincev.com.
 - Writers can also run the web app in a browser with the local Python server (`server.py`).
 - Both versions use `~/Library/Application Support/Wordhoard` by default. The database and backups are unencrypted. Full backups include earlier versions and the daily goal.
-- Wordhoard imports Markdown, its own backups and monthly plain-text journals with `ENTRY` separators. It keeps bold and italics when pasting from Google Docs or Word.
+- Wordhoard imports Word, OpenDocument, RTF, Markdown and Fountain files, Google Docs downloaded as Word or web pages, its own backups and monthly plain-text journals with `ENTRY` separators. It keeps headings, lists, bold, italics and highlights when pasting from Google Docs or Word.
 
 ## Capabilities and Constraints
 
 - The daily goal starts at 750 words. Writers can change it, check their streak on the calendar or set a sprint timer. Prompts and focus mode are optional.
-- Each manuscript is one scrolling page. The outline lists chapters and scenes. Library search covers journal entries and manuscripts.
+- Each manuscript is one scrolling page. The outline lists chapters and scenes and marks the one on screen. Library search covers journal entries and manuscripts. ⌘ Shift F searches every scene of the open manuscript, or the whole journal from a journal day.
 - The editor shows bold and italics as you type and hides the asterisks. Headings, quotes and scene breaks appear in place.
 - Stats covers the whole library, daily habits and a book’s growth. The Craft report shows sentence rhythm, readability, tone and style flags for a manuscript or chapter.
 - Writers can check progress and earned dates for 68 illustrated badges. They can save a profile as a PNG or a standalone HTML page.
@@ -48,7 +48,7 @@ The icon shows a sleeping dragon curled around a stack of books (`desktop/icon-1
 
 ## Evidence on Hand
 
-Use the app, badge illustrations and icon. For screenshots, use invented journal entries and the sample manuscripts *The Glass Orchard* and *Slow Sheep*. Keep real writing out of screenshots and copy.
+Use the app, badge illustrations and icon. For screenshots, use invented journal entries and the sample manuscripts *The Glass Orchard*, *Getting the Mail* and *Lost Property*. Keep real writing out of screenshots and copy.
 
 There are no testimonials, user figures, press quotes, ratings or download counts to cite.
 

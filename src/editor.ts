@@ -16,16 +16,20 @@
 import { scriptReturn, scriptRows } from './script.ts'
 import { wordConnector } from './journal.ts'
 import { paintMatch } from './highlight.ts'
+import { withoutRows } from './selection-rows.ts'
 import { shortcutModifier } from './shortcuts.ts'
 import { attributed, copiedSource, normalizeTyping, transform, uniform, validIds, validOrigins, validSources } from './origins.ts'
 import { isRecord, type EditSelection, type TextRanges } from './types.ts'
+import { documentPaste, type PastePlace } from './paste-document.ts'
 import { beginCut, takeCut, undoCut, redoCut } from './clipboard.ts'
-import { inlineTokens, decodeProse, htmlParts, isSceneBreak, itemMarker, listMarkers, literalMarker,
+import { address, inlineTokens, decodeProse, htmlParts, isSceneBreak, itemMarker, listMarkers, literalMarker,
   markdown as renderMarkdown, orderedMarker, safeLink } from './markdown.ts'
 import { blocks, cells, sameBlock, splitPoint, type Block } from './blocks.ts'
 import { appendDefinitions, bookDefinitions, combineChapters, manuscriptChapters, neededDefinitions, references,
   pasteReferences, splitDefinitions, type Definitions } from './references.ts'
 import { parsedProse, plainText } from './prose.ts'
+import { elided, type Marks } from './language.ts'
+import { curl, curlText, inWord, marksFor, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
 import type { Token } from './vendor/marked.esm.ts'
 export { plainText }
 
@@ -42,6 +46,8 @@ export interface Editor extends HTMLDivElement {
   setChapters(chapters: readonly string[], definitions: Definitions): void
   setSelectionRange(start: number, end?: number): void
   highlight(start?: number, end?: number): void
+  rangeAt(start: number, end: number): Range
+  correct(start: number, end: number, text: string): void
   applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>): void
   insertText(text: string): void
   insertSpeech(phrase: string, start: number, end: number): number
@@ -75,12 +81,18 @@ export function selectEcho(ed: Editor, {source, start, end, text}: EchoSelection
 }
 
 interface Caret { node: Node, offset: number }
-interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string }
-interface Pending { at: number, styles: Delimiter[], tail?: string }
+interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string, pending?: Pending, quote?: boolean }
+interface Kept { styles: Delimiter[], left: number }
+// Some letters typed in a style stay outside its delimiters: spaces at an
+// edge, or punctuation Markdown can't mark there. `loose` counts them back
+// from the caret, and the next letter takes up the ones in `tail` again.
+// Switching a style leaves the letters already typed as they `were`.
+interface Pending { at: number, styles: Delimiter[], tail?: string, loose?: number, were?: Pending | null }
 
 const BLOCKS = new Set('DIV,P,LI,H1,H2,H3,H4,H5,H6,BLOCKQUOTE,PRE,UL,OL,TABLE,TR'.split(','))
-const escapes: Record<string, string> = {'&':'&amp;','<':'&lt;','>':'&gt;'}
-const escapeText = (s: string) => s.replace(/[&<>]/g, c => escapes[c] ?? c)
+// The HTML parser drops NUL. Show another character so offsets still match.
+const escapes: Record<string, string> = {'&':'&amp;','<':'&lt;','>':'&gt;','\0':'\ufffd'}
+const escapeText = (s: string) => s.replace(/[&<>\0]/g, c => escapes[c] ?? c)
 // macOS Dictation can commit text directly, replace a phrase (WebKit
 // may provide text/plain instead of data), or finish a composition.
 const typed = /^insert(Text|ReplacementText|FromComposition|FromDictation|DictationText)$/
@@ -204,7 +216,8 @@ function openingQuote(left: string) {
 function spaceBetween(left: string, right: string) {
   if (!left || !right || /[\s([{„‚«—–]$/u.test(left) || /^[\s.,;:!?…%)\]}”»—–]/u.test(right)) return ''
   if (wordConnector.test(left.slice(-1)) && !/['’]$/.test(left)) return ''
-  if (wordConnector.test(right.charAt(0)) && !right.startsWith("'")) return ''
+  // ’Tis and ’90s are words of their own, unlike the ’s of a name.
+  if (wordConnector.test(right.charAt(0)) && !right.startsWith("'") && !(right.startsWith('’') && elided(right.slice(1), 'en'))) return ''
   // A new result may start with a suffix ('s notebook) or open a quotation.
   if (/[\p{L}\p{M}\p{N}]$/u.test(left) && /^'(?:s|d|m|t|ll|re|ve)(?![\p{L}\p{M}\p{N}])/iu.test(right)) return ''
   if (openingQuote(left) || /^["'“‘](?:$|[\s.,;:!?…%)\]}—–*_~`])/u.test(right)) return ''
@@ -495,6 +508,20 @@ function stylesAt(runs: Run[], at: number) {
   return runs.find(r => r.from <= at && r.from + r.text.length >= at)?.styles ?? []
 }
 const editable = (d: Delimiter) => !symbol(d).startsWith('`') && d !== '[^'
+const emphasis = (d: Delimiter) => ['*', '**', '~~', '~', '=='].includes(kind(d))
+
+// The letters just before a caret, last first, with their styles.
+function lettersBefore(runs: Run[], at: number) {
+  return runs.flatMap(({from, text, styles}) =>
+    text.slice(0, Math.max(0, at - from)).split('').map(char => ({char, styles}))).reverse()
+}
+// Letters before the caret that aren't inside the wanted delimiters.
+function looseEnd(runs: Run[], at: number, wanted: Delimiter[], limit: number) {
+  const letters = lettersBefore(runs, at).slice(0, limit)
+  const inside = letters.findIndex(letter => covers(letter.styles, wanted))
+  return letters.slice(0, inside < 0 ? undefined : inside).reverse().map(letter => letter.char).join('')
+}
+const covers = (styles: Delimiter[], wanted: Delimiter[]) => wanted.every(d => !emphasis(d) || styles.some(s => kind(s) === kind(d)))
 
 // Only the tokens touching an endpoint can need new delimiters. Splice
 // everything else directly from the original source, even on the same line.
@@ -507,12 +534,67 @@ function edge(runs: Run[], at: number, side: 'left' | 'right') {
   return at
 }
 
+// Code, tags, addresses and escapes keep the quotes they were given.
+const verbatim = ({token, styles}: Run) => token === 'html' || token === 'escape' || token === 'link' || styles.some(d => symbol(d).startsWith('`'))
+
+// "[Anna]: it's late" is dialogue. Only an address, perhaps with a title, can
+// still become a definition.
+const unfinishedDefinition = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(\S+)(?:\s+(?:"[^"]*|'[^']*|\([^)]*)?)?$/
+
+// The words on either side of a quote about to be typed, or undefined where a
+// straight one is part of the syntax. That may not have its closing half yet.
+function aroundQuote(line: string, a: number, b: number, quote: string, block?: Block, script = false) {
+  // Under a paragraph, == is a heading until anything follows it.
+  if (locked(block) && !/^ {0,3}=+$/.test(line) || block?.definition && !block.note) return
+  const source = line.slice(0, a), runs = lineRuns(line, block)
+  if (runs.some(r => a >= r.from && a <= r.from + r.text.length && r.styles.some(d => symbol(d).startsWith('`')) ||
+      a > r.from && a < r.from + r.text.length && verbatim(r) || r.destination && a > r.destination.start && a < r.destination.end)) return
+  if (/(?:^|[^\\])(?:\\\\)*\\$|\]\([^)]*$|<\/?[a-z][\w-]*(?:\s[^<>]*)?$/i.test(source) ||
+      address.test(unfinishedDefinition.exec(source)?.[1] ?? '') ||
+      (source.match(/(?<!\\)`/g)?.length ?? 0) % 2 || quote === "'" && /(?:https?:\/\/|www\.)\S*$/i.test(source) ||
+      script && /\(CONT$/i.test(source)) return
+  const from = block?.cells?.findLast(cell => cell.from <= a)?.from ?? block?.prefix.length ?? 0
+  const words = runs.filter(r => r.token !== 'html' && r.from >= from)
+  return {left:visible(clip(words, 0, a)), right:visible(clip(words, b, Infinity))}
+}
+
+// Find every quote that isn't of the kind the writer types now. Without marks
+// the text gets straight ones.
+export function unevenQuotes(source: string, use?: Marks, definitions?: Definitions, script = false) {
+  const found: {start: number, end: number, replacement: string}[] = []
+  const wrong = use ? /["']/g : /["'“”„‘’‚]/g, lines = source.split('\n')
+  let context: Block[] | undefined, start = 0
+  for (const [i, line] of lines.entries()) {
+    if (line.search(wrong) >= 0) {
+      const block = (context ??= lineBlocks(lines, definitions, script))[i]
+      const runs = locked(block) || block?.definition && !block.note ? [] : lineRuns(line, block)
+      const words = runs.filter(r => r.token !== 'html' && r.from >= (block?.prefix.length ?? 0)), all = visible(words)
+      let at = 0, left = ''
+      for (const run of words) {
+        let from = 0
+        if (!verbatim(run)) for (const {0: mark, index} of run.text.matchAll(wrong)) {
+          left += run.text.slice(from, index)
+          const next = !use ? straighten(mark) : script && /\(CONT$/i.test(left) ? mark :
+            curl(mark, left.slice(-2000), all.slice(at + index + 1, at + index + 21), use)
+          if (next !== mark) found.push({start:start + run.from + index, end:start + run.from + index + 1, replacement:next})
+          left += next
+          from = index + 1
+        }
+        left += run.text.slice(from)
+        at += run.text.length
+      }
+    }
+    start += line.length + 1
+  }
+  return found
+}
+
 const speechWords = (phrase: string) => phrase.replace(/\r\n?/g, '\n').replace(/^[ \t]+|[ \t]+$/g, '')
 
 // Recognition supplies a phrase without the spaces at either join. Infer
 // them from visible runs, never from their hidden Markdown delimiters.
 export function speechEdit(text: string, start: number, end: number, phrase: string, definitions?: Definitions, style?: Pending) {
-  const words = speechWords(phrase)
+  let words = speechWords(phrase)
   if (!words) return {text, caret:start, words, insert:''}
   const {first, last, a, b} = section(text, start, end, definitions)
   const left = visible(clip(first, 0, a)), right = visible(clip(last, b, Infinity))
@@ -521,6 +603,8 @@ export function speechEdit(text: string, start: number, end: number, phrase: str
   const attachedRight = wordConnector.test(right.charAt(0)) && inWord(visible(clip(last, 0, b)), right.slice(1))
   const before = attachedLeft ? '' : spaceBetween(left, words)
   const after = attachedRight ? '' : spaceBetween(words, right)
+  if (quoteStyle() === 'straight') words = straighten(words)
+  else if (quoteStyle() === 'curly' && /["']/.test(words)) words = curlText(words, left + before, after + right, marksFor([text.slice(Math.max(0, start - 3000), end + 1000)]))
   const tail = style?.tail ?? '', insert = before + words + after
   const edit = editMarkdown(text, start - tail.length, end, tail + insert, style?.styles,
     definitions, {phrase:true, separator:after.length})
@@ -529,9 +613,9 @@ export function speechEdit(text: string, start: number, end: number, phrase: str
 
 // A typed or dictated phrase continues the current style on each nonempty
 // line. Leave its caret before any space added for the following word.
-interface EditOptions { phrase?: boolean, separator?: number, exact?: boolean }
+interface EditOptions { phrase?: boolean, separator?: number, exact?: boolean, italics?: '*' | '_', whole?: boolean }
 export function editMarkdown(text: string, start: number, end: number, insert: string, typing?: Delimiter[],
-  definitions?: Definitions, {phrase = false, separator = 0, exact = false}: EditOptions = {}) {
+  definitions?: Definitions, {phrase = false, separator = 0, exact = false, italics, whole = false}: EditOptions = {}): {text: string, caret: number} {
   const {from, to, first, last, a, b, context, url, firstFence, lastFence, outside, balanced} = section(text, start, end, definitions)
   expandShortcuts(first, a, first === last ? b : Infinity)
   if (first !== last) expandShortcuts(last, 0, b)
@@ -551,16 +635,18 @@ export function editMarkdown(text: string, start: number, end: number, insert: s
   // A replacement can remove an entire fragment even when the newline
   // survives. Supply whole delimiters on both the new and surviving runs.
   const balance = (start !== end || breaks || !insert.trim()) && context.some(block => block.tokens?.some(t => t.type === 'fragment'))
-  const lo = edge(first, a, 'left')
+  const lo = whole ? 0 : edge(first, a, 'left')
   // A selection ending just before indentation can still cut off the
   // opener on the preceding line. Include the continued span in the edit.
   const continuation = first !== last ? last.find(fromPreviousLine)?.span : undefined
-  const hi = Math.max(edge(last, b, 'right'), continuation?.to ?? b)
-  const before = clip(first, lo, a, balance ? 'both' : undefined)
-  const after = clip(last, b, hi, balance ? 'both' : undefined)
+  const hi = whole ? to - end + b : Math.max(edge(last, b, 'right'), continuation?.to ?? b)
+  const spell = (d: Delimiter) => italics && (d === '*' || d === '_') ? italics : d
+  const respell = (runs: Run[]) => italics ? runs.map(run => ({...run, styles:run.styles.map(spell)})) : runs
+  const before = respell(clip(first, lo, a, balance ? 'both' : undefined))
+  const after = respell(clip(last, b, hi, balance ? 'both' : undefined))
   const left = stylesAt(first, a), right = stylesAt(last, b)
   const styles = typing ?? (left === right ? left : left.slice(0, shared(left, right)))
-  const inherited = balance ? styles.map(symbol) : styles
+  const inherited = (balance ? styles.map(symbol) : styles).map(spell)
   const rows = insert.split('\n')
   if (rows.length === 1 && after[0]?.from === b && !after[0].text && inherited.some(d => kind(d) === '[')) after.shift()
   const replace = (s: string, i: number) => {
@@ -587,10 +673,8 @@ export function editMarkdown(text: string, start: number, end: number, insert: s
     }
     const pos = lengthOf(prefix) + lengthOf(added) - (i === rows.length - 1 ? separator : 0)
     let runs = [...prefix, ...added, ...suffix]
-    if (typing) {
-      for (const mark of ['*', '**']) {
-        if (typing.includes(mark)) runs = flank(runs, mark, text.slice(from, from + lo), text.slice(end + hi - b, to))
-      }
+    if (typing || !insert) {
+      for (const mark of ['*', '**', '~~']) runs = flank(runs, mark, text.slice(from, from + lo), text.slice(end + hi - b, to))
     }
     return write(runs, pos)
   }
@@ -608,10 +692,21 @@ export function editMarkdown(text: string, start: number, end: number, insert: s
   const {prefix, suffix} = balance ? outside(from + lo, end + hi - b) :
     {prefix:text.slice(0, from + lo), suffix:text.slice(end + hi - b)}
   const result = prefix + body + suffix
-  if (typing && !breaks) {
+  if ((typing || !insert) && !breaks && !italics) {
     const expected = visible(clip(first, 0, a)) + visible(lineRuns(insert)) + visible(clip(last, b, Infinity))
-    if (visible(section(result, from, from, definitions).first) !== expected)
-      return editMarkdown(text, start, end, insert, undefined, definitions, {phrase, separator})
+    const holds = (s: string) => visible(section(s, from, from, definitions).first) === expected
+    if (!holds(result)) {
+      // Marked misses some asterisks beside others, and delimiters can touch
+      // once the letters between them are gone. Try underscores here, then
+      // write the whole line again, before giving up the new style.
+      const styles = typing ? [typing, undefined] : [undefined]
+      const spellings = [['_', false], ['*', true], ['_', true]] as const
+      for (const style of styles) for (const [italics, whole] of spellings) {
+        const edit = editMarkdown(text, start, end, insert, style, definitions, {phrase, separator, italics, whole})
+        if (holds(edit.text)) return edit
+      }
+      if (typing) return editMarkdown(text, start, end, insert, undefined, definitions, {phrase, separator})
+    }
   }
   const next = phrase && insert.endsWith('\n') && inherited.length && after.length ? tail.right : inside ? tail.left : tail.gap
   const caret = prefix.length + body.length - tail.text.length + next
@@ -687,22 +782,24 @@ export function replaceMarkdown(source: string, matches: readonly EditSelection[
 
 // Asterisks between a word and punctuation cannot open emphasis towards
 // the punctuation. The same rule applies in reverse at the closing edge.
+// An entity such as &amp; moves whole. HTML, images and web addresses stay.
 const wordAfter = /^\**[^\s\p{P}\p{S}]/u
 function flank(runs: Run[], mark: string, before = '', after = '') {
   const result: Run[] = []
-  const marked = (r?: Run) => r?.styles.some(d => kind(d) === mark)
   for (const [i, run] of runs.entries()) {
-    if (!marked(run)) { result.push(run); continue }
+    if (!run.text || !run.styles.some(d => kind(d) === mark) || !/text|escape/.test(run.token ?? 'text')) { result.push(run); continue }
     const prev = runs[i - 1], next = runs[i + 1]
     let text = run.text
     const plain = run.styles.filter(d => kind(d) !== mark)
-    if (!marked(prev) && /[^\s\p{P}\p{S}]\**$/u.test(prev?.text ?? before)) {
-      const lead = /^[\p{P}\p{S}]+/u.exec(text)?.[0] ?? ''
+    // The brackets of a link or note count as punctuation, as do backticks.
+    const touches = (r?: Run) => !r?.styles.some(d => kind(d) === mark || !/^[*~]/.test(kind(d)) && !run.styles.includes(d))
+    if (touches(prev) && /[^\s\p{P}\p{S}]\**$/u.test(prev?.text ?? before)) {
+      const lead = /^(?:&#?\w+;|[\p{P}\p{S}])+/u.exec(text)?.[0] ?? ''
       if (lead) result.push(literal(lead, 0, plain))
       text = text.slice(lead.length)
     }
-    const trail = !marked(next) && wordAfter.test(next?.text ?? after)
-      ? /[\p{P}\p{S}]+$/u.exec(text)?.[0] ?? '' : ''
+    const trail = touches(next) && wordAfter.test(next?.text ?? after)
+      ? /(?:&#?\w+;|[\p{P}\p{S}])+$/u.exec(text)?.[0] ?? '' : ''
     if (text.length > trail.length) result.push({...run, text:text.slice(0, text.length - trail.length)})
     if (trail) result.push(literal(trail, 0, plain))
   }
@@ -928,6 +1025,16 @@ function lineOf(el: Element, node: Node | null) {
   while (node && node.parentNode !== el) node = node.parentNode
   return node instanceof Element ? node : null
 }
+// Whether a line shows anything between the caret and one of its ends.
+function shownBeside(line: Element, node: Node, offset: number, left: boolean) {
+  const range = document.createRange()
+  range.selectNodeContents(line)
+  if (left) range.setEnd(node, offset)
+  else range.setStart(node, offset)
+  const part = range.cloneContents()
+  if (!line.matches('.on')) for (const mark of part.querySelectorAll('.mk')) mark.remove()
+  return !!part.textContent || !!part.querySelector('input')
+}
 const index = (parent: Node, node: ChildNode): number => Array.prototype.indexOf.call(parent.childNodes, node)
 const hasBody = (d: string, text: string) => d === '[' || (d.startsWith('`') ? text.length > 0 : !!text.trim())
 
@@ -935,7 +1042,7 @@ const hasBody = (d: string, text: string) => d === '[' || (d.startsWith('`') ? t
 // (target) falls in it. Spaces at the edges of italic or bold text go outside
 // the delimiters, since `*word *` is not valid Markdown; `outer` reports a
 // target that landed in such a space.
-function markdown(node: Element, target?: Caret, flag = {outer: false}): {text: string, at: number, outer: boolean} {
+function markdown(node: Element, target?: Caret, flag = {outer: false}, italics?: '*' | '_' | ''): {text: string, at: number, outer: boolean} {
   let text = '', at = -1
   const kids = node.childNodes
   for (let i = 0; i <= kids.length; i++) {
@@ -952,7 +1059,8 @@ function markdown(node: Element, target?: Caret, flag = {outer: false}): {text: 
         continue
       }
       // Chrome can turn an <em> into <span style="font-style: italic"> while merging lines.
-      const inner = markdown(n, target, flag), d = n.dataset.d ??
+      const inner = markdown(n, target, flag, italics)
+      const d = italics === '' ? '' : italics && /^[*_]$/.test(n.dataset.d ?? '') ? italics : n.dataset.d ??
         (n.style.fontStyle === 'italic' ? '*' : /bold|[6-9]00/.test(n.style.fontWeight) ? '**' : '')
       if (n.dataset.close !== undefined) {
         if (at < 0 && inner.at >= 0) at = text.length + d.length + inner.at
@@ -974,6 +1082,17 @@ function markdown(node: Element, target?: Caret, flag = {outer: false}): {text: 
     }
   }
   return {text, at, outer: flag.outer}
+}
+
+// Marked misses some asterisks beside others, and underscores don't work
+// inside a word. Use whichever leaves no marker on the page.
+function lineMarkdown(div: Element) {
+  const {text} = markdown(div)
+  if (!div.querySelector('[data-d] [data-d],[data-d="_"]')) return text
+  const words = markdown(div, undefined, undefined, '').text
+  const holds = (s: string) => visible(lineRuns(s)) === words
+  if (holds(text)) return text
+  return (['*', '_'] as const).map(italics => markdown(div, undefined, undefined, italics).text).find(holds) ?? text
 }
 
 // Keep balanced Markdown between Wordhoard windows. Other apps receive
@@ -1042,6 +1161,14 @@ export function chapterCopy(source: string, definitions?: Definitions, script = 
   }
   copies.set(el, {text, definitions, offsetAt})
   return {el, offsetAt}
+}
+
+// Where a range on the page is in its chapter's Markdown.
+export function sourceRange({startContainer, startOffset, endContainer, endOffset}: Range) {
+  const node = startContainer instanceof Element ? startContainer : startContainer.parentElement
+  const el = node?.closest('.live-editor,.chapter-copy'), prose = el && copies.get(el)
+  if (!prose || !el.contains(endContainer)) return
+  return {el, text:prose.text, start:prose.offsetAt(startContainer, startOffset), end:prose.offsetAt(endContainer, endOffset)}
 }
 
 // Fallback for markup the browser restructured: blocks and <br> become lines.
@@ -1142,7 +1269,9 @@ function writeClipboard(data: DataTransfer, text: string,
 }
 
 // Only accept converted HTML when it agrees with the visible text.
-function clipboardMarkdown(text: string, html: string): {markdown:string, list?:boolean} {
+function clipboardMarkdown(text: string, html: string, place?: Partial<PastePlace>): {markdown:string, list?:boolean} {
+  const document = documentPaste(text, html, place)
+  if (document) return document
   if (/<(em|i|strong|b|del|s|mark|a|ol|ul)\b|font-style:\s*italic|font-weight:\s*(bold|[6-9]00)/i.test(html)) {
     // Explicit markers are text in Reading view, while the browser can
     // omit generated labels. Ignore a number or bullet only at its item.
@@ -1244,6 +1373,7 @@ export function installClipboard() {
     }
     const box = document.createElement('div')
     box.append(content)
+    withoutRows(box)
     const text = selection.toString()
     const {markdown, list} = clipboardMarkdown(text, box.innerHTML)
     // Reading view has already rendered actual definitions and list
@@ -1284,11 +1414,14 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   let deferredSelection = false
   let composition: Promise<void> | undefined, finishComposition: (() => void) | undefined
   let committed: string | undefined
+  let beside: Pending | undefined
   let own = false, disposed = false
   let past: Snapshot[] = [], future: Snapshot[] = [], lastKind = '', lastTime = 0, lastCaret = -1
-  let before: Snapshot = {text: '', start: 0, end: 0}
+  let before: Snapshot = {text: '', start: 0, end: 0}, replaced = false
   let pendingSelection: EditSelection | undefined, selectionBeforeInput: EditSelection | undefined
-  let pending: Pending | null = null
+  let pending: Pending | null = null, kept: Kept | undefined, composedStyle: Delimiter[] | undefined
+  // The last quote typed, and the straight one Undo brings back.
+  let quote: Typed | undefined, straight: {key: string, mark: string} | undefined
   const active = new Set<Element>()
   const painted = new WeakMap<Element, {text: string, kind: string, shown: string}>()
 
@@ -1383,11 +1516,24 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const b = at(sel.focusNode, sel.focusOffset)
     return {start: Math.min(a, b), end: Math.max(a, b)}
   }
+  // The browser types inside a note's brackets from either side of them. New
+  // words go outside. A further digit or a label being retyped stays inside.
+  function besideNote(at: number, text = ''): Pending | undefined {
+    const i = lineIndex(at), start = lineStart(i), line = lines[i] ?? '', a = at - start
+    // Most keys are pressed nowhere near a bracket.
+    if (!/[\[\]^]/.test(line.slice(Math.max(0, a - 1), a + 1))) return
+    const note = lineRuns(line, context[i]).find((r, n) => r.styles.includes('[^') &&
+      (!n && a < r.from || [0, r.text.length, r.text.length + 1].includes(a - r.from)))
+    if (!note) return
+    const to = a <= note.from ? Math.min(at, start + note.from - 2) : start + note.from + note.text.length + 1
+    if (to > at && (/^\d+$/.test(text) || at === lastCaret && /^[\p{L}\p{N}]*$/u.test(text) &&
+      !before.text.startsWith(value().slice(0, to)))) return
+    return pending?.at === to ? pending : {at:to, styles:note.styles.filter(d => d !== '[^')}
+  }
   // DOM position of a text offset. Inside italic text the caret goes inside
   // the <em>; at its edges, on the side the offset is on.
-  function locate(pos: number): Caret {
-    const i = lineIndex(pos)
-    pos -= lineStart(i)
+  function locate(pos: number, i = lineIndex(pos), from = lineStart(i)): Caret {
+    pos -= from
     const div = el.childNodes[i]
     if (!div) return {node: el, offset: 0}
     let m = 0, best: Caret | null = null
@@ -1479,12 +1625,12 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const touched = new Set<number>()
       if (single) {
         lines = lines.slice()
-        lines[i] = markdown(here).text
+        lines[i] = lineMarkdown(here)
         touched.add(i)
       } else lines = Array.from(el.children, (div, i) => {
         const prev = painted.get(div)
         if (div !== here && prev && div.textContent === prev.shown) return prev.text
-        const text = markdown(div).text
+        const text = lineMarkdown(div)
         touched.add(i)
         return text
       })
@@ -1520,9 +1666,21 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     while (head < old.length && head < lines.length && old[head] === lines[head] && sameBlock(prev[head], context[head])) head++
     while (tail < old.length - head && tail < lines.length - head &&
       old.at(-1 - tail) === lines.at(-1 - tail) && sameBlock(prev.at(-1 - tail), context.at(-1 - tail))) tail++
-    for (let i = old.length - tail - 1; i >= head; i--) {
-      const div = el.children[i]
-      if (div) { active.delete(div); div.remove() }
+    // A new element makes WebKit lay out every paragraph again. When only one
+    // line changes, as with a curled quote, draw it in the one it has.
+    const only = old.length === lines.length && head + tail === lines.length - 1 && el.children[head]
+    if (only) {
+      paint(only, lines[head] ?? '', head)
+      return setEmpty()
+    }
+    // Don't look up each line by number. After a removal the browser counts
+    // the children again from the top.
+    let div = el.children[head] ?? null
+    for (let i = head; div && i < old.length - tail; i++) {
+      const next = div.nextElementSibling
+      active.delete(div)
+      div.remove()
+      div = next
     }
     el.insertBefore(lineFragment(head, lines.length - tail), el.children[head] || null)
     setEmpty()
@@ -1531,11 +1689,13 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   function snapshot(selection = readSelection() || saved) {
     committed = undefined
     before = {text: value(), ...selection}
+    if (pending?.at === selection.start && pending.at === selection.end) before.pending = pending
   }
   // Consecutive keystrokes without a pause or caret move form one undo
   // step. Start a fresh step when an open chapter crosses midnight.
   function remember(kind: string) {
     const now = Date.now()
+    if (past.at(-1)?.quote) past.pop()
     if (!(kind && kind === lastKind && now - lastTime < 2000 && new Date(now).getDate() === new Date(lastTime).getDate() &&
           before.start === before.end && before.start === lastCaret && past.length)) {
       past.push(before)
@@ -1564,20 +1724,74 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     if (next.text !== value()) setText(next.text)
     select(next.start, next.end)
     lastCaret = saved.end
+    offerStraight()
     // A drop or dictation can target a different range from the caret.
     // Count only the original selection, excluding rewrapped delimiters.
     announce(type, data, selection)
+  }
+  // One Undo right after a quote gives the straight one back, as in other Mac
+  // apps. Later on, Undo takes it with the words around it.
+  function offerStraight() {
+    if (!straight) return
+    const {key, mark} = straight, {end} = saved, at = end - mark.length, all = value()
+    straight = undefined
+    if (all.slice(at, end) !== mark) return
+    quote = {at, key, mark}
+    if (mark === key) return
+    const caret = at + key.length
+    past.push({text:all.slice(0, at) + key + all.slice(end), start:caret, end:caret, quote:true})
+  }
+  function marksAt(at: number) {
+    const nearby = value().slice(Math.max(0, at - 3000), at + 1000)
+    // A new page says little about its language, but the chapters beside it do.
+    return marksFor(nearby.length < 300 ? [nearby, ...chapters.slice(0, 2)] : [nearby])
+  }
+  // Undefined where a straight mark belongs to the syntax.
+  function curled(start: number, end: number, text: string) {
+    if (quoteStyle() !== 'curly' || !/["']/.test(text)) return text
+    const i = lineIndex(start), from = lineStart(i), line = lines[i] ?? ''
+    const around = aroundQuote(line, start - from, Math.min(line.length, end - from), text, context[i], script)
+    if (!around) return
+    const marks = marksAt(start)
+    if (!text.includes('\n')) return curlText(text, around.left, around.right, marks)
+    // Several lines can bring syntax of their own.
+    const head = line.slice(0, start - from)
+    for (const found of unevenQuotes(head + text, marks, definitions, script).reverse())
+      if (found.start >= head.length) text = text.slice(0, found.start - head.length) + found.replacement + text.slice(found.end - head.length)
+    return text
+  }
+  // Put an apostrophe right once the letters after it have shown what it is.
+  function settleQuote(at: number, next: string) {
+    const last = quote
+    if (last?.key !== "'" || quoteStyle() !== 'curly') return false
+    quote = undefined
+    const all = value(), i = lineIndex(last.at), from = lineStart(i), row = lines[i] ?? '', a = last.at - from, b = a + last.mark.length
+    if (at < from + b || at > from + row.length || row.slice(a, b) !== last.mark) return false
+    const since = row.slice(b, at - from) + next
+    if (inWord.test(since)) quote = last
+    const mark = settled(last, row.slice(0, a), since + row.slice(at - from), marksAt(last.at))
+    if (!mark || mark.length !== last.mark.length) return false
+    last.mark = mark
+    setText(all.slice(0, last.at) + mark + all.slice(last.at + mark.length))
+    select(at)
+    return true
   }
   function replace(start: number, end: number, text: string, type = 'insertText', internal = false, cut?: string) {
     const result = editMarkdown(value(), start, end, text, undefined, definitions, {phrase:typed.test(type)})
     apply({text: result.text, start: result.caret, end: result.caret}, type, type === 'insertText' ? 'type' : '',
       text, {start, end, internal}, cut)
   }
-  function typeStyled(start: number, data: string, type: string, internal: boolean) {
-    if (!pending) return
-    const {styles, tail = ''} = pending, text = tail + data
-    const result = editMarkdown(composition ? before.text : value(), start - tail.length, start, text, styles, definitions, {phrase:true})
-    apply({text:result.text, start:result.caret, end:result.caret}, type, type === 'insertText' ? 'type' : '', data, {start, end:start, internal})
+  function remove(start: number, end: number, type: string, cut?: string) {
+    const style = kept ?? keptStyle(start, end)
+    kept = undefined
+    const result = editMarkdown(value(), start, end, '', undefined, definitions)
+    apply({text:result.text, start:result.caret, end:result.caret}, type, '', '', {start, end, internal:false}, cut)
+    keepStyle(style)
+  }
+  function typeStyled(start: number, end: number, {styles, tail = ''}: Pick<Pending, 'styles' | 'tail'>, data: string, type: string, internal: boolean) {
+    const text = tail + data
+    const result = editMarkdown(composition ? before.text : value(), start - tail.length, end, text, styles, definitions, {phrase:true})
+    apply({text:result.text, start:result.caret, end:result.caret}, type, type === 'insertText' ? 'type' : '', data, {start, end, internal})
     const {first, a, rows} = section(value(), saved.end, saved.end, definitions)
     const actual = stylesAt(first, a)
     if (/\s$/.test(data) || styles.length !== actual.length || styles.some(d => !actual.includes(d))) {
@@ -1586,8 +1800,92 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const trailing = /[ \t]*[\p{P}\p{S}]*$/u.exec(text)?.[0] ?? ''
       const carry = !syntax.test(trailing) && value().endsWith(trailing, saved.end) &&
         (/\s$/.test(trailing) || wordAfter.test(rows[0]?.slice(a) ?? ''))
-      pending = {at:saved.end, styles, tail:carry ? trailing : ''}
+      pending = {at:saved.end, styles, tail:carry ? trailing : '',
+        loose:looseEnd(first, a, styles, text.length).length}
     }
+  }
+  function rowAt(at: number) {
+    const i = lineIndex(at), text = lines[i] ?? ''
+    return {text, block:context[i], runs:lineRuns(text, context[i]), a:at - lineStart(i)}
+  }
+  // Typing goes on in the style of the first letter taken away, as in other
+  // word processors. Spaces between words are saved outside the delimiters,
+  // so they take the style of the word before them, unless the writer has
+  // chosen another since. Read all of it before the text changes.
+  function keptStyle(start: number, end: number, forward = false): Kept | undefined {
+    const {start:caret} = readSelection() || saved
+    // Deleting ahead leaves the letters behind the caret as they were.
+    if (forward) start = end = caret
+    const {text, block, runs, a} = rowAt(start), b = a + end - start
+    const chosen = pending?.at === caret ? pending : undefined
+    if (locked(block) || !chosen && !syntax.test(text)) return
+    const current = forward || chosen?.were === undefined ? chosen : chosen.were
+    const from = caret - (current?.loose ?? current?.tail?.length ?? 0)
+    let styles: Delimiter[]
+    if (current && (forward || start >= from && start <= caret)) styles = current.styles
+    else if (forward) styles = stylesAt(runs, a)
+    else {
+      const run = runs.find(r => r.from + r.text.length > a && r.from < b)
+      const space = !run || !run.text.slice(Math.max(0, a - run.from)).search(/\s/)
+      if (!space) styles = run.styles
+      else {
+        const own = run?.styles ?? []
+        const word = lettersBefore(runs, a).find(({char}) => /\S/.test(char))?.styles
+        styles = !word ? current?.styles ?? own : !covers(word, own) ? own :
+          current ? word.filter(d => !emphasis(d) || covers(current.styles, [d])) : word
+      }
+    }
+    let left = current && start >= from ? start - from : 0
+    if (!left) {
+      const before = lettersBefore(runs, a), outside = before.findIndex(letter => !covers(letter.styles, styles))
+      left = outside < 0 ? before.length : outside
+    }
+    return {styles, left}
+  }
+  // Remember a style the Markdown can no longer hold at the caret, along with
+  // any spaces and punctuation the next letter brings back into its span.
+  function keepStyle(kept?: Kept) {
+    if (!kept || saved.start !== saved.end) return
+    const {block, runs, a} = rowAt(saved.end)
+    const actual = stylesAt(runs, a)
+    if (locked(block) || !actual.every(editable)) return
+    const styles = kept.styles.map(symbol).filter(d => emphasis(d) || actual.some(x => symbol(x) === d))
+    const loose = looseEnd(runs, a, styles, kept.left)
+    // A delimiter among those letters keeps them apart from the next one.
+    const tail = !syntax.test(loose) && value().endsWith(loose, saved.end) ? loose : ''
+    // Beside a delimiter the browser may type on its other side.
+    const edge = syntax.test(value().slice(Math.max(0, saved.end - 1), saved.end + 1))
+    if (edge || tail || !covers(actual, styles) || !covers(styles, actual))
+      pending = {at:saved.end, styles, tail, loose:loose.length}
+  }
+  // A closing marker typed by hand ends its style, and a space typed after it
+  // can be deleted again without going back into that style.
+  function endStyle(data: string) {
+    if (!syntax.test(data) || saved.start !== saved.end) return
+    const {runs, a} = rowAt(saved.end)
+    if (runs.some(r => r.span?.to === a) && !stylesAt(runs, a).length) pending = {at:saved.end, styles:[]}
+  }
+  // Chrome doesn't say what a deletion will take in a plain-text editor.
+  // Extend the caret by the same step, then put it back.
+  function reach(inputType: string) {
+    const sel = document.getSelection()
+    const [, unit = '', way = ''] = /^delete(Content|Word|SoftLine|HardLine)(Backward|Forward)$/.exec(inputType) ?? []
+    if (!unit || !inside(sel) || !sel.isCollapsed || !sel.modify) return
+    const {focusNode, focusOffset} = sel
+    sel.modify('extend', way.toLowerCase(),
+      {Content:'character', Word:'word', SoftLine:'lineboundary', HardLine:'paragraphboundary'}[unit])
+    const range = readSelection()
+    document.getSelection()?.collapse(focusNode, focusOffset)
+    return range && range.start < range.end ? range : undefined
+  }
+  // Text typed over a selection takes the style of its first letter. A link
+  // or note only stays when both ends of the selection are inside it.
+  function replacedStyle(start: number, end: number) {
+    const {first, last, a, b, context, url} = section(value(), start, end, definitions)
+    const run = first.find(r => r.from + r.text.length > a && r.from < (first === last ? b : Infinity))
+    const left = stylesAt(first, a), both = left.slice(0, shared(left, stylesAt(last, b)))
+    if (!run || url || context.some(locked) || !run.styles.every(editable) || !both.every(editable)) return
+    return run.styles.filter(d => emphasis(d) || both.includes(d)).map(symbol)
   }
   function restore(state: Snapshot, inputType: 'historyUndo' | 'historyRedo') {
     snapshot()
@@ -1600,9 +1898,9 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     }
     if (inputType === 'historyUndo') future.push(before)
     else past.push(before)
-    pending = null
     setText(state.text)
     select(state.start, state.end)
+    pending = state.pending ?? null
     // Undo/redo of Find is the same structural edit in the opposite direction.
     announce(inputType, undefined, {start:before.start, end:before.end, restore:state, internal:state.replacement})
     lastKind = ''
@@ -1610,6 +1908,14 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   function undo() {
     if (!canEdit()) return
     const state = past.pop()
+    if (state?.quote) {
+      // Only the mark changes back. Whoever wrote these words still did.
+      const doc = getDocument?.(), all = value()
+      if (doc?.text === all && all.length === state.text.length) Object.assign(state, {origins:doc.origins, sources:doc.sources, ids:doc.ids})
+      else if (doc) Object.assign(state, copiedSource(doc, 0, all.length, state.text), {text:state.text})
+      delete state.quote
+    }
+    quote = undefined
     if (state) restore(state, 'historyUndo')
   }
   function redo() {
@@ -1627,10 +1933,12 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     }
     const {first, a, context} = section(value(), start, end, definitions)
     expandShortcuts(first, a, a)
-    const current = pending?.at === start ? pending.styles : stylesAt(first, a)
+    const chosen = pending?.at === start ? pending : null
+    const current = chosen?.styles ?? stylesAt(first, a)
     if (locked(context[0]) || !current.every(editable)) return
     const other = current.filter(d => kind(d) !== mark)
-    pending = {at: start, styles: current.length === other.length ? [...current, mark] : other}
+    pending = {at: start, styles: current.length === other.length ? [...current, mark] : other,
+      were: chosen?.were === undefined ? chosen : chosen.were}
   }
 
   function link() {
@@ -1650,6 +1958,14 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // new task starts unchecked, even after a completed task.
   function newline(step = false) {
     const {start, end} = readSelection() || saved
+    if (start === end) settleQuote(start, '\n')
+    const style = keptStyle(start, end, start === end)
+    breakLine(start, end, step)
+    // The next paragraph goes on in the same style.
+    if (style) keepStyle({...style, left:0})
+    if (pending) pending.loose = Math.max(0, saved.end - start)
+  }
+  function breakLine(start: number, end: number, step: boolean) {
     const all = value(), from = start ? all.lastIndexOf('\n', start - 1) + 1 : 0
     const current = all.slice(from, start)
     const i = lineIndex(start), block = context[i]
@@ -1681,12 +1997,22 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     if (readOnly() || repeatsCommit(ev)) return ev.preventDefault()
     // The drop handler owns both halves of a local drag.
     if (ev.inputType === 'deleteByDrag') return ev.preventDefault()
+    // A page has one native history. Undo in the Find bar or a dialog must
+    // not go on to the writing behind it once the field has nothing left,
+    // apart from a replacement made there.
+    if (ev.inputType.startsWith('history')) {
+      const focused = document.activeElement, last = (ev.inputType === 'historyUndo' ? past : future).at(-1)
+      if (!el.contains(focused) && focused?.closest('input,textarea,dialog') && !last?.replacement) return ev.preventDefault()
+    }
     if (ev.inputType === 'historyUndo') { ev.preventDefault(); return undo() }
     if (ev.inputType === 'historyRedo') { ev.preventDefault(); return redo() }
+    // WebKit deletes the selection before it sends compositionstart.
+    replaced = !composition && ev.inputType === 'deleteByComposition' && canEdit()
+    if (replaced) snapshot()
     if (composition || ev.isComposing) return
     const prior = lines
     if (!canEdit()) return ev.preventDefault()
-    const data = (ev.data || ev.dataTransfer?.getData('text/plain'))?.replace(/\r\n?/g, '\n')
+    let data = (ev.data || ev.dataTransfer?.getData('text/plain'))?.replace(/\r\n?/g, '\n')
     const internal = !!ev.dataTransfer && internalText(ev.dataTransfer)
     if (ev.cancelable && (internal || data) &&
         (ev.inputType === 'insertFromPaste' || ev.inputType === 'insertFromDrop')) {
@@ -1699,7 +2025,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     // Opening a new day's page replaced the DOM range the browser targeted.
     if (lines !== prior && ev.cancelable && ev.inputType.startsWith('insert') && data) {
       ev.preventDefault()
-      return replace(saved.start, saved.end, data, ev.inputType, internal)
+      return replace(saved.start, saved.end, !internal && curled(saved.start, saved.end, data) || data, ev.inputType, internal)
     }
     switch (ev.inputType) {
       case 'insertParagraph': case 'insertLineBreak': ev.preventDefault(); return newline(ev.inputType === 'insertParagraph')
@@ -1715,30 +2041,57 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const range = (replacing || deleting) && ev.getTargetRanges?.()[0]
     const target = range && !range.collapsed && el.contains(range.startContainer) && el.contains(range.endContainer)
       ? {start:point(range.startContainer, range.startOffset), end:point(range.endContainer, range.endOffset)}
-      : undefined
+      : deleting && !range ? reach(ev.inputType) : undefined
     const sel = replacing && target || readSelection() || saved
+    let taken = false
+    straight = undefined
+    if (data && !internal && ev.cancelable && /^insert(Text|ReplacementText|FromDictation|DictationText)$/.test(ev.inputType)) {
+      taken = ev.inputType === 'insertText' && sel.start === sel.end && settleQuote(sel.start, data)
+      const key = data, mark = curled(sel.start, sel.end, key)
+      if (mark && ev.inputType === 'insertText' && /^["']$/.test(key)) straight = {key, mark}
+      data = mark ?? key
+      taken ||= data !== key
+    }
     const text = typed.test(ev.inputType) ? data : ''
+    if (deleting) {
+      const {start, end} = sel.start === sel.end ? target ?? sel : sel
+      const forward = sel.start === sel.end && end > sel.start
+      kept = keptStyle(start === end && !forward ? Math.max(0, start - 1) : start, end, forward || ev.inputType.endsWith('Forward') && sel.start === sel.end)
+    } else kept = undefined
     if (ev.cancelable && (deleting || text)) {
       const {start, end} = sel
-      // A native keystroke at either edge of emphasis can invalidate its
-      // delimiter. Use the same flanking rules as the first styled letter.
-      const typing = start === end && ev.inputType === 'insertText' && !!data
-      if (typing && pending?.at !== start && /[\p{P}\p{S}]/u.test(data) &&
-          (value()[start] === '*' || value()[start - 1] === '*')) {
-        const i = lineIndex(start)
-        const styles = stylesAt(lineRuns(lines[i] ?? '', context[i]), start - lineStart(i))
-        if (styles.includes('*') || styles.includes('**')) pending = {at:start, styles}
-      }
-      if (text && start === end && pending?.at === start) {
+      const note = text && start === end && besideNote(start, text)
+      if (note) {
         ev.preventDefault()
-        return typeStyled(start, text, ev.inputType, internal)
+        // A note just opened runs on to the next bracket in its line.
+        if (value()[start - 1] === '^' && before.text === value().slice(0, start - 1) + value().slice(start)) return replace(start, end, text, ev.inputType, internal)
+        pending = note
+        return typeStyled(note.at, note.at, note, text, ev.inputType, internal)
       }
-      pending = null
+      // A native keystroke beside emphasis can invalidate its delimiter,
+      // or land on the other side of it. Use the same flanking rules as the first styled letter.
+      const typing = start === end && ev.inputType === 'insertText' ? data : ''
+      if (typing && pending?.at !== start && /[*~]/.test(value().slice(Math.max(0, start - 1), start + 1))) {
+        const {runs, a} = rowAt(start), styles = stylesAt(runs, a)
+        if (/[\p{P}\p{S}]/u.test(typing) ? styles.some(emphasis) : !styles.length && /[*~]/.test(value().charAt(start)))
+          pending = {at:start, styles}
+      }
+      if (text && start === end && pending?.at === start && (pending.styles.length || !syntax.test(text))) {
+        ev.preventDefault()
+        return typeStyled(start, start, pending, text, ev.inputType, internal)
+      }
+      if (text && start !== end && !replacing && !text.includes('\n')) {
+        const styles = replacedStyle(start, end)
+        if (styles) {
+          ev.preventDefault()
+          return typeStyled(start, end, {styles}, text, ev.inputType, internal)
+        }
+      }
       // Browser target ranges already account for graphemes, word deletes
       // and hidden delimiters. Take over selections and structural deletes.
       if (start !== end || replacing || text?.includes('\n')) {
         ev.preventDefault()
-        return replace(start, end, text ?? '', ev.inputType, internal)
+        return deleting ? remove(start, end, ev.inputType) : replace(start, end, text ?? '', ev.inputType, internal)
       }
       const cursor = document.getSelection()
       const node = cursor?.focusNode
@@ -1756,16 +2109,30 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
         if (previous instanceof HTMLElement && previous.dataset.d !== undefined) {
           ev.preventDefault()
           const all = value(), at = start + data.length
-          return apply({text: all.slice(0, start) + data + all.slice(start), start: at, end: at}, ev.inputType, 'type', data, {start, end, internal})
+          apply({text: all.slice(0, start) + data + all.slice(start), start: at, end: at}, ev.inputType, 'type', data, {start, end, internal})
+          return endStyle(data)
         }
+      }
+      if (text && taken) {
+        ev.preventDefault()
+        // A space at the end of bold text belongs after its delimiter.
+        const all = value(), at = start + text.length, {runs, a} = rowAt(start), styles = stylesAt(runs, a)
+        if (/\s/.test(text) && styles.some(emphasis)) return typeStyled(start, start, {styles}, text, ev.inputType, internal)
+        return apply({text: all.slice(0, start) + text + all.slice(start), start: at, end: at}, ev.inputType, 'type', text, {start, end, internal})
       }
       if (deleting) {
         const all = value(), backward = ev.inputType.endsWith('Backward')
-        const at = backward ? start - 1 : start
+        // At the edge of a line the caret can sit inside emphasis, a link or
+        // a note. Take the line break itself, not the delimiter next to it.
+        let at = backward ? start - 1 : start
+        if (/[^\p{L}\p{N}\s]/u.test(all[at] ?? '') && cursor && node) {
+          const row = lineOf(el, node), i = lineIndex(start)
+          if (row && !shownBeside(row, node, cursor.focusOffset, backward)) at = lineStart(i) + (backward ? -1 : lines[i]?.length ?? 0)
+        }
         const a = target?.start ?? at, b = target?.end ?? at + 1
         if (all[at] === '\n') {
           ev.preventDefault()
-          return replace(at, at + 1, '', ev.inputType)
+          return remove(at, at + 1, ev.inputType)
         }
         // Even without target ranges, deleting the final character of a
         // fragment must take its matching delimiter on another line too.
@@ -1774,11 +2141,12 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
           node.data[(cursor?.focusOffset ?? 0) - (backward ? 1 : 0)] === all[at] && /\S/.test(all[at] ?? '')
         if (finalLetter || target && a < b && (fragment || shortcut || a < start - 1 || b > start + 1 || syntax.test(all.slice(Math.max(0, a - 2), b + 2)))) {
           ev.preventDefault()
-          return replace(a, b, '', ev.inputType)
+          return remove(a, b, ev.inputType)
         }
       }
     }
     snapshot(sel)
+    pending = null
     pendingSelection = {...(target ?? sel), internal}
   })
   // Capture, so the text is current before the page's own input listeners run.
@@ -1813,23 +2181,49 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const run = first.findLast(r => r.from < a && r.styles.length)
       if (run) pending = {at: saved.end, styles: run.styles, tail: /[ \t]+$/.exec(value().slice(0, saved.end))?.[0]}
     }
+    if (ev.inputType === 'insertText' && ev.data) endStyle(ev.data)
+    offerStraight()
+    if (kept && ev.inputType?.startsWith('delete')) keepStyle(kept)
+    kept = undefined
   }, true)
   el.addEventListener('compositionstart', () => {
     if (!canEdit()) return
-    snapshot()
+    if (!replaced) snapshot()
+    replaced = false
+    beside = before.start === before.end ? besideNote(before.start) : undefined
+    if (beside) { pending = beside; before.start = before.end = beside.at }
+    composedStyle = before.start === before.end ? undefined : replacedStyle(before.start, before.end)
     composition = new Promise(resolve => { finishComposition = resolve })
   })
   el.addEventListener('compositionend', ev => {
     if (!composition) return
     try {
-      sync()
-      if (!ev.data && value() === before.text) return
       const {start, end, text} = before
+      // The browser joins the paragraphs of a selection as plain text.
+      if (text.slice(start, end).includes('\n')) {
+        const edit = editMarkdown(text, start, end, ev.data, composedStyle, definitions, {phrase:true})
+        lines = edit.text.split('\n')
+        build()
+        select(edit.caret)
+      } else sync()
+      if (!ev.data && value() === text) return
       // Reuse the ordinary style writer only for a confirmed insertion
       // at the pending caret. An IME can also replace earlier text.
-      if (ev.data && pending?.at === start && start === end &&
-          value() === text.slice(0, start) + ev.data + text.slice(end)) {
-        typeStyled(start, ev.data, 'insertCompositionText', false)
+      const native = value() === text.slice(0, start) + ev.data + text.slice(end)
+      const added = !!ev.data && start === end && (native || !!beside && pending?.at === start)
+      // The browser composed these words inside the brackets of a note.
+      if (added && !native) setText(text)
+      // Some keyboards compose accents with the quote key.
+      const mark = added ? curled(start, start + (native ? ev.data.length : 0), ev.data) : undefined, data = mark ?? ev.data
+      if (mark && /^["']$/.test(ev.data)) straight = {key:ev.data, mark}
+      if (added && pending?.at === start) {
+        typeStyled(start, start, pending, data, 'insertCompositionText', false)
+      } else if (data !== ev.data) {
+        const at = start + data.length
+        apply({text:text.slice(0, start) + data + text.slice(end), start:at, end:at}, 'insertCompositionText', '', data, {start, end, internal:false})
+      } else if (ev.data && composedStyle && plainText(value()) ===
+          plainText(editMarkdown(text, start, end, ev.data, composedStyle, definitions, {phrase:true}).text)) {
+        typeStyled(start, end, {styles:composedStyle}, ev.data, 'insertCompositionText', false)
       } else {
         pending = null
         remember('')
@@ -1899,12 +2293,13 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     ev.preventDefault()
     const allowed = canEdit()
     const range = ev.clipboardData && copy(ev.clipboardData, allowed ? 'cut' : 'copy')
-    if (range && allowed) replace(range.start, range.end, '', 'deleteByCut', false, range.cut)
+    if (range && allowed) remove(range.start, range.end, 'deleteByCut', range.cut)
   })
   type DragSource = Pick<Snapshot, 'text' | 'start' | 'end'>
   function paste(data: DataTransfer, start: number, end: number, type: 'insertFromPaste' | 'insertFromDrop', move?: DragSource) {
     const source = readClipboard(data, el.dataset.project, !!move)
     let current = value()
+    if (start === end) start = end = besideNote(start)?.at ?? start
     if (move) {
       if (!source?.markdown || move.text !== current || start >= move.start && start <= move.end) return
       const cut = editMarkdown(current, move.start, move.end, '', undefined, definitions)
@@ -1938,8 +2333,9 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       return out + text.slice(from)
     }
     if (!source?.markdown) {
-      const plain = data.getData('text/plain')
-      const {markdown, list} = clipboardMarkdown(plain, type === 'insertFromPaste' ? data.getData('text/html') : '')
+      const plain = data.getData('text/plain').replaceAll('\0', '')
+      const {markdown, list} = clipboardMarkdown(plain, type === 'insertFromPaste' ? data.getData('text/html') : '',
+        {before:current.slice(0, start), after:current.slice(end), chapters, script})
       if (markdown) replace(start, end, separateList(markdown.replace(/\r\n?/g, '\n'), list), type, internalText(data))
       return
     }
@@ -2066,26 +2462,49 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     return rects[rects.length - 1] ?? (lineOf(el, at.node) || el).getBoundingClientRect()
   }
 
+  // Find asks for hundreds of ranges in the same text. Count its lines once.
+  let counted: string[] | undefined, starts: number[] = []
+  function rangeAt(start: number, end: number) {
+    if (counted !== lines) {
+      let at = 0
+      starts = lines.map(text => (at += text.length + 1) - text.length - 1)
+      counted = lines
+    }
+    let i = 0, after = starts.length
+    while (after - i > 1) {
+      const middle = i + after >> 1
+      if ((starts[middle] ?? 0) <= start) i = middle
+      else after = middle
+    }
+    const from = starts[i] ?? 0, range = document.createRange()
+    const a = locate(start, i, from), b = end <= from + (lines[i]?.length ?? 0) ? locate(end, i, from) : locate(end)
+    range.setStart(a.node, a.offset)
+    range.setEnd(b.node, b.offset)
+    return range
+  }
   let clearMatch: (() => void) | undefined
   function highlight(start?: number, end?: number) {
     clearMatch?.()
     clearMatch = undefined
     if (disposed || start === undefined || end === undefined || end <= start) return
-    const range = document.createRange(), a = locate(start), b = locate(end)
-    range.setStart(a.node, a.offset)
-    range.setEnd(b.node, b.offset)
-    clearMatch = paintMatch(range)
+    clearMatch = paintMatch(rangeAt(start, end))
   }
   el.addEventListener('input', () => highlight(), true)
   const editor = Object.assign(el, {
     value: '', selectionStart: 0, selectionEnd: 0, selectionBeforeInput, placeholder: '', readOnly: false, disposed: false,
-    setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight,
+    setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight, rangeAt,
     setChapters(siblings: readonly string[], refs: Definitions) {
       const {start, end} = readSelection() ?? saved
       chapters = siblings
       definitions = refs.size ? refs : undefined
       setText(value())
       select(start, end)
+    },
+    // A spelling the writer picked from the menu, like a correction WebKit makes.
+    correct(start: number, end: number, text: string) {
+      const original = value()
+      if (disposed || !canEdit() || value() !== original) return
+      replace(start, end, quoteStyle() === 'straight' ? straighten(text) : curled(start, end, text) ?? text, 'insertReplacementText')
     },
     applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>) {
       // The before-edit clock check can open today's entry.
@@ -2097,12 +2516,15 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     },
     insertText(text: string) {
       if (!canEdit()) return
-      const {start, end} = readSelection() || saved
-      replace(start, end, text)
+      let {start, end} = readSelection() || saved
+      if (start === end) start = end = besideNote(start, text)?.at ?? start
+      replace(start, end, curled(start, end, text) ?? text)
     },
     insertSpeech(phrase: string, start: number, end: number) {
       if (disposed) return start
-      const style = start === end && pending?.at === start ? pending : undefined
+      if (start === end) start = end = besideNote(start, phrase)?.at ?? start
+      const styles = start === end ? undefined : replacedStyle(start, end)
+      const style = start === end && pending?.at === start ? pending : styles && {at:start, styles}
       const edit = speechEdit(value(), start, end, phrase, definitions, style)
       if (!edit.words) return start
       apply({text:edit.text, start:edit.caret, end:edit.caret}, 'insertFromDictation', '', edit.insert, {start, end})
@@ -2183,7 +2605,8 @@ export const formattingHelp = `
     <dt>Previous / next chapter or act</dt><dd><kbd>⌘ Shift [ / ]</kbd></dd>
     <dt>New chapter or act</dt><dd><kbd>⌘ Enter</kbd></dd>
     <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
-    <dt>Replace</dt><dd><kbd>⌘ Shift F</kbd></dd>
+    <dt>Search manuscript or journal</dt><dd><kbd>⌘ Shift F</kbd></dd>
+    <dt>Replace</dt><dd><kbd>⌘ Option F</kbd> or Ctrl H on Windows and Linux</dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>
     <dt>Redo</dt><dd><kbd>⌘ Shift Z</kbd> or Ctrl Y on Windows and Linux</dd>
     <dt>Cut, copy, paste</dt><dd><kbd>⌘ X, ⌘ C, ⌘ V</kbd></dd>
@@ -2192,5 +2615,6 @@ export const formattingHelp = `
     <dt>Exit focus mode</dt><dd><kbd>Esc</kbd></dd>
     <dt>Insert a tab</dt><dd><kbd>Tab</kbd></dd>
     <dt>Leave editor</dt><dd><kbd>Shift Tab</kbd></dd>
+    <dt>Go to the tools</dt><dd><kbd>Esc</kbd>, then <kbd>Tab</kbd></dd>
     <dt>Formatting</dt><dd><kbd>?</kbd> outside the editor</dd>
   </dl>`

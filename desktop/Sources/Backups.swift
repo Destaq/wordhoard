@@ -138,7 +138,7 @@ struct Backups: Sendable {
         }
     }
     private let verified = OSAllocatedUnfairLock(initialState: Set<Stamp>())
-    private let failed = OSAllocatedUnfairLock<(day: String, retry: ContinuousClock.Instant, damage: Damage)?>(initialState: nil)
+    private let failed = OSAllocatedUnfairLock<(day: String, retry: ContinuousClock.Instant, error: any Error)?>(initialState: nil)
 
     private func remember(_ info: stat) {
         verified.withLock {
@@ -254,7 +254,7 @@ struct Backups: Sendable {
         return hasWriting ? expected.finalize() : nil
     }
 
-    func publish(_ db: SQLite, in folder: URL, day: String, protected: Set<String>,
+    func publish(_ db: SQLite, in folder: URL, day: String, protected: Set<String>, again: Bool = false,
                  settings: () throws -> String) throws -> String? {
         let name = day + ".json"
         let target = folder.appending(component: name)
@@ -265,7 +265,7 @@ struct Backups: Sendable {
             if try valid(target, prior) { return nil }
         }
         // A damaged row should not make every autosave scan the whole book.
-        if let last = failed.withLock({ $0 }), last.day == day, last.retry > .now { throw last.damage }
+        if !again, let last = failed.withLock({ $0 }), last.day == day, last.retry > .now { throw last.error }
         guard try db.scalar("SELECT 1 FROM entries UNION ALL SELECT 1 FROM projects UNION ALL SELECT 1 FROM day_drafts LIMIT 1") != nil
         else { return nil }
         guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { throw JournalError.database }
@@ -279,9 +279,9 @@ struct Backups: Sendable {
             let sequence = (try Self.latest(folder)?.sequence ?? 0) + 1
             guard let digest = try write(db, to: file, settings: settings(), sequence: sequence) else { return nil }
             expected = digest
-        } catch let damage as Damage {
-            failed.withLock { $0 = (day, .now + .seconds(60), damage) }
-            throw damage
+        } catch {
+            failed.withLock { $0 = (day, .now + .seconds(60), error) }
+            throw error
         }
         failed.withLock { $0 = nil }
         try file.synchronize()

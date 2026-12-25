@@ -36,8 +36,9 @@ export interface EditSelection {
   end: number
   internal?: boolean
   ids?: TextRanges['ids']
-  // Find may replace several identical passages in one undo step.
-  matches?: readonly {start:number, end:number, from?:number, to?:number}[]
+  // Find may replace several identical passages in one undo step. Each quote
+  // mark can have a replacement of its own.
+  matches?: readonly {start:number, end:number, from?:number, to?:number, replacement?:string}[]
   replacement?: string
   origins?: OriginRun[]
   sources?: Record<string,string>
@@ -181,6 +182,26 @@ export function isProjectTarget(value: unknown): value is ProjectTarget {
       new Date(deadline).toISOString().slice(0, 10) === deadline))
 }
 
+// A correction to the Cast: count the first name as the second. An empty
+// second name hides it, and the same name twice keeps it on its own.
+export type CastEdit = [name: string, as: string]
+export const castLimit = 200
+export function isCast(value: unknown): value is CastEdit[] {
+  return isList(value) && value.length <= castLimit && value.every(pair => isList(pair) && pair.length === 2 &&
+    typeof pair[0] === 'string' && typeof pair[1] === 'string' && pair[0].length >= 1 && pair[0].length <= 120 && pair[1].length <= 120)
+}
+
+// The look of a manuscript: the mark drawn for its scene breaks ("blank" for
+// an empty space) and the name of its icon. The checks match project_look in
+// server.py and look in JournalValidation.swift. Without a valid mark, breaks
+// look as typed. An unknown icon is kept, since a newer version may know it.
+export const isSceneMark = (value: unknown): value is string => typeof value === 'string' && !value.endsWith(' ') &&
+  /^(?! )[^\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]{1,40}$/u.test(value)
+export const isIconName = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9-]{1,40}$/.test(value)
+export function projectLook({sceneBreak, icon}: {sceneBreak?: unknown, icon?: unknown}) {
+  return {...(isSceneMark(sceneBreak) && {sceneBreak}), ...(isIconName(icon) && {icon})}
+}
+
 export interface RemovedChapter {
   id: string
   written: number
@@ -199,6 +220,9 @@ export interface Project extends Version {
   archived: boolean
   chapters: Chapter[]
   target?: ProjectTarget
+  cast?: CastEdit[]
+  sceneBreak?: string
+  icon?: string
   removedChapters?: RemovedChapter[]
   credit?: Credit
   written?: number
@@ -339,6 +363,8 @@ export interface ProseStats {
   repeated: Frequency[]
   openers: Frequency[]
   cast: Frequency[]
+  // How the text writes each of those names.
+  castForms: Frequency[][]
   sensory: Frequency[]
   voice: Frequency[]
   examples: Map<string, string[]>

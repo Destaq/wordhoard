@@ -13,6 +13,10 @@ if (!Reflect.get(node, 'nodeName', page.document.body)) {
   })
 }
 for (const name of ['window','document','NodeFilter','Node','Element','HTMLElement','Text','HTMLInputElement','HTMLSelectElement',
-  'InputEvent','KeyboardEvent','ClipboardEvent','DataTransfer','DOMParser']) {
-  Object.defineProperty(globalThis, name, {value: page[name], configurable: true})
+  'InputEvent','KeyboardEvent','ClipboardEvent','DataTransfer','DOMParser','MutationObserver','ResizeObserver']) {
+  Object.defineProperty(globalThis, name, {value: page[name], configurable: true, writable: true})
+}
+// Neither is a constructor, so both need their window.
+for (const name of ['requestAnimationFrame','cancelAnimationFrame']) {
+  Object.defineProperty(globalThis, name, {value: page[name].bind(page), configurable: true, writable: true})
 }

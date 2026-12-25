@@ -870,6 +870,36 @@ function advance(entry:Entry,count:number,now:number){
     entry.breaksAtGoal = entry.breaks;
   }
 }
+// Add this window's changes since base to the day another window saved,
+// unless both of them wrote on the journal page.
+export function joinDay(entry:Entry,base:Entry,disk:Entry,project?:string){
+  const edited=(e:Entry)=>e.text!==base.text || (e.title||'')!==(base.title||''), own=edited(entry);
+  if(edited(disk) && (own || !project))return false;
+  const next=structuredClone(disk), {peakWords}=entry;
+  const last=(e:Entry)=>(e.sessionTimeline??sessionSamples(e.timeline)).at(-1)??[0,0];
+  const now=Math.max(last(entry)[0],last(disk)[0]), written=last(entry)[1]-last(base)[1];
+  migrateCredit(next,[]);
+  if(own)for(const key of ['text','title','origins','ids','tokens','live','pageWords'] as const){
+    delete next[key];
+    if(key in entry)Reflect.set(next,key,entry[key]);
+  }
+  if(project){
+    const books=next.manuscripts??={}, words=entry.manuscripts?.[project];
+    if(words)books[project]=words;else delete books[project];
+    next.projectWords=manuscriptGrowth(next);
+  }
+  for(const key of ['activeMs','badgeActiveMs','breaks'] as const)
+    if(next[key]!==undefined)next[key]+=(entry[key]??0)-(base[key]??0);
+  if(entry.startedAt!=null)next.startedAt=Math.min(entry.startedAt,next.startedAt??Infinity);
+  const count=dailyCount(next), block=pending.get(entry);
+  if(block)block.count+=count-dailyCount(entry);
+  typing.delete(entry);
+  for(const key of Object.keys(entry))Reflect.deleteProperty(entry,key);
+  Object.assign(entry,next);
+  if(now)recordProgress(entry,count,now,now,written);
+  entry.peakWords=Math.max(entry.peakWords,peakWords);
+  return true;
+}
 // The summary already has the dates that met their goal in calendar order.
 export function streaks(dates: string[], today: string) {
   let current = 0, longest = 0, previous;

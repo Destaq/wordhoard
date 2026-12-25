@@ -259,6 +259,14 @@ extension Journal {
         return try ids.map(identifier)
     }
 
+    // Pairs of names, up to 120 UTF-16 units each like the page counts them.
+    private static func castEdits(_ value: Any) throws -> [[String]] {
+        guard let edits = value as? [[String]], edits.count <= 200, edits.allSatisfy({ pair in
+            pair.count == 2 && !pair[0].isEmpty && pair.allSatisfy { $0.utf16.count <= 120 }
+        }) else { throw JournalError.invalid }
+        return edits
+    }
+
     private static func splitInfo(_ value: Any, chapterID: String) throws -> Record {
         guard let split = value as? Record else { throw JournalError.invalid }
         let from = try identifier(split["from"])
@@ -317,6 +325,22 @@ extension Journal {
         return result
     }
 
+    // Only how a manuscript looks. A value this version can't use is left
+    // out, and never stops the manuscript from opening or saving. The same
+    // rules as isSceneMark and isIconName in src/types.ts.
+    private static func look(_ raw: Record) -> Record {
+        var clean = Record()
+        if let mark = raw["sceneBreak"] as? String, (1...40).contains(mark.unicodeScalars.count),
+           mark.unicodeScalars.first != " ", mark.unicodeScalars.last != " ", mark.unicodeScalars.allSatisfy({
+               switch $0.value {
+               case 0...0x1f, 0x7f...0x9f, 0x2028, 0x2029, 0x202a...0x202e, 0x2066...0x2069: false
+               default: true
+               }
+           }) { clean["sceneBreak"] = mark }
+        if let icon = raw["icon"] as? String, matches(icon, "[a-z0-9-]{1,40}") { clean["icon"] = icon }
+        return clean
+    }
+
     static func project(_ value: Any, id: String? = nil, stored: Bool = false) throws -> Record {
         guard let raw = value as? Record, let kind = raw["kind"] as? String, ["story", "book", "script"].contains(kind),
               let archived = raw["archived"] as? NSNumber, CFGetTypeID(archived) == CFBooleanGetTypeID(),
@@ -373,6 +397,11 @@ extension Journal {
             if let deadline = target["deadline"] { clean["deadline"] = try day(deadline) }
             result["target"] = clean
         }
+        if let value = raw["cast"] {
+            // These only correct names in Stats. Never lock a manuscript over them.
+            do { result["cast"] = try castEdits(value) } catch where stored {}
+        }
+        result.merge(look(raw)) { $1 }
         // Damage to one ledger must not discard the manuscript's migration marker.
         func field(_ name: String, _ validate: (Any) throws -> Any) throws {
             guard let value = raw[name] else { return }

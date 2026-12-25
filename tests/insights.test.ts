@@ -78,11 +78,11 @@ test('Daily reuses the displayed count and previously measured days for below-go
   const page=daily(state)
   assert.match(page,/<dd>750<\/dd>/)
   assert.doesNotMatch(page,/point|scoring/i)
-  assert.equal(reads,2,'one count plus the selected page’s tag scan')
+  assert.equal(reads,3,'one count, the selected page’s tag scan and its report')
   state.data=summarize(entries,today,new Map([[today,750],[yesterday.date,750]]))
   reads=0
   assert.match(daily(state),/<dd>750<\/dd>/)
-  assert.equal(reads,1,'only the tag scan needs the text after visiting Habit')
+  assert.equal(reads,2,'only the tag scan and the report need the text after visiting Habit')
 })
 
 test('meeting the goal before revision retains the day without padding the word count',()=>{
@@ -184,7 +184,7 @@ test('names ending in -ly do not inflate adverb counts',()=>{
 
 test('a quoted opener is weak evidence for a name, and tags stop at sentence boundaries',()=>{
   const a=inspectProse(['He said, “Never again.” He ran. She whispered to O’Connor.', "I saw O'Connor."])
-  assert.deepEqual(a.cast,[["O'Connor",2]])
+  assert.deepEqual(a.cast,[['O’Connor',2]])
   assert.equal(a.tags.plain,1)
   assert.equal(a.tags.other,0)
 })
@@ -214,14 +214,14 @@ test('time markers and verb tense give separate signals',()=>{
   assert.ok(b.tense.present>b.tense.past)
 })
 
-test('cast needs a mid-sentence mention, then counts openers and possessives across chapters',()=>{
+test('cast counts openers and possessives across chapters',()=>{
   const a=compactAnalysis([
     'Ma*ra* left.\n> I saw **Mara** and _Theo_ on Monday in June. Mira waved.',
     'Theo ran to Mara’s door. Mira waited.',
     ''
   ])
-  assert.deepEqual(a.cast,[['Mara',3],['Theo',2]])
-  assert.deepEqual(a.sections.map(s=>s.cast),[[2,1],[1,1],[0,0]])
+  assert.deepEqual(a.cast,[['Mara',3],['Theo',2],['Mira',2]])
+  assert.deepEqual(a.sections.map(s=>s.cast),[[2,1,1],[1,1,1],[0,0,0]])
 })
 
 test('tone stays local to each chapter while feelings span the whole book',()=>{

@@ -43,6 +43,15 @@ test('formatted prose can be renamed without replacing hidden notes, link destin
   assert.throws(() => all('Bob was here', 'Bob', '#'), /Markdown/)
 })
 
+test('a match lies on its own words after a tag in a quote or list, and on a backslash that shows', () => {
+  const words = (source: string, query: string) =>
+    findMatches(searchText(source), query).map(({start, end}) => source.slice(start, end) + ' ' + start)
+  assert.deepEqual(words('> <i>\n> dust\n> > dust\n\ndust', 'dust'), ['dust 8', 'dust 17', 'dust 23'])
+  assert.deepEqual(words('1. <Li>\n   dust\n   and dust', 'dust'), ['dust 11', 'dust 23'])
+  assert.deepEqual(words('one \\\\ two \\* three', '\\'), ['\\ 5'])
+  assert.equal(all('one \\\\ two', '\\', 'or'), 'one or two')
+})
+
 test('find and replace keep table cells separate, including in the manuscript plan', () => {
   const table = '| First | Last | City |\n| --- | --- | --- |\n| Bob | Miller | London |'
   const project: Project = {id:'book', title:'Book', kind:'book', revision:1, updatedAt:2, archived:false, chapters:[

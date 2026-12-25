@@ -19,14 +19,17 @@ The fonts and libraries below keep their own licenses.
 
 ## Fonts
 
-All three fonts use the [SIL Open Font License 1.1](https://openfontlicense.org). Each license sits beside the font files in `public/fonts/`.
+All of these fonts use the [SIL Open Font License 1.1](https://openfontlicense.org). Each license sits beside the font files in `public/fonts/`.
 
 - [Source Serif 4](https://github.com/adobe-fonts/source-serif), by Adobe
 - [Lora](https://github.com/cyrealtype/Lora-Cyrillic), by Cyreal (Reserved Font Name "Lora")
 - [DM Sans](https://github.com/googlefonts/dm-fonts), by Colophon Foundry
+- [EB Garamond](https://github.com/octaviopardo/EBGaramond12), by Georg Duffner and Octavio Pardo, in exported books
+- [Courier Prime](https://github.com/quoteunquoteapps/CourierPrime), by Alan Dague-Greene for Quote-Unquote Apps, in exported scripts
 
 ## Words
 
+- The hyphenation patterns in `public/hyphen/` come from [hyph-utf8](https://github.com/hyphenation/tex-hyphen), the TeX hyphenation project. Each language's authors and license are in `public/hyphen/LICENSE.txt`.
 - The stop-word list in `src/flow/nlp-wordlists.ts` is the English list from [NLTK](https://www.nltk.org).
 - The epigraphs in `src/flow/epigraphs.ts` are short quotations, each credited to its author where it appears.
 - The other word lists used for statistics (`src/lexicon/`) were written for Wordhoard.

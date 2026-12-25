@@ -42,6 +42,8 @@ export function popup(title: string,body: string,wide=false) {
 export function dismiss(){
   if(modal.dataset.saving)return;
   modal.close();
+  // A preview opened from Find goes back there, not into the chapter.
+  if(document.activeElement?.closest('#document-find'))return;
   document.querySelector<HTMLElement>('#editor')?.focus({preventScroll:true});
 }
 modal.addEventListener('cancel',e=>{e.preventDefault();dismiss();});
@@ -58,9 +60,19 @@ export function tell(message: string,delay=3300) {
   clearTimeout(timeout);
   timeout=setTimeout(()=>toast.classList.remove('visible'),delay);
 }
+let spoken: number | undefined;
+// Tell a screen reader about a change the page already shows. Clear it
+// afterwards, or closing a dialog would repeat the old message.
+export function say(message: string) {
+  const line=$('#spoken');
+  line.textContent=message;
+  clearTimeout(spoken);
+  spoken=setTimeout(()=>{line.textContent='';},3000);
+}
 export function download(name: string,content: string | Blob) {
   const link=document.createElement('a');
-  const blob=typeof content==='string'?new Blob([content],{type:name.endsWith('.json')?'application/json':'text/plain;charset=utf-8'}):content;
+  // The importer takes any file with a NUL in it for a binary one.
+  const blob=typeof content==='string'?new Blob([content.replaceAll('\0','')],{type:name.endsWith('.json')?'application/json':'text/plain;charset=utf-8'}):content;
   link.href=URL.createObjectURL(blob);
   link.download=name.replace(/[\\/:*?"<>|]+/g,'-');
   link.click();

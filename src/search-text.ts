@@ -106,15 +106,32 @@ export function searchText(source: string, definitions?: Definitions) {
         if (skip) addIndent(raw.slice(0, skip), start)
         decoded(raw.slice(skip), start, cell)
       } else if (type === 'html') {
-        let at = start
+        let at = start, row = 0
         if (skip) addIndent(raw.slice(0, skip), start)
-        htmlParts(raw.slice(skip), s => { decoded(s, at); at += s.length; return '' }, tag => { at += tag.length; return '' })
+        // Each row of a quote or list has a prefix that isn't in the token.
+        function pass(part: string, shown: boolean) {
+          for (let [i, piece] of part.split('\n').entries()) {
+            if (i) {
+              const newline = source.indexOf('\n', at), found = locate(lines[++row] ?? '', newline + 1 || source.length)
+              if (shown) add('\n', newline)
+              if (shown && found.skip) addIndent(piece.slice(0, found.skip), found.start)
+              piece = piece.slice(found.skip)
+              at = found.start
+            }
+            if (shown) decoded(piece, at)
+            at += piece.length
+          }
+          return ''
+        }
+        htmlParts(raw.slice(skip), s => pass(s, true), tag => pass(tag, false))
       } else if (type === 'code' || type === 'codespan' || type === 'escape' || type === 'literal') {
         // CommonMark flattens newlines inside inline code. A quoted line
         // still has its quote prefix in the source, so map rows separately.
         const content = type === 'codespan' && lines.length > 1
           ? raw.replace(/^`+|`+$/g, '').trim() : token.text
-        let at = type === 'code' && token.codeBlockStyle !== 'indented' ? source.indexOf('\n', start) + 1 : start
+        // The second backslash of two is the one that shows.
+        let at = type === 'code' && token.codeBlockStyle !== 'indented' ? source.indexOf('\n', start) + 1
+          : type === 'escape' ? start + 1 : start
         for (const line of content.split('\n')) {
           const found = locate(line, at)
           if (found.start >= cursor) break

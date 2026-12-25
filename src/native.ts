@@ -1,5 +1,6 @@
 import type { Editor } from './editor.ts'
 import { dailyCount, done, iso, pad, shift } from './journal.ts'
+import { installQuotes, useQuotes } from './quotes.ts'
 import { entries, flush, goal, projects } from './store.ts'
 import { isRecord } from './types.ts'
 import { $, icon, modal, tell } from './ui.ts'
@@ -17,6 +18,7 @@ const handler = window.webkit?.messageHandlers?.wordhoard
 const bridge = typeof handler?.postMessage === 'function' ? handler : undefined
 const shortcut = '⌘ ⇧ D'
 let lastProgress = ''
+export const macHost = bridge && ((message: Record<string, unknown>) => bridge.postMessage(message))
 
 // Never send the writing or titles. Three completed days through yesterday
 // are enough to decide both today's and tomorrow's streak reminder.
@@ -50,6 +52,7 @@ interface Settings {
   lock: boolean
   delay: number
   dictation: boolean
+  quotes?: unknown
   update?: Update
 }
 interface Update {
@@ -74,6 +77,7 @@ function validSettings(value: unknown): value is Settings {
 async function settings(message: Record<string, unknown> = {action: 'settings'}) {
   const result = await bridge?.postMessage(message)
   if (!validSettings(result)) throw Error('Couldn’t read Mac settings.')
+  useQuotes(result.quotes)
   return result
 }
 
@@ -348,7 +352,11 @@ function installDictation(host: Bridge, getTarget: GetTarget) {
   })
 }
 
-export function setupNative(openToday: () => void, getTarget: GetTarget, openSettings: () => void) {
+export function setupNative(openToday: () => void, getTarget: GetTarget, openSettings: () => void,
+    find?: (action: 'find' | 'replace' | 'search-all') => void) {
+  installQuotes()
+  // An iPhone or iPad keyboard has its own setting for smart quotes.
+  if (!handler) useQuotes({on: true})
   if (!bridge) return
   const host = bridge
   window.addEventListener('focus', () => refreshSettings?.())
@@ -356,6 +364,8 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
     if (isRecord(detail) && detail.kind === 'today') openToday()
     if (isRecord(detail) && detail.kind === 'settings') openSettings()
+    if (isRecord(detail) && (detail.kind === 'find' || detail.kind === 'replace' || detail.kind === 'search-all')) find?.(detail.kind)
+    if (isRecord(detail) && detail.kind === 'quotes') settings().catch(() => {})
     if (isRecord(detail) && (detail.kind === 'reminders' || detail.kind === 'updates')) refreshSettings?.()
   })
   settings().then(prefs => { if (prefs.dictation) installDictation(host, getTarget) })

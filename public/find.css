@@ -15,7 +15,8 @@
 .find-options{grid-column:1/-1;gap:.45rem 1rem;flex-wrap:wrap;color:var(--muted);font-size:.9rem}
 .find-options label,.find-options .text-btn,#replace-book{min-height:1.8rem;cursor:pointer}
 .find-options input{width:1rem;height:1rem}
-.find-options .text-btn{margin-left:auto}
+.find-options>:is(.text-btn,span){margin-left:auto}
+.find-options span{display:flex;gap:1rem}
 #find-toggle[aria-expanded=true] .icon{transform:rotate(180deg)}
 #find-replace{display:grid;grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto auto;gap:.5rem}
 #replace-book{grid-column:1/-1;justify-self:start}

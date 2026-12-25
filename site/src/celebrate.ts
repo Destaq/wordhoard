@@ -30,12 +30,13 @@ export function celebrate(id: keyof typeof badges, trigger: HTMLElement) {
   // The next Tab reaches the link. Showing the card never moves the caret.
   trigger.after(card)
   status.textContent = 'Badge earned. ' + badge.title + '. ' + badge.description
-  // If neither edge has room, keep the card in the page so Tab can
-  // scroll its controls into view without covering the trigger.
-  const rect = trigger.getBoundingClientRect()
-  if (panel.offsetTop < rect.bottom + 8) {
-    panel.classList.add('above')
-    if (panel.offsetTop + panel.offsetHeight > rect.top - 8) panel.classList.replace('above', 'inline')
+  // The card belongs at the bottom, as in the app. If it would cover the
+  // trigger, move the page up. Without room for that, put it in the page.
+  const rect = trigger.getBoundingClientRect(), overlap = rect.bottom + 8 - panel.offsetTop
+  if (overlap > 0) {
+    const root = document.documentElement
+    if (rect.top - overlap < 8 || scrollY + overlap > root.scrollHeight - innerHeight) panel.classList.add('inline')
+    else scrollBy({top: overlap, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'})
   }
 
   let timer: number | undefined

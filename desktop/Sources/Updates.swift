@@ -32,12 +32,24 @@ struct Release: Equatable, Sendable {
               raw["draft"] as? Bool != true, raw["prerelease"] as? Bool != true,
               let tag = raw["tag_name"] as? String, tag.hasPrefix("v"), let version = AppVersion(String(tag.dropFirst())),
               let assets = raw["assets"] as? [[String: Any]],
-              let asset = assets.first(where: { $0["name"] as? String == "Wordhoard.dmg" }),
+              let asset = Self.image(in: assets),
               let link = asset["browser_download_url"] as? String,
               link.hasPrefix(Self.page.absoluteString + "/download/"), let image = URL(string: link) else { return nil }
         self.version = version
         self.image = image
         digest = (asset["digest"] as? String).flatMap { $0.hasPrefix("sha256:") ? String($0.dropFirst(7)) : nil }
+    }
+
+    // Both files are the same image. GitHub counts each one, so updates don't look
+    // like new downloads. Use the main file if the other is missing, unfinished or different.
+    private static func image(in assets: [[String: Any]]) -> [String: Any]? {
+        func file(_ name: String) -> [String: Any]? {
+            assets.first { $0["name"] as? String == name && $0["state"] as? String ?? "uploaded" == "uploaded" }
+        }
+        guard let main = file("Wordhoard.dmg") else { return file("Wordhoard-update.dmg") }
+        guard let update = file("Wordhoard-update.dmg"), update["digest"] as? String == main["digest"] as? String
+        else { return main }
+        return update
     }
 }
 

@@ -145,6 +145,21 @@ class BackupTest(StoreTestCase):
                 self.assertNotIn(ONE["text"], entry["backupWarning"])
                 self.assertEqual(request("GET", "/api/entries")["body"]["entries"][0]["text"], "13")
 
+    def test_damaged_page_in_an_old_draft_does_not_block_saves(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                book = request("PUT", BOOK, BOOK_DATA)["body"]
+                path = home / "journal.sqlite3"
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("INSERT INTO day_drafts VALUES (?,?,?,?)", (DAY, BOOK_ID, ONE["id"], "x" * 20000))
+                raw = bytearray(path.read_bytes())
+                page = raw.index(b"x" * 4092) // 4096 * 4096
+                raw[page:page + 512] = bytes(512)
+                path.write_bytes(raw)
+                reply = self.reopen(home)("PUT", BOOK, dict(book, chapters=[TWO]))
+                self.assertEqual(reply["status"], 200, reply)
+                self.assertIn("dated manuscript draft", reply["body"]["backupWarning"])
+
     def test_rollback_protects_new_snapshot_and_prunes_by_creation_order(self):
         for home, request in self.stores():
             with self.subTest(store=home.name):
@@ -300,17 +315,68 @@ class BackupTest(StoreTestCase):
                     server.Journal(home)
                 self.assertEqual(journal.path.stat().st_mode & 0o777, 0o400)
 
-    def test_bad_utf8_startup_error_does_not_quote_prose(self):
+    def test_bad_utf8_page_warning_does_not_quote_prose(self):
         with tempfile.TemporaryDirectory() as root:
             journal = server.Journal(Path(root))
             journal.save(DAY, dict(text="Private winter novel. Café.", revision=0))
             with closing(journal.connect()) as db, db:
                 body = db.execute("SELECT CAST(body AS BLOB) FROM entries").fetchone()[0]
                 db.execute("UPDATE entries SET body=CAST(? AS TEXT)", (body.replace(b"\xc3\xa9", b"\xc3"),))
-            with self.assertRaises(sqlite3.Error) as error:
-                server.Journal(journal.home)
-            self.assertNotIn("Private", str(error.exception))
-            self.assertIn("UTF-8", str(error.exception))
+            self.assertEqual(server.Journal(journal.home).read(), {
+                "entries": [], "backupWarning": f"The journal page for {DAY} is damaged. Wordhoard left it unopened."})
+
+    def test_a_lost_index_block_leaves_manuscripts_open(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                book = request("PUT", BOOK, BOOK_DATA)["body"]
+                path = home / "journal.sqlite3"
+                with closing(sqlite3.connect(path)) as db:
+                    page, = db.execute("SELECT rootpage FROM sqlite_schema WHERE name='sqlite_autoindex_projects_1'").fetchone()
+                    size, = db.execute("PRAGMA page_size").fetchone()
+                with path.open("r+b") as file:
+                    file.seek((page - 1) * size)
+                    file.write(bytes(512))
+                self.assertEqual(self.reopen(home)("GET", "/api/projects")["body"]["projects"], [book])
+
+    def test_one_damaged_record_leaves_the_others_open(self):
+        def typed(text, day):
+            return dict(revision=0, text=text, tokens="", origins=[[0, len(text), "typed", day]], ids={})
+
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                book = request("PUT", BOOK, BOOK_DATA)["body"]
+                notes = dict(BOOK_DATA, id=TWO["id"], chapters=[dict(ONE, text="Old notes " * 1500)])
+                request("PUT", "/api/projects/" + TWO["id"], notes)
+                page = request("PUT", ENTRY, dict(revision=0, text="Healthy page"))["body"]
+                for day, text in (("2024-01-05", "Old diary"), ("2024-01-06", "Old sector " * 1500)):
+                    request("PUT", "/api/entries/" + day, typed(text, day))
+                badges = {"earned": {"first-words": DAY, "night-owl": DAY}}
+                request("PUT", "/api/badges", badges)
+                path = home / "journal.sqlite3"
+                with closing(sqlite3.connect(path)) as db, db:  # Damage can reach a record's key.
+                    for table in ("entries", "projects"):
+                        db.execute(f"INSERT INTO {table} VALUES (NULL,'{{}}'),(CAST(x'c3' AS TEXT),'{{}}')")
+                raw = bytearray(path.read_bytes().replace(b"Old diary", b"Old\0diary")
+                                .replace(b"badge:night-owl2024-02", b"badge:night-owl2024-92"))
+                for text in (b"Old sector", b"Old notes"):  # Lose a block of the prose.
+                    at = raw.find(text, raw.find(text) // 4096 * 4096 + 4096) // 4096 * 4096
+                    raw[at:at + 4096] = bytes(4096)
+                path.write_bytes(raw)
+                request = self.reopen(home)
+                for name, healthy in (("projects", [book]), ("entries", [page])):
+                    reply = request("GET", "/api/" + name)["body"]
+                    self.assertEqual(reply[name], healthy)
+                    self.assertIn("damaged", reply["backupWarning"])
+                self.assertEqual(request("GET", "/api/settings")["body"], {"earned": {"first-words": DAY}})
+                for day in ("2024-01-05", "2024-01-06"):
+                    reply = request("PUT", "/api/entries/" + day, dict(revision=0, text="Over a damaged page"))
+                    self.assertEqual(reply["status"], 500)
+                    self.assertIn(day, reply["body"]["error"])
+                reply = request("PUT", "/api/entries/" + TODAY[:10], typed("Today", TODAY[:10]))
+                self.assertEqual(reply["status"], 200, reply)
+                plain = {"entries": [dict(date=day, text="Imported") for day in ("2024-01-05", "2024-03-02")]}
+                self.assertEqual(request("POST", "/api/import", plain)["body"]["imported"], 1)
+                self.assertEqual(request("PUT", "/api/badges", badges)["body"], badges)
 
     def test_unreadable_prose_warns_without_blocking_a_different_pages_save(self):
         for table in ("entries", "projects"):
