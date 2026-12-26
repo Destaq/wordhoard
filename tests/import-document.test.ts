@@ -23,6 +23,8 @@ const styles = `<w:styles ${w}><w:docDefaults/>
   <w:style w:type="paragraph" w:styleId="MyChapter"><w:name w:val="My Chapter"/><w:basedOn w:val="berschrift1"/></w:style>
   <w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:rPr><w:i/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Letter"><w:name w:val="Letter"/><w:rPr><w:i/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Sub"><w:name w:val="Subtitle"/><w:basedOn w:val="Titel"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Author"><w:name w:val="Author"/><w:basedOn w:val="Titel"/></w:style>
   <w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/></w:style>
   <w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/><w:rPr><w:i/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Loop"><w:name w:val="Loop"/><w:basedOn w:val="Loop"/></w:style>
@@ -257,6 +259,10 @@ test('OpenDocument text', async () => {
   const draft = await open(odt(content), 'draft.odt')
   assert.deepEqual(draft.read(false), {title:'Low Tide', text:'## One\n\nIt *really* rained  ==hard==[^1].\n\n1. Ink\n2. Salt\n\n> Still.\n\n[Map](https://example.org/)\nEnd.\n\n[^1]: Truly.\n\n## Two\n\nB.\n'})
   await refuse(odt(content, {'META-INF/manifest.xml':'<m:encryption-data/>'}), /password/, 'draft.odt')
+  // LibreOffice keeps the author's name in the file's details too.
+  const signed = content.replace('<text:h ', '<text:p>Ana Reyes</text:p><text:h '), meta = `<m ${n('meta')} xmlns:dc="http://purl.org/dc/elements/1.1/"><meta:initial-creator>Ana Reyes</meta:initial-creator><dc:creator>Jo Marsh</dc:creator></m>`
+  assert.match((await open(odt(signed), 'draft.odt')).read(false).text, /^Ana Reyes\n\n## One/)
+  assert.equal((await open(odt(signed, {'meta.xml':meta}), 'draft.odt')).read(false).text, draft.read(false).text)
 })
 
 test('RTF', async () => {
@@ -313,6 +319,37 @@ test('a short title page is set aside, and anything else before the first chapte
   assert.deepEqual(await read(cover('A novel', 'by Ana Reyes')), {title:'Low Tide', text:'## One\n\nIt rained.\n', front:'A novel\n\nby Ana Reyes'})
   for (const line of ['For Emma.', 'By the river it rained all night and nobody came to the door until the morning, when the water had gone down again.'])
     assert.match((await read(cover('A novel', line))).text, /^A novel\n\n(?:For|By)[^]*## One/)
+})
+
+test('the author’s name belongs to the title page, and other short lines don’t', async () => {
+  const core = `<Relationship Id="c" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>`
+  const cover = async (lines: string[], details = '') => (await open(word({body:p(r('Low Tide'), style('Titel')) + lines.join('') + p(r('One'), style('berschrift1')) + p(r('It rained.')),
+    more:details ? {'docProps/core.xml':details, '_rels/.rels':relations([`<Relationship Id="a" Type="${rel}officeDocument" Target="word/document.xml"/>`, core])} : {}}))).read(false)
+  const chapter = '## One\n\nIt rained.\n', plainLines = (...lines: string[]) => lines.map(line => p(r(line)))
+  const by = (name: string) => `<cp:coreProperties xmlns:cp="x" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>${name}</dc:creator></cp:coreProperties>`
+  // Word keeps the author's name in the details of the file.
+  assert.deepEqual(await cover(plainLines('Ana  Reyes'), by('Jo Marsh;ana reyes')), {title:'Low Tide', text:chapter, front:'Ana Reyes'})
+  for (const details of ['', by('Jo Marsh'), by(''), '<broken']) assert.equal((await cover(plainLines('Ana Reyes'), details)).text, 'Ana Reyes\n\n' + chapter)
+  // The name can be below “by”, in the same paragraph or after the kind of book.
+  assert.equal((await cover(plainLines('A novel', 'by', 'Ana Reyes'))).text, chapter)
+  assert.equal((await cover([p(r('A sea story') + '<w:r><w:br/></w:r>' + r('by Ana Reyes'))])).text, chapter)
+  assert.equal((await cover([p(r('by') + '<w:r><w:br/><w:br/></w:r>' + r('Ana Reyes'))])).text, chapter)
+  assert.equal((await cover([p(r('by'), style('Sub')), ...plainLines('Ana Reyes')])).text, chapter)
+  for (const line of ['A first novel by Ana Reyes', 'by Ana Reyes Jr.', 'by Ana R.']) assert.equal((await cover(plainLines(line))).text, chapter)
+  assert.equal((await cover([p(r('A novel in two parts'), style('Sub')), p(r('Ana Reyes'), style('Author'))])).title, 'Low Tide')
+  assert.equal((await cover([p(r('A novel in two parts'), style('Sub')), p(r('Ana Reyes'), style('Author'))])).text, chapter)
+  // An epigraph is writing.
+  for (const line of ['By the river it rained.', 'By Monday the rain had stopped.', 'A story about rain', 'For Ana Reyes']) assert.equal((await cover(plainLines(line), by('Ana Reyes'))).text, line + '\n\n' + chapter)
+})
+
+test('empty lines around headings don’t hide the ones inside a chapter', async () => {
+  const chapter = (name: string) => p(r(name), style('berschrift1')) + p('') + p(r('It rained.')) + p(r('It stopped.')) + p('') + p(r('She left.')) + p('')
+  const out = 'It rained.\n\nIt stopped.\n\n\nShe left.\n'
+  assert.equal(await text(chapter('One') + chapter('Two')), `## One\n\n${out}\n## Two\n\n${out}`)
+  // After every paragraph they are only a habit.
+  assert.equal(await text(['One.', 'Two.', 'Three.'].map(line => p(r(line)) + p('')).join('')), 'One.\n\nTwo.\n\nThree.\n')
+  // Also in short scenes, where many paragraphs stand beside a break or a quotation.
+  assert.equal(await text(['One.', 'Two.', '***', 'Three.', '***', 'Four.'].map(line => p(r(line)) + p('')).join('') + p(r('Said.'), style('Quote'))), 'One.\n\nTwo.\n\n***\n\nThree.\n\n***\n\nFour.\n\n> Said.\n')
 })
 
 // The structure of File > Download > Web page in Google Docs.

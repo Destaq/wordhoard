@@ -133,10 +133,21 @@ const comment = /<(?=!--)/, proseAngle = new RegExp(comment.source + '|' + prose
 const proseRule = (rule: RegExp, angle = proseAngle) =>
   new RegExp((rule.global ? '' : '^') + '(?! {0,3}(?:' + angle.source + '))(?:' + rule.source + ')', rule.flags)
 
+// WebKit doesn't compile every rule. Where one of the others doesn't match at the
+// start, it still goes on to the end of the chapter, once for each paragraph. The
+// y flag keeps a rule to the start, but remembers where the last match ended.
+class Anchored extends RegExp {
+  constructor(rule: RegExp) { super(rule.source, rule.flags.replace('y', '') + 'y') }
+  override exec(text: string) {
+    this.lastIndex = 0
+    return super.exec(text)
+  }
+}
+
 // Four or more digits start prose. Marked checks the first list marker
 // and subsequent items separately, including in nested lists. Enter and
 // export read the same marker, gap and optional task from the source.
-const listRule = (rule: RegExp) => new RegExp('^(?! {0,3}\\d{4})' + rule.source, rule.flags)
+const listRule = (rule: RegExp) => new Anchored(new RegExp('^(?! {0,3}\\d{4})' + rule.source, rule.flags))
 export const itemMarker = /^([ \t]*)([-*+]|(\d{1,3})([.)]))([ \t]+|(?=[\r\n]|$))(\[[ xX]\][ \t]+)?/
 export function orderedMarker(raw: string) {
   const match = itemMarker.exec(raw)
@@ -145,15 +156,18 @@ export function orderedMarker(raw: string) {
 
 // Marked embeds the thematic break in several continuation rules.
 // Replace just that part so its other interruptions stay intact.
-const gfm = Lexer.rules.block.gfm
+const blockRules = Lexer.rules.block.gfm
+const gfm = Object.fromEntries(Object.entries(blockRules).map(([name, rule]) => [name, new Anchored(rule)])) as typeof blockRules
+const {other} = new Lexer().tokenizer.rules
+const others = {...other, tableHeader:new Anchored(other.tableHeader), listInterruptsParagraph:new Anchored(other.listInterruptsParagraph)}
 function sceneRules(mark: RegExp) {
   const interruption = '[ \\t]*' + mark.source + '(?:\\n+|$)'
-  const interrupt = (rule: RegExp) => new RegExp(rule.source.replaceAll(gfm.hr.source.slice(1), interruption), 'u')
+  const interrupt = (rule: RegExp) => new Anchored(new RegExp(rule.source.replaceAll(gfm.hr.source.slice(1), interruption), 'u'))
   return {
-    blocks:{hr:new RegExp('^' + interruption, 'u'), paragraph:interrupt(gfm.paragraph), blockquote:interrupt(gfm.blockquote),
+    blocks:{hr:new Anchored(new RegExp('^' + interruption, 'u')), paragraph:interrupt(gfm.paragraph), blockquote:interrupt(gfm.blockquote),
       table:interrupt(gfm.table)},
     item:(spaces: number) => new RegExp('^ {0,' + spaces + '}' + mark.source + '(?:\\n+|$)', 'u'),
-    indented:new RegExp('^(?: {4}| {0,3}\\t)' + interruption, 'u'),
+    indented:new Anchored(new RegExp('^(?: {4}| {0,3}\\t)' + interruption, 'u')),
     inner:new RegExp('\\n' + interruption, 'u'),
   }
 }
@@ -162,18 +176,18 @@ const sceneBreaks = sceneRules(ornament), formerBreaks = sceneRules(formerOrname
 // Marked checks the first and each subsequent line of a Setext heading
 // for a comment opener. Keep those boundaries after escaping too, so even
 // a line of equals signs in a multiline code span can stay untouched.
-const setext = (rule: RegExp) => new RegExp(rule.source.replaceAll('(?!', '(?! {0,3}&lt;!--|'))
-const lheading = setext(gfm.lheading), lheadingAfterDef = setext(gfm.lheadingAfterDef)
+const setext = (rule: RegExp) => new Anchored(new RegExp(rule.source.replaceAll('(?!', '(?! {0,3}&lt;!--|')))
+const list = listRule(gfm.list), lheading = setext(gfm.lheading), lheadingAfterDef = setext(gfm.lheadingAfterDef)
 
 // A line opening with a tag like <main> ends a paragraph. <main road> doesn't.
 const tagStart = '(?:<\\/?(?:address|'
-const unbroken = (rule: RegExp) => new RegExp(rule.source.replaceAll(tagStart, '(?!' + proseTag + ')' + tagStart), rule.flags)
+const unbroken = (rule: RegExp) => new Anchored(new RegExp(rule.source.replaceAll(tagStart, '(?!' + proseTag + ')' + tagStart), rule.flags))
 const unbrokenBlocks = {paragraph:unbroken(sceneBreaks.blocks.paragraph), blockquote:unbroken(sceneBreaks.blocks.blockquote), table:unbroken(sceneBreaks.blocks.table),
   lheading:unbroken(lheading), lheadingAfterDef:unbroken(lheadingAfterDef)}
 
 // The Tab key indents a paragraph. Leave a tab before a list marker or
 // any other punctuation to Markdown, which prints it as an example.
-const tabbed = /^\t(?![ \t]*(?:-|\d{1,3}[.)])[ \t])[ \t]*(?:[\p{Pi}\p{Pf}\p{Pd}"'„(¿¡…]|\.{2,}|[*_]*[\p{L}\p{N}])/u
+const tabbed = new Anchored(/^\t(?![ \t]*(?:-|\d{1,3}[.)])[ \t])[ \t]*(?:[\p{Pi}\p{Pf}\p{Pd}"'„(¿¡…]|\.{2,}|[*_]*[\p{L}\p{N}])/u)
 // "[Anne]: Goodbye." is dialogue, not a link definition. An address has a
 // slash, a hash, a scheme such as mailto: or a dot inside a name.
 export const address = /[/#]|^<?[a-z][a-z\d+.-]+:[^\s>]|[\p{L}\p{N}_-]\.\p{L}{2}|@/iu
@@ -191,7 +205,7 @@ function spoken(src: string) {
 }
 // "~~~ Three days later ~~~" is a divider, and so is a phrase after tildes
 // that nothing closes. Either would turn the rest of the chapter into code.
-const divider = /^ {0,3}~{3,}[ \t]*[^\s~](?:[^\n]*~[ \t]*(?:\n|$)|(?![^]*\n {0,3}~{3,}[ \t]*(?:\n|$))[^\n]*?[ \t]\S)/
+const divider = new Anchored(/^ {0,3}~{3,}[ \t]*[^\s~](?:[^\n]*~[ \t]*(?:\n|$)|(?![^]*\n {0,3}~{3,}[ \t]*(?:\n|$))[^\n]*?[ \t]\S)/)
 const spanStart = /[*_~`\[]/
 const openMark = (tokens: Token[]): boolean => tokens.some(token =>
   'tokens' in token && token.tokens ? openMark(token.tokens) : /[*_]/.test(token.raw))
@@ -355,15 +369,15 @@ function tokenize(text: string, inline: boolean, definitions?: Definitions, look
   const lexer = new ManuscriptLexer({...parser.defaults, tokenizer:new ManuscriptTokenizer(), breaks: !inline})
   const rules = lexer.tokenizer.rules
   if (!inline) {
-    const {block, other} = rules, {blocks, item} = former ? formerBreaks : sceneBreaks
-    rules.block = {...block, ...blocks, lheading, lheadingAfterDef, list:listRule(block.list)}
-    rules.other = {...other, listItemRegex:bullet => listRule(other.listItemRegex(bullet)),
+    const {blocks, item} = former ? formerBreaks : sceneBreaks
+    rules.block = {...gfm, ...blocks, lheading, lheadingAfterDef, list}
+    rules.other = {...others, listItemRegex:bullet => listRule(other.listItemRegex(bullet)),
       hrRegex:indent => item(Math.min(3, indent - 1))}
   }
   const angle = former ? comment : proseAngle
   if (text.includes('<') && angle.test(text)) {
     const {block, inline:spans} = rules
-    rules.block = {...block, html:proseRule(block.html, angle), ...!inline && !former ? unbrokenBlocks : {}}
+    rules.block = {...block, html:new Anchored(proseRule(block.html, angle)), ...!inline && !former ? unbrokenBlocks : {}}
     rules.inline = {...spans, tag:proseRule(spans.tag, angle), blockSkip:proseRule(spans.blockSkip, angle)}
   }
   lexer.definitions = definitions
@@ -386,14 +400,14 @@ let recent: Lexed[] = []
 let latest: Lexed | undefined
 const long = 2000
 
-// A blank line after a paragraph, a heading or a scene break ends it, whatever
-// follows. After an edit, parse only from the last such line before it to the
+// A blank line after a paragraph, a heading, a scene break or a quote ends it,
+// whatever follows. After an edit, parse only from the last such line before it to the
 // first one after it, and keep the other tokens. Brackets, tags and carriage
 // returns can change text further away, and so can a line of tildes that closes
 // an earlier one, so a chapter with any is read in full.
 const distant = (text: string) => ['[', '<', '\r', '~~~'].some(mark => text.includes(mark))
 const settled = (tokens: Token[], i: number) =>
-  tokens[i]?.type === 'space' && /^(?:paragraph|heading|hr)$/.test(tokens[i - 1]?.type ?? '')
+  tokens[i]?.type === 'space' && /^(?:paragraph|heading|hr|blockquote)$/.test(tokens[i - 1]?.type ?? '')
 function reparse(source: string, definitions?: Definitions): Omit<Lexed, 'source'> | undefined {
   if (!latest) return
   const {source:old, tokens, exact} = latest, {head, tail} = sameEnds(old, source), shift = source.length - old.length

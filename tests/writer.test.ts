@@ -2064,9 +2064,9 @@ test('a small manuscript file saves its dated chapters without daily credit',asy
   await w.submit('create')
   assert.equal(w.store.entryFor().projectWords,0)
   assert.deepEqual(w.books.get(w.editor.dataset.project??'')?.chapters.map(c=>c.origins),[
-    [[0,'First part.\n'.length,'imported']],[[0,'Second part.'.length,'imported']],
+    [[0,'First part.'.length,'imported']],[[0,'Second part.'.length,'imported']],
   ])
-  assert.deepEqual([...w.state.drafts.values()],['First part.\n','Second part.'])
+  assert.deepEqual([...w.state.drafts.values()],['First part.','Second part.'])
   assert.match(w.toast.textContent,/Imported one manuscript · 4 words/)
 })
 

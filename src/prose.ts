@@ -18,6 +18,10 @@ export function parsedProse(text: string, definitions?: Definitions, includeNote
   return parsedTokens(lexMarkdown(text, definitions), includeNotes, text, positions)
 }
 
+// Most blocks of a chapter keep their token from one letter to the next, and a
+// token never changes. A bracket can hold a footnote, which depends on the rest.
+const shown = new WeakMap<Token, string>()
+
 // The scene outline already has the tokens. Only source mapping needs the original text.
 export function parsedTokens(tokens: Token[], includeNotes = true, text = '', positions?: number[]) {
   const notes = new Map<string, Token[]>(), order = new Set<string>()
@@ -52,7 +56,15 @@ export function parsedTokens(tokens: Token[], includeNotes = true, text = '', po
       if (t.type === 'definition' || t.type === 'checkbox' || t.type === 'def') {
         if (t.type === 'definition') notes.set(t.text, t.tokens ?? [])
         if (positions) offset = locate(t.raw)?.end ?? offset
-      } else lines.push(content(t))
+      } else if (positions || !('tokens' in t || t.type === 'list')) lines.push(content(t))
+      else {
+        let text = shown.get(t)
+        if (text === undefined) {
+          text = content(t)
+          if (!t.raw.includes('[')) shown.set(t, text)
+        }
+        lines.push(text)
+      }
     }
     return lines.join('\n')
   }

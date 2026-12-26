@@ -1,10 +1,11 @@
+import { laterDrawings } from './icon-names.ts'
 export function $<T extends Element = HTMLElement>(selector: string, root: ParentNode = document): T {
   const element = root.querySelector<T>(selector);
   if (!element) throw new Error('Missing element: '+selector);
   return element;
 }
 export const escape = (s: unknown) => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c] ?? c);
-export const icon = (name: string) => '<svg class="icon" aria-hidden="true"><use href="/icons.svg#'+name+'"/></svg>';
+export const icon = (name: string) => '<svg class="icon" aria-hidden="true"><use href="/'+(laterDrawings.has(name)?'manuscript-icons':'icons')+'.svg#'+name+'"/></svg>';
 export const ib = (action: string, name: string, label: string, attrs='') => '<button type="button" class="ib" data-action="'+action+'" aria-label="'+escape(label)+'" title="'+escape(label)+'" '+attrs+'>'+icon(name)+'</button>';
 export const btn = (action: string,label: string,name='',style='btn',attrs='') => '<button type="button" class="'+style+'" data-action="'+action+'" '+attrs+'>'+(name?icon(name):'')+escape(label)+'</button>';
 export const modal = $<HTMLDialogElement>('#modal');

@@ -1,5 +1,5 @@
 import { canLink, maxText, plain, richText, tableBlocks, type Block, type Format, type RichText, type Run } from './rich-text.ts'
-import { shaded } from './read-docx.ts'
+import { readAuthor, shaded } from './read-docx.ts'
 import { DocumentError, type Archive } from './unzip.ts'
 import { readXml, type Attribute } from './xml.ts'
 
@@ -103,11 +103,12 @@ export async function readOdt(archive: Archive): Promise<RichText | undefined> {
         case 'svg:title': case 'svg:desc': case 'text:ruby-text': case 'office:forms': return true
         case 'text:h': case 'text:p': {
           const {names, look} = find('paragraph', attribute('text:style-name')), block: Block = {kind:'body', runs:[]}
-          const style = names.find(name => /^(?:title|subtitle|heading [1-9]|quotations|quote|horizontal line)$/.test(name))
+          const style = names.find(name => /^(?:title|subtitle|author|byline|heading [1-9]|quotations|quote|horizontal line)$/.test(name))
           if (name === 'text:h' || style?.startsWith('heading')) {
             block.kind = 'heading'
             block.level = Number(attribute('text:outline-level') ?? style?.slice(8)) || 1
           } else if (style === 'title' || style === 'subtitle') block.kind = style
+          else if (style === 'author' || style === 'byline') block.kind = 'subtitle'
           else if (style === 'horizontal line') block.kind = 'break'
           else if (style || (look.left ?? 0) >= 360 && (look.right ?? 0) >= 360 && !items.length) block.kind = 'quote'
           if ((look.left ?? 0) > 0) block.indent = look.left
@@ -196,6 +197,7 @@ export async function readOdt(archive: Archive): Promise<RichText | undefined> {
       }
     },
   })
+  result.author = await readAuthor(archive, 'meta.xml')
   return result
 }
 

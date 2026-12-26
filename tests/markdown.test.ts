@@ -9,6 +9,7 @@ import { Marked } from '../src/vendor/marked.esm.ts'
 import { blocks } from '../src/blocks.ts'
 import { countWords, words } from '../src/journal.ts'
 import { combineChapters, formerly, htmlDocument, inlineTokens, lexMarkdown, markdown, renderMarkdown, safeLink } from '../src/markdown.ts'
+import { bodyText } from '../src/prose.ts'
 import { withoutMarkers } from '../src/scenes.ts'
 
 test('inline tokens retain exact source offsets across nesting and triple-star boundaries', () => {
@@ -451,7 +452,7 @@ test('a divider with words between tildes is prose and leaves the rest of the ch
 
 // Edits like a writer's: letters, Return, deletions, pasted marks and undo.
 const pieces = ['“Come here,” she said.', 'A *b* and ==c==', '⁂', '- one\n- two', '```\ncode\n\n```', 'Title\n===', '*a\nb* c', '> quote',
-  'שלום 🌙', '    code', '| a | b |\n|---|---|\n| c | d |', 'INT. HARBOUR - NIGHT\n\nMARA\n(softly)\nWait.', '## Two', '***']
+  '> She said\n> *no*.\n>\n> - one', '> quote\nlazy', 'שלום 🌙', '    code', '| a | b |\n|---|---|\n| c | d |', 'INT. HARBOUR - NIGHT\n\nMARA\n(softly)\nWait.', '## Two', '***']
 const typed = ['a', ' ', '\n', '\n\n', '*', '```\n', '===', '- ', '> ', '    ', '⁂\n', '\n\n\n', '\t', '[a]: b', '<!--', '\r\n']
 function* edits(count: number) {
   let text = Array.from({length:240}, (_, i) => pieces[i % 5 ? 0 : i / 5 % pieces.length]).join('\n\n') + '\n', seed = 7
@@ -466,10 +467,10 @@ function* edits(count: number) {
 const soon = () => new Promise(resolve => setTimeout(resolve))
 const brackets = '[a]\n\n'.repeat(500)
 
-test('only the paragraphs around an edit are read again, with the same tokens and lines as the whole chapter', async () => {
+test('only the paragraphs around an edit are read again, with the same tokens, lines and prose as the whole chapter', async () => {
   const texts = [...edits(400)], results: string[] = []
   let kept = 0, lines = 0, before = new Set<unknown>()
-  const read = (text: string) => JSON.stringify([lexMarkdown(text), blocks(text.split('\n'))])
+  const read = (text: string) => JSON.stringify([lexMarkdown(text), blocks(text.split('\n')), bodyText(text)])
   for (const text of texts) {
     results.push(read(text))
     const rows = blocks(text.split('\n'))
@@ -548,4 +549,28 @@ test('a chapter read by the rules of older files leaves nothing for the current 
   lexMarkdown(text)
   assert.equal(formerly(() => { lexMarkdown(text); return type() }), 'paragraph')
   assert.equal(type(), 'hr')
+})
+
+// WebKit doesn't compile every rule, and where one of the others doesn't match it
+// goes on to the end of the chapter. Node can't show how slow that is, so see to
+// it that every rule tried for each paragraph is held to the start.
+test('no rule goes over the rest of the chapter for each paragraph', t => {
+  const dialogue = Array.from({length:60}, (_, i) => '“Wait ' + i + '.”'), exec = RegExp.prototype.exec
+  const loose = new Map<string, number>()
+  t.after(() => { RegExp.prototype.exec = exec })
+  for (const chapter of [dialogue, dialogue.map(line => '- ' + line), ['<sigh> Hm.', ...dialogue], dialogue.map(line => line + '\n***')]) {
+    const text = chapter.join('\n\n')
+    loose.clear()
+    RegExp.prototype.exec = function(this: RegExp, from: string) {
+      if (!this.sticky && from.length > text.length / 2) {
+        const rule = this.source.slice(0, 80)
+        loose.set(rule, (loose.get(rule) ?? 0) + 1)
+      }
+      return exec.call(this, from)
+    }
+    lexMarkdown(text)
+    formerly(() => lexMarkdown(text))
+    RegExp.prototype.exec = exec
+    assert.deepEqual([...loose].filter(([, times]) => times > 10), [], text.slice(0, 20))
+  }
 })

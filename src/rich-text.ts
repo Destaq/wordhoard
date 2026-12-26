@@ -14,7 +14,8 @@ export interface Block {
   indent?: number
 }
 export interface LeftOut { comments: number, deletions: number, pictures: number }
-export interface RichText { blocks: Block[], notes: Map<string, Run[]>, left: LeftOut }
+// `author` is the name in the file's own details.
+export interface RichText { blocks: Block[], notes: Map<string, Run[]>, left: LeftOut, author?: string }
 export const richText = (): RichText => ({blocks:[], notes:new Map(), left:{comments:0, deletions:0, pictures:0}})
 export const plain = (runs: Run[]) => runs.map(run => run.text).join('')
 
@@ -290,14 +291,25 @@ function arrange(source: Block[], paste: boolean) {
 export interface ImportedText { title: string, text: string, front?: string }
 
 // A subtitle and byline between the title and the first chapter. Anything
-// else there, such as an epigraph, is part of the writing.
-function titlePage(blocks: Block[]) {
+// else there, such as an epigraph, is part of the writing. A name on its own
+// counts below “by”, or if the file's details give it as the author.
+// A sentence never counts, even if it starts with “By”.
+const sentence = /(?<![\s.]\p{Lu}\p{L}{0,2})[.!?…]["”’]?$/u
+const bookLine = /^(?:an? (?:[\p{L}-]+ ){0,2}(?:novel|novella|memoir|story|romance|mystery|thriller)\b)? ?((?:written )?by\b ?(.*))?$/iu
+function titlePage(blocks: Block[], author = '') {
   const written = blocks.filter(block => block.kind !== 'blank'), start = written.findIndex(block => block.kind !== 'title')
   const end = written.findIndex(block => block.kind === 'heading'), lines = written.slice(start, end)
+  const spaces = (text: string) => text.replace(/\s+/g, ' ').trim(), names = author.toLowerCase().split(';').map(spaces)
+  let by = false
+  function belongs(line: string) {
+    line = spaces(line)
+    const below = by, [, credit, name] = bookLine.exec(line) ?? []
+    by = !!credit && !name
+    return names.includes(line.toLowerCase()) || (name || below ? /^\p{Lu}/u.test(name || line) && !sentence.test(line) : bookLine.test(line))
+  }
   return start > 0 && end > start && lines.length <= 4 && lines.every(({kind, list, runs}) => {
-    const text = plain(runs).trim()
-    return !list && text.length <= 100 && !runs.some(run => run.note) && (kind === 'subtitle' || kind === 'body' &&
-      /^(?:(?:written )?by \p{Lu}.*|by|an? (?:[\p{L}-]+ ){0,2}(?:novel|novella|memoir|story|romance|mystery|thriller))$/iu.test(text))
+    const text = plain(runs).trim(), known = text.split('\n').filter(line => line.trim()).map(belongs)
+    return !list && text.length <= 100 && !runs.some(run => run.note) && (kind === 'subtitle' || kind === 'body' && known.every(Boolean))
   }) ? lines : []
 }
 
@@ -305,7 +317,7 @@ function titlePage(blocks: Block[]) {
 // A paste joins writing that has a title already, so its headings stay as
 // they are and its notes count on from the ones in use.
 export function toMarkdown(document: RichText, {paste = false, notes:used = 0} = {}): ImportedText {
-  const arranged = arrange(document.blocks, paste), front = paste ? [] : titlePage(arranged)
+  const arranged = arrange(document.blocks, paste), front = paste ? [] : titlePage(arranged, document.author)
   const blocks = arranged.filter(block => !front.includes(block))
   const notes = new Map<string, string>()
   let pending: string[] = [], out = '', title: Run[] = [], previous: Block | undefined, blanks = 0
@@ -338,9 +350,13 @@ export function toMarkdown(document: RichText, {paste = false, notes:used = 0} =
     }
   }
   // Writers who press Return twice after every paragraph don't mean a scene
-  // break each time. Elsewhere an empty line is a deliberate gap.
-  const prose = blocks.filter(block => block.kind === 'body').length
-  const gaps = blocks.filter((block, i) => block.kind === 'blank' && blocks[i - 1]?.kind === 'body').length
+  // break each time. Elsewhere an empty line is a deliberate gap. Only
+  // paragraphs next to each other can tell, not the lines around a heading.
+  const body = (block?: Block) => block?.kind === 'body' && !block.list
+  const written = blocks.filter(block => block.kind !== 'blank')
+  const prose = written.filter((block, i) => body(block) && (body(written[i - 1]) || body(written[i + 1]))).length
+  const single = blocks.filter((block, i) => block.kind !== 'blank' || blocks[i - 1]?.kind !== 'blank')
+  const gaps = single.filter((block, i) => block.kind === 'blank' && body(single[i - 1]) && body(single[i + 1])).length
   const spaced = gaps * 3 > prose
 
   for (const block of blocks) {

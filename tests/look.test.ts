@@ -9,11 +9,14 @@ import {bookEpub} from '../src/epub.ts'
 import {manuscript} from '../src/manuscript.ts'
 import {markdown, readingPage} from '../src/markdown.ts'
 import {emoji, type Drawing} from '../src/pdf.ts'
+import {laterDrawings, sharedDrawings} from '../src/icon-names.ts'
+import {choices} from '../src/icon-search.ts'
 import {exportBackup, exportRecovery, parseProjects} from '../src/transfer.ts'
 import {projectLook, type Project} from '../src/types.ts'
 
 document.body.innerHTML = '<dialog id="modal"></dialog>'
-const {iconChoices, ownMark, projectIcon} = await import('../src/project-look.ts')
+const {ownMark, projectIcon} = await import('../src/project-look.ts')
+const {icon} = await import('../src/ui.ts')
 
 const looks: Record<'sceneBreak' | 'icon', {good: string[], bad: unknown[]}> =
   JSON.parse(await readFile(new URL('looks.json', import.meta.url), 'utf8'))
@@ -112,15 +115,27 @@ test('a manuscript shows the icon of its format until the writer picks another',
 })
 
 test('every icon has a name and one drawing in the same line weight', async () => {
-  const sprite = await readFile(new URL('../public/icons.svg', import.meta.url), 'utf8'), root = document.createElement('div')
-  root.innerHTML = iconChoices({...project, icon:'sheep'})
-  const buttons = [...root.querySelectorAll('button')]
-  assert.equal(buttons.length, 24)
-  assert.equal(new Set(buttons.map(b => b.getAttribute('aria-label'))).size, 24)
-  assert.deepEqual(buttons.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.getAttribute('aria-label')), ['Sheep'])
-  for (const button of buttons) {
-    const id = /#([\w-]+)/.exec(button.innerHTML)?.[1], drawings = sprite.split(`<symbol id="${id}" viewBox="0 0 24 24">`)
-    assert.equal(drawings.length, 2, id)
-    assert.doesNotMatch(drawings[1]!.split('</symbol>')[0]!, /stroke|fill|style/)
+  const sprites = new Map<string, string>()
+  for (const file of ['icons', 'manuscript-icons']) sprites.set(file, await readFile(new URL(`../public/${file}.svg`, import.meta.url), 'utf8'))
+  assert.ok(choices.length > 300)
+  for (const key of ['name', 'label'] as const) assert.equal(new Set(choices.map(c => c[key])).size, choices.length, key)
+  assert.equal(laterDrawings.size + sharedDrawings.size, choices.length)
+  for (const {name} of choices) {
+    assert.deepEqual(projectLook({icon:name}), {icon:name})
+    assert.equal(projectIcon({kind:'book', icon:name}), name)
+    const [, file = '', id] = /href="\/([\w-]+)\.svg#([\w-]+)"/.exec(icon(name)) ?? [], drawings = sprites.get(file)?.split(`<symbol id="${name}" viewBox="0 0 24 24">`)
+    assert.equal(id, name)
+    assert.equal(drawings?.length, 2, name)
+    const drawing = drawings![1]!.split('</symbol>')[0]!
+    assert.doesNotMatch(drawing, /stroke|style|class|<(?!(path|circle|rect|line|polyline|polygon|ellipse) )/, name)
+    // Lucide fills a few dots, such as a head or the colors of a palette.
+    assert.doesNotMatch(drawing.replaceAll(/<circle [^>]*r="(1|\.5)" fill="currentColor"\/>/g, ''), /fill/, name)
   }
+  assert.equal(sprites.get('manuscript-icons')?.match(/<symbol /g)?.length, laterDrawings.size)
+})
+
+test('icons from earlier versions are still offered', () => {
+  const first = ['feather', 'mail-open', 'heart', 'key', 'skull', 'ghost', 'sword', 'crown', 'castle', 'house', 'map', 'compass', 'ship', 'rocket',
+    'mountain', 'tree-pine', 'sheep', 'bird', 'cat', 'moon', 'flame', 'music', 'hourglass']
+  assert.deepEqual(choices.slice(0, first.length).map(c => c.name), first)
 })

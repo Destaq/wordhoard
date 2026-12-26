@@ -94,6 +94,7 @@ export function editorDOM() {
     setBaseAndExtent(anchorNode: TextNode, anchorOffset: number, focusNode: TextNode, focusOffset: number) {
       Object.assign(this, {rangeCount: 1, anchorNode, anchorOffset, focusNode, focusOffset})
     },
+    removeAllRanges() { this.rangeCount = 0 },
   }
   const doc = Object.assign(new EventTarget(), {
     body: new Control('body'),

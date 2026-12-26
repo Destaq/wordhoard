@@ -179,6 +179,8 @@ test('your own mark is one to three characters as people count them', async () =
   assert.equal(saved[0].sceneBreak, '👨‍👩‍👧‍👦')
 })
 
+const focused = label => page.waitForFunction(label => document.activeElement.getAttribute('aria-label') === label, label)
+const boxOf = selector => page.locator(selector).first().boundingBox()
 test('an icon is chosen with the keyboard and shows wherever the manuscript is listed', async () => {
   await library(book(), {...book({icon:'from-a-newer-version'}), id:'00000000-0000-4000-8000-000000000009', kind:'script', title:'Later'})
   const shown = selector => page.locator(selector + ' use').first().getAttribute('href')
@@ -186,10 +188,15 @@ test('an icon is chosen with the keyboard and shows wherever the manuscript is l
   assert.equal(await shown('.book-row:has-text("Later")'), '/icons.svg#clapperboard')
   await page.click('[aria-label="Options for The Quiet Flock"]')
   await action('project-icon')
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Standard')
-  await page.locator('.icon-grid [aria-label=Music]').focus()
-  for (let i = 0; i < 5; i++) await page.keyboard.press(engine === 'webkit' && process.platform === 'darwin' ? 'Alt+Shift+Tab' : 'Shift+Tab')
-  assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Sheep')
+  await focused('Search icons')
+  await page.keyboard.press('ArrowDown')
+  await focused('Standard')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowUp')
+  await focused('Standard')
+  await page.keyboard.press('ArrowUp')
+  await focused('Search icons')
+  await page.keyboard.type('flock')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.book-row [href$="#sheep"]')
   assert.equal(saved[0].icon, 'sheep')
@@ -204,6 +211,115 @@ test('an icon is chosen with the keyboard and shows wherever the manuscript is l
   await page.locator('[data-action=switch]').first().click()
   assert.equal(await shown('#switch-results [data-chapter]'), '/icons.svg#sheep')
   assert.deepEqual(errors, [])
+})
+
+test('a click on an icon in the Library changes it and leaves everything else in place', async () => {
+  const id = n => '00000000-0000-4000-8000-0000000001' + String(n).padStart(2, '0')
+  const books = Array.from({length:30}, (_, i) => book({id:id(i), title:'Book ' + i, updatedAt:1e12 - i * 1e9, archived:i > 27,
+    chapters:[{id:id(i + 40), title:'', text:'One.'}]}))
+  const loaded = []
+  const watch = request => loaded.push(new URL(request.url()).pathname)
+  page.on('request', watch)
+  await library(...books)
+  await page.waitForSelector('.book-row')
+  assert.deepEqual(loaded.filter(path => /icon-(picker|search|words)|manuscript-icons/.test(path)), [], 'nothing new loads with the Library')
+  const rows = () => page.locator('.book-row').evaluateAll(rows => rows.map(row => row.textContent.trim().replace(/\s+/g, ' ')))
+  const before = await rows(), row = '.book-row:has-text("Book 20")', button = row + ' .book-icon'
+  assert.equal(await page.locator(button).getAttribute('aria-label'), 'Change icon of Book 20')
+  assert.equal(await page.locator('button button').count(), 0)
+  await page.locator(button).scrollIntoViewIfNeeded()
+  const scroll = await page.evaluate(() => scrollY), title = await boxOf(row + ' strong')
+  assert.ok(scroll > 0)
+  const history = await page.evaluate(() => window.history.length)
+  // WebKit gives a clicked button no focus, so there would be none to return.
+  await page.locator(button).press('Enter')
+  await focused('Search icons')
+  await page.keyboard.type('lighthouse')
+  await page.waitForSelector('#icon-list [data-icon=lighthouse]')
+  await page.click('#icon-list [data-icon=lighthouse]')
+  await page.waitForSelector('#modal', {state:'hidden'})
+  assert.equal(await page.locator(button + ' use').getAttribute('href'), '/manuscript-icons.svg#lighthouse')
+  assert.ok(await page.locator(button + ' svg').evaluate(svg => svg.querySelector('use').getBBox().width > 5), 'the drawing shows')
+  await focused('Change icon of Book 20')
+  assert.equal(await page.evaluate(() => scrollY), scroll)
+  assert.deepEqual(await boxOf(row + ' strong'), title)
+  assert.equal(await page.evaluate(() => window.history.length), history)
+  assert.deepEqual(await rows(), before)
+  // The date and the order hold after a restart too.
+  await page.reload()
+  await page.click('[data-go=library]')
+  await page.waitForSelector('.book-row')
+  assert.deepEqual(await rows(), before)
+  assert.equal(await page.locator(button + ' use').getAttribute('href'), '/manuscript-icons.svg#lighthouse')
+  await page.click('[data-shelf=archived]')
+  await page.click('.book-row:has-text("Book 28") .book-icon')
+  await page.click('#icon-list [data-icon=cat]')
+  await page.waitForSelector('#modal', {state:'hidden'})
+  assert.equal(await page.locator('.book-row:has-text("Book 28") use').first().getAttribute('href'), '/icons.svg#cat')
+  assert.equal(saved.at(-1).archived, true)
+  await page.click('.book-row:has-text("Book 28") strong')
+  await page.waitForSelector('#editor')
+  page.off('request', watch)
+  assert.deepEqual(errors, [])
+})
+
+test('an icon that could not be saved is saved on the next try, still in the Library', async () => {
+  await library(book())
+  let down = true
+  await page.route('**/api/projects/*', route => down && route.request().method() === 'PUT' ? route.abort() : route.continue())
+  await page.click('.book-icon')
+  await page.click('#icon-list [data-icon=ghost]')
+  await page.waitForSelector('.recovery .primary')
+  assert.equal(await page.locator('.book-icon use').getAttribute('href'), '/icons.svg#book')
+  down = false
+  await page.click('.recovery .primary')
+  await page.waitForSelector('#modal', {state:'hidden'})
+  await page.unroute('**/api/projects/*')
+  assert.equal(await page.locator('.book-icon use').getAttribute('href'), '/icons.svg#ghost')
+  assert.deepEqual(errors, [])
+})
+
+test('the icon window keeps its size, and Escape clears the search before it closes', async () => {
+  await library(book({icon:'zap'}))
+  await page.locator('.book-icon').press('Enter')
+  await focused('Search icons')
+  const size = await boxOf('#modal'), field = await boxOf('#icon-query')
+  // The current icon is far down, and still in view.
+  const inside = async selector => {
+    const [tile, list] = [await boxOf(selector), await boxOf('#icon-list')]
+    return tile.y >= list.y && tile.y + tile.height <= list.y + list.height
+  }
+  assert.ok(await inside('#icon-list [aria-pressed=true]'))
+  assert.equal(await page.evaluate(() => document.querySelector('#modal').scrollTop), 0)
+  for (const query of ['ghost', 'asdfgh', 's']) {
+    await page.fill('#icon-query', query)
+    assert.deepEqual([await boxOf('#modal'), await boxOf('#icon-query')], [size, field], query)
+  }
+  await page.fill('#icon-query', 'asdfgh')
+  assert.equal(await page.textContent('#icon-list'), 'No matching icons.')
+  await page.keyboard.press('Escape')
+  assert.equal(await page.inputValue('#icon-query'), '')
+  assert.ok(await page.isVisible('#modal'))
+  assert.ok(await inside('#icon-list [aria-pressed=true]'))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#modal', {state:'hidden'})
+  await focused('Change icon of The Quiet Flock')
+  assert.deepEqual([saved, errors], [[], []])
+})
+
+test('the icon of a manuscript is large enough to tap and opens nothing else', async () => {
+  for (const [width, height] of [[375, 760], [1000, 700]]) {
+    await page.setViewportSize({width, height})
+    await library(book())
+    const [button, row, svg] = [await boxOf('.book-icon'), await boxOf('.book-row .row'), await boxOf('.book-icon svg')]
+    assert.ok(button.width >= 44 && button.height >= 44, JSON.stringify(button))
+    assert.ok(Math.abs(svg.x - (await boxOf('.book-row')).x) < .5, 'the icon lines up with the page')
+    assert.ok(row.x >= button.x + button.width - 1.5)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.mouse.click(svg.x + 2, svg.y + 2)
+    await page.waitForSelector('#icon-picker')
+    assert.equal(await page.locator('#editor').count(), 0)
+  }
 })
 
 test('a mark can be saved after an empty one was refused', async () => {
@@ -292,6 +408,7 @@ test('both choices fit a phone', async () => {
     await library(book())
     await page.click('[aria-label="Options for The Quiet Flock"]')
     await action(name)
+    await page.waitForSelector('#icon-picker, #scene-breaks')
     assert.ok(await page.evaluate(() => [...document.querySelectorAll('#modal *')].every(el => el.getBoundingClientRect().right <= document.querySelector('#modal').getBoundingClientRect().right)), name)
   }
   await page.setViewportSize({width:1000, height:700})

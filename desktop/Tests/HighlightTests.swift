@@ -5,14 +5,30 @@ import WebKit
 // Taking a CSS highlight away can leave it on the screen. A snapshot draws the
 // page afresh and never shows that, so look at the pixels WebKit has on screen.
 @MainActor
-private final class HiddenPage {
-    private let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 700),
-                                  styleMask: .borderless, backing: .buffered, defer: false)
+final class HiddenPage {
+    // WebKit does more in a window with the focus. This one never takes it, but says that it has it.
+    private final class Window: NSWindow {
+        override var isKeyWindow: Bool { true }
+    }
+    private let window = Window(contentRect: NSRect(x: -30000, y: -30000, width: 900, height: 700),
+                                styleMask: .borderless, backing: .buffered, defer: false)
     private let view: WKWebView
     private let context = CIContext()
     private let surface: @convention(c) (CFTypeRef) -> Unmanaged<IOSurfaceRef>?
 
-    init(_ service: WebService) {
+    // Waits until the app has opened its page for today.
+    static func open(_ home: URL) async throws -> HiddenPage {
+        let page = HiddenPage(try WebService(home: home, publicRoot: URL(filePath: "../public")))
+        var ready = false
+        for _ in 0..<100 where !ready {
+            try await Task.sleep(for: .milliseconds(100))
+            ready = try await page.run("return !!document.querySelector('#editor')")
+        }
+        precondition(ready, "The app didn’t open")
+        return page
+    }
+
+    private init(_ service: WebService) {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CAIOSurfaceGetIOSurface")
         surface = unsafeBitCast(symbol!, to: (@convention(c) (CFTypeRef) -> Unmanaged<IOSurfaceRef>?).self)
@@ -29,6 +45,9 @@ private final class HiddenPage {
 
     func run(_ script: String) async throws -> Bool {
         try await view.callAsyncJavaScript(script, contentWorld: .page) as? Bool ?? false
+    }
+    func numbers(_ script: String) async throws -> [String: Double] {
+        try await view.callAsyncJavaScript(script, contentWorld: .page) as? [String: Double] ?? [:]
     }
 
     // The pixels of the match, which are magenta, and of the others, in yellow.
@@ -66,21 +85,25 @@ private final class HiddenPage {
         return false
     }
 
+    // A key as the keyboard sends it.
+    func press(_ characters: String, code: UInt16) {
+        window.makeFirstResponder(view)
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil, characters: characters,
+                                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+            if type == .keyDown { view.keyDown(with: event) } else { view.keyUp(with: event) }
+        }
+    }
+
     func close() { window.orderOut(nil) }
 }
 
 extension DesktopTests {
     @MainActor
     static func testMatchMark(in folder: URL) async throws {
-        let home = folder.appending(component: "marks")
-        let page = HiddenPage(try WebService(home: home, publicRoot: URL(filePath: "../public")))
+        let page = try await HiddenPage.open(folder.appending(component: "marks"))
         defer { page.close() }
-        var ready = false
-        for _ in 0..<100 where !ready {
-            try await Task.sleep(for: .milliseconds(100))
-            ready = try await page.run("return !!document.querySelector('#editor')")
-        }
-        precondition(ready, "The app didn’t open")
         _ = try await page.run("""
             const style = new CSSStyleSheet()
             style.replaceSync('::highlight(match){background:#f0f}::highlight(found){background:#ff0}')

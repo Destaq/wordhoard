@@ -23,7 +23,7 @@ import { fountainActs,readFountain,scriptHtml } from './script.ts';
 import { draftFiles,isDocument,leftOut,readDraft,type Draft } from './import-file.ts';
 import { plainText } from './prose.ts';
 import type { ImportedText } from './rich-text.ts';
-import { breakForm,iconChoices,projectIcon,readBreakForm } from './project-look.ts';
+import { breakForm,projectIcon,readBreakForm } from './project-look.ts';
 import { quickSwitch,rememberDocument } from './switcher.ts';
 import { appleKeyboard,shortcutModifier } from './shortcuts.ts';
 import { browseJournal,cacheHistory,entryRows,onThisDay,progress } from './browse.ts';
@@ -60,7 +60,8 @@ interface Options {
   rowLimit?: number
   scroll?: number
 }
-interface Route { where: Destination, options: Options, replacement?: boolean }
+// With still, the Library stays as it is after a save: same scroll position, same focus.
+interface Route { where: Destination, options: Options, replacement?: boolean, still?: boolean }
 interface Manuscript { readonly project: Project, readonly chapter: Chapter }
 interface Writer { editor: Editor, manuscript: Manuscript | null, entry: Entry }
 
@@ -1028,8 +1029,8 @@ function showResults(){
   }else{
     for(const p of sortedBooks()){
       if(p.archived!==(shelf==='archived'))continue;
-      if(++total<=rowLimit)rows+=`<div class="book-row"><button class="row" data-action="open" data-id="${p.id}">
-        ${icon(projectIcon(p))}<span><strong>${esc(p.title)}</strong><small>${formatNames[p.kind]+' · '+plural(p.chapters.length,unitOf(p))+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
+      if(++total<=rowLimit)rows+=`<div class="book-row"><button type="button" class="book-icon" data-action="change-icon" data-id="${p.id}" aria-label="${esc('Change icon of '+p.title)}" title="Change icon">${icon(projectIcon(p))}</button><button class="row" data-action="open" data-id="${p.id}">
+        <span><strong>${esc(p.title)}</strong><small>${formatNames[p.kind]+' · '+plural(p.chapters.length,unitOf(p))+' · '+new Date(p.updatedAt).toLocaleDateString('en-GB',{month:'short',day:'numeric',year:'numeric'})}</small></span>
         <span class="meta">${plural(projectSize(p),'word')}</span></button>${ib('manage','ellipsis','Options for '+p.title,`data-id="${p.id}"`)}</div>`;
     }
   }
@@ -1085,18 +1086,20 @@ const newChapter=(title='',text=''): Chapter=>({title,text,id:crypto.randomUUID(
 // An exported manuscript gets its chapters or scenes back as they were.
 function importChapters(kind: string | undefined,text: string,title: string){
   if(kind==='book')return importBook(text,title);
-  if(kind==='script')return fountainActs(readFountain(text).text).map(act=>newChapter(act.title,act.text));
+  if(kind==='script')return fountainActs(readFountain(text).text).map(act=>newChapter(act.title,chapterText(act.text)));
   text=importPassage(text);
   const scenes=markedChapters(text,'story')??editedChapters(text,'story');
-  return scenes?.map(({title,text})=>newChapter(title,text))??[newChapter('',withoutMarkers(text))];
+  return scenes?.map(({title,text})=>newChapter(title,text))??[newChapter('',chapterText(withoutMarkers(text)))];
 }
+// The empty lines around a heading belong to the file, not to the chapter.
+const chapterText=(text: string)=>text.replace(/^(?:[^\S\n]*\n)+/,'').trimEnd();
 // For ordinary Markdown, split on level-two headings outside code blocks.
 function importBook(source: string,title: string){
   source=bookSource(source,title);
   const marked=markedChapters(source)??editedChapters(source);
   if(marked)return marked.map(({title,text})=>newChapter(title,text));
   source=withoutMarkers(source);
-  if(!/^## [^\n]+$/m.test(source))return [newChapter('',source)];
+  if(!/^## [^\n]+$/m.test(source))return [newChapter('',chapterText(source))];
   const lines=source.split('\n'), context=blocks(lines);
   const chapters: Chapter[]=[];
   let at=0, body=0, chapter: Chapter | undefined;
@@ -1104,15 +1107,15 @@ function importBook(source: string,title: string){
     const start=at;
     at+=line.length+1;
     if(context[i]?.heading!==2||!line.startsWith('## ')||!line.slice(3).trim())continue;
-    const previous=source.slice(body,start);
+    const previous=chapterText(source.slice(body,start));
     if(chapter)chapter.text=previous;
-    else if(previous.trim())chapters.push(newChapter('Opening',previous));
+    else if(previous)chapters.push(newChapter('Opening',previous));
     chapter=newChapter(line.slice(3).trimEnd());
     chapters.push(chapter);
     body=at;
   }
-  if(!chapter)return [newChapter('',source)];
-  chapter.text=source.slice(body);
+  if(!chapter)return [newChapter('',chapterText(source))];
+  chapter.text=chapterText(source.slice(body));
   return chapters;
 }
 async function createProject(kind: FormDataEntryValue | null){
@@ -1152,7 +1155,7 @@ function changeLook(look: Pick<Project,'icon' | 'sceneBreak'>){
     if(!managed || !next)return;
     const book={...managed,...look};
     for(const key of ['icon','sceneBreak'] as const)if(book[key]===undefined)delete book[key];
-    return saveChange(book,next);
+    return saveChange(book,{...next,still:page==='library'});
   });
 }
 function nameForm(which: string){
@@ -1271,7 +1274,11 @@ async function finishChange(next: Route){
   }
   retryRoute=undefined;
   if(book && replaced)rememberReplacement(book,replaced);
-  showPage(next.where,next.options);
+  if(next.still && book){
+    modal.close();
+    const shown=main.querySelector(`.book-icon[data-id="${book.id}"]`);
+    if(shown)shown.innerHTML=icon(projectIcon(book));
+  }else showPage(next.where,next.options);
   if(next.where==='library' && active && projects.get(active.project.id)?.archived)active=null;
   tell(incoming?'Imported one manuscript · '+plural(incoming,'word')+'.':'Saved on this Mac.');
 }
@@ -1984,7 +1991,15 @@ async function handle(action: string,el: HTMLButtonElement){
       const book={...managed,archived:!managed.archived};
       return saveChange(book,{where:'library',options:{shelf:book.archived?'archived':'projects'}});
     });
-    case 'project-icon':if(managed)popup('Choose icon',iconChoices(managed));break;
+    case 'change-icon':case 'project-icon':{
+      const asked=ds.id?projects.get(ds.id):managed, owner=dialogId, from=navigation;
+      if(!asked)return;
+      const {chooseIcon}=await import('./icon-picker.ts');
+      if(owner!==dialogId || from!==navigation || locked())return;
+      managed=asked;
+      chooseIcon(asked);
+      break;
+    }
     case 'set-icon':return changeLook({icon:ds.icon||undefined});
     case 'scene-breaks':{
       if(!managed)return;

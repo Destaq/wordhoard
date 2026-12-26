@@ -13,15 +13,16 @@ export function searchText(source: string, definitions?: Definitions) {
   const text = bodyText(source, definitions)
   const cellBreaks: number[] = []
   if (text === source) return {
-    text, cellBreaks, sourceRange: (start: number, end: number) => ({start, end}), visibleOffset: (at: number) => at,
+    text, cellBreaks, ordered: true, sourceRange: (start: number, end: number) => ({start, end}), visibleOffset: (at: number) => at,
   }
   const spans: Span[] = []
-  let position = 0
+  let position = 0, ordered = true
   function add(value: string, start: number, end = start + value.length) {
     if (!value) return
     const from = text.indexOf(value, position)
     if (from < 0) return
     position = from + value.length
+    ordered &&= start >= (spans.at(-1)?.end ?? 0)
     spans.push({from, to:position, start, end})
   }
   function decoded(raw: string, start: number, cell = false) {
@@ -161,6 +162,7 @@ export function searchText(source: string, definitions?: Definitions) {
     if (span.to - span.from !== span.end - span.start) return end ? span[limit] : span[dest]
     return span[dest] + at - span[left]
   }
-  return {text, cellBreaks, sourceRange:(a: number, b: number) => ({start:offset(a, false), end:offset(b, false, true)}),
+  // Text that Marked rewrites, such as broken quotes, can be found in the wrong place.
+  return {text, cellBreaks, ordered, sourceRange:(a: number, b: number) => ({start:offset(a, false), end:offset(b, false, true)}),
     visibleOffset:(at: number) => offset(at, true)}
 }

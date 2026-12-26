@@ -1,0 +1,453 @@
+# What a writer might type in Choose icon, and the icons that fit. The first six
+# results should have one of them.
+# [words] and [more words] were written with the word lists in view, so they only
+# show that a list keeps working. [by meaning] was written to miss the lists. The
+# app looks those words up itself. icon-closeness.json holds some of its answers.
+[words]
+murder: skull pocket-knife fingerprint-pattern tombstone crosshair siren
+murderer: skull pocket-knife fingerprint-pattern tombstone crosshair
+detective: fingerprint-pattern hat-glasses search footprints
+whodunit: fingerprint-pattern search footprints hat-glasses skull
+serial killer: skull pocket-knife fingerprint-pattern crosshair
+police: siren shield fingerprint-pattern gavel
+prison: lock key brick-wall scale gavel
+courtroom: gavel scale
+lawyer: gavel scale briefcase
+heist: vault venetian-mask banknote gem lock-keyhole-open
+robbery: vault venetian-mask banknote coins
+spy: hat-glasses venetian-mask binoculars eye
+secret: lock key eye-closed venetian-mask
+betrayal: heart-crack sword venetian-mask pocket-knife swords
+revenge: sword swords pocket-knife flame skull crosshair
+poison: skull flask-round flask-conical wine
+blood: droplet syringe pocket-knife
+corpse: skull tombstone bone
+missing girl: search footprints map-pin baby
+kidnapping: lock van car door-closed
+conspiracy: eye hat-glasses venetian-mask
+noir: hat-glasses cigarette moon martini cloud-rain
+magic: wand-sparkles sparkles flask-round
+wizard: wand-sparkles sparkles scroll
+witch: broom wand-sparkles flask-round moon cat
+dragon: flame castle shield sword
+knight: sword shield castle chess-knight swords
+queen: crown chess-queen castle
+princess: crown castle gem
+fairy tale: castle wand-sparkles crown book-heart apple
+quest: map compass sword scroll
+prophecy: scroll sparkles eye moon-star star
+treasure: gem coins map key
+elf: tree-pine bow-arrow trees leaf
+curse: skull moon flask-round eye wand-sparkles
+vampire: moon droplet tombstone castle skull
+werewolf: moon paw-print
+haunted house: ghost house castle door-open
+horror: skull ghost tombstone eye
+nightmare: ghost moon bed cloud-lightning
+monster: ghost skull bug
+fear: ghost skull eye
+space: rocket galaxy orbit satellite telescope
+alien: rocket galaxy satellite-dish orbit earth
+robot: bot robot-arm cpu
+time travel: hourglass clock orbit rocket rotate-ccw-clock
+dystopia: cctv eye factory radiation building-complex
+apocalypse: radiation biohazard flame earth volcano skull
+pandemic: virus biohazard syringe hospital
+astronaut: rocket orbit earth satellite
+scientist: atom flask-conical microscope test-tube dna
+artificial intelligence: bot cpu brain
+love: heart rose
+romance: heart rose
+wedding: church heart-handshake gem cake flower-2 heart rose
+marriage: heart-handshake gem church heart
+divorce: heart-crack gavel
+heartbreak: heart-crack
+first kiss: mouth heart
+summer romance: heart sun parasol beach-ball ice-cream-cone rose
+affair: heart eye-closed hotel martini bed
+grief: tombstone heart-crack umbrella cloud-rain rose
+funeral: tombstone church rose flower-2 cross
+widow: tombstone heart-crack gem rose
+loneliness: moon house cloud-rain armchair person-walking bird
+depression: cloud-rain face-slightly-frowning cloud brain
+happiness: face-slightly-smiling sun face-grinning balloon rainbow
+hope: sunrise sprout rainbow star lighthouse bird
+anger: face-angry flame hand-fist zap
+jealousy: eye face-angry heart-crack
+growing up: sprout backpack baby school toy-brick footprints graduation-cap
+coming of age: sprout backpack school graduation-cap
+childhood: baby toy-brick balloon toy-brick lollipop puzzle
+teenager: backpack school headphones gamepad-2 graduation-cap
+grandmother: rocking-chair spool house-heart person-walking-cane glasses cookie
+grandfather: rocking-chair person-walking-cane glasses clock watch
+mother: baby heart hand-heart house-heart
+twins: users persons-holding-hands baby
+family: house-heart users persons-holding-hands house houses
+friendship: persons-holding-hands handshake users heart-handshake
+pregnancy: baby heart-pulse
+old age: person-walking-cane rocking-chair hourglass glasses
+small town: houses church store signpost house
+village: houses church tree-deciduous house
+big city: building building-complex tram-front
+new york: building building-complex car-taxi-front
+farm: tractor wheat sheep fence
+countryside: trees wheat tractor sheep fence
+boarding school: school graduation-cap bed university
+teacher: school graduation-cap apple book-open presentation
+university: university graduation-cap library
+hospital: hospital stethoscope ambulance heart-pulse
+doctor: stethoscope hospital briefcase-medical heart-pulse syringe
+nurse: stethoscope syringe hospital briefcase-medical
+war: swords bomb medal helicopter shield flag
+soldier: medal shield flag swords helicopter
+world war: bomb medal plane helicopter flag swords
+battle: swords sword shield bomb
+peace: bird feather handshake leaf
+refugee: luggage tent sailboat backpack footprints
+western: lasso leather barrel wheat fence
+cowboy: lasso leather
+pirate: ship skull anchor map ship-wheel
+sailor: anchor sailboat ship ship-wheel
+shipwreck: life-buoy ship anchor waves big-wave
+lighthouse keeper: lighthouse
+sea: waves ship anchor fish shell sailboat
+beach: parasol shell tree-palm beach-ball waves sun
+island: tree-palm shell sailboat parasol map
+desert: sun pyramid tree-palm hourglass
+egypt: pyramid
+jungle: tree-palm trees leaf
+forest: trees tree-pine tree-deciduous leaf
+winter: snowflake cloud-snow thermometer-snowflake ice-skate
+christmas: gift tree-pine candy-cane snowflake bell star
+halloween: ghost skull candy moon broom
+storm: cloud-lightning tornado zap wind cloud-rain big-wave
+rain: cloud-rain umbrella
+night: moon moon-star lamp star
+spring: flower sprout flower-2 leaf bird
+autumn: leaf tree-deciduous wind umbrella nut
+road trip: car road map van caravan fuel
+travel: luggage plane map globe compass
+holiday: luggage parasol tree-palm plane sun
+paris: croissant wine building map
+train station: train-front train-track luggage clock ticket
+airport: plane plane-takeoff luggage
+taxi: car-taxi-front car
+cycling: person-cycling
+mountain climbing: mountain mountain-snow hiking-stick backpack
+hiking: mountain hiking-stick backpack footprints tent
+camping: tent flame-kindling backpack
+cooking: cooking-pot chef-hat utensils soup
+recipe: cooking-pot chef-hat utensils cookie notebook
+restaurant: utensils chef-hat wine concierge-bell
+bakery: croissant cupcake cake-slice cookie chef-hat
+cafe: coffee croissant cookie
+tea: coffee
+drunk: beer wine martini bottle-wine
+birthday: cake balloon gift party-popper cupcake
+party: party-popper balloon cake martini music
+football: volleyball football-helmet rugby-ball goal
+soccer: volleyball goal whistle
+boxing: boxing-glove
+basketball: basketball
+runner: person-running sport-shoe
+olympics: medal trophy flame
+chess: chess-knight chess-queen chess-king chess-rook
+gambling: dices playing-cards spade coins
+casino: dices playing-cards spade coins
+video game: gamepad-2 joystick
+rock band: guitar-electric drum mic-vocal guitar
+jazz: piano music drum mic-vocal wine
+singer: mic-vocal music
+opera: theater mic-vocal drama music
+ballet: music theater spotlight ribbon
+theatre: theater drama spotlight
+actress: drama spotlight clapperboard film theater star
+hollywood: film clapperboard star video spotlight camera
+artist: palette paintbrush image
+photographer: camera image
+fashion: shirt handbag scissors jacket perfume-bottle spool
+tailor: scissors spool shirt
+journalist: newspaper mic-vocal pen-line notebook-pen
+diary: notebook notebook-pen lock book-heart pen-line
+letters: mail mail-open mailbox stamp
+poetry: feather quote rose pen-line
+writer: feather pen-tool pencil pen-line notebook-pen
+library: library book-open book-marked
+faith: church hands-folded mosque cross
+priest: church hands-folded cross
+islam: mosque moon-star
+prayer: hands-folded church
+god: hands-folded church sun cloud mosque
+mythology: zap amphora landmark scroll sun
+ancient rome: landmark amphora sword scroll
+history: landmark scroll hourglass castle amphora
+museum: landmark image amphora
+money: banknote coins piggy-bank
+rich: gem coins banknote crown vault
+business: briefcase chart-column handshake presentation
+office: briefcase building laptop
+mechanic: wrench car cog toolbox
+carpenter: hammer ruler toolbox
+gardening: shovel flower plant-pot sprout
+miner: pickaxe hard-hat shovel
+sheep: sheep
+horses: chess-knight
+wolf: dog paw-print moon
+kitten: cat paw-print
+puppy: dog paw-print bone doghouse
+bunny: rabbit
+fishing: fishing-rod fish
+insects: bug
+colour: palette paintbrush rainbow
+favourite: star heart bookmark
+aeroplane: plane plane-takeoff
+jewellery: gem crown
+murdr: skull pocket-knife fingerprint-pattern tombstone crosshair siren
+detectve: fingerprint-pattern hat-glasses search footprints
+skul: skull
+casle: castle
+guittar: guitar guitar-electric
+weding: church heart-handshake gem cake flower-2 heart rose
+knives: pocket-knife utensils sword
+witches: broom wand-sparkles flask-round moon cat
+memories: image hourglass camera brain rotate-ccw-clock book-heart
+dreams: moon bed cloud sparkles star moon-star
+death: skull tombstone
+freedom: bird feather flag balloon sailboat
+courage: shield sword medal hand-fist
+time: clock hourglass watch timer
+music: music clef-treble guitar piano
+luck: clover dices
+silence: moon eye-closed feather bird snowflake
+
+[more words]
+assassin: crosshair skull pocket-knife hat-glasses sword target
+stalker: eye binoculars footprints cctv eye-closed
+hostage: lock door-closed siren key
+forensics: fingerprint-pattern microscope test-tube dna search
+jury: gavel scale
+inheritance: house coins scroll key banknote signature gem
+smuggler: ship package barrel sailboat luggage
+goblin: ghost castle axe coins mountain
+sorceress: wand-sparkles sparkles flask-round
+alchemy: flask-round flask-conical flame amphora
+throne: crown castle armchair
+viking: ship axe sword shield swords sailboat
+samurai: sword swords
+unicorn: rainbow sparkles wand-sparkles star
+mermaid: fish shell waves
+seance: ghost moon hands-folded eye
+zombie: skull biohazard brain tombstone hand
+spaceship: rocket orbit galaxy
+mars colony: rocket orbit earth
+hacker: laptop cpu keyboard lock
+nuclear: radiation atom bomb
+surveillance: cctv eye binoculars radar
+soulmate: heart heart-handshake persons-holding-hands
+honeymoon: heart moon hotel tree-palm luggage parasol
+valentine: heart rose mail
+bride: church heart-handshake gem flower-2 rose
+sorrow: cloud-rain heart-crack face-slightly-frowning tombstone umbrella
+shame: eye-closed face-slightly-frowning venetian-mask
+regret: heart-crack face-slightly-frowning hourglass rotate-ccw-clock cloud-rain
+joy: face-slightly-smiling face-grinning sun balloon
+ambition: trophy mountain target star rocket
+nostalgia: hourglass camera image cassette-tape rotate-ccw-clock
+orphan: baby house backpack person-walking tombstone
+siblings: users persons-holding-hands
+aunt: users house-heart spool cookie rocking-chair coffee house
+neighbours: houses fence house handshake
+suburb: houses house fence car
+manor: castle house houses building key
+london: umbrella building bus landmark clock cloud-rain
+venice: venetian-mask sailboat bridge kayak
+ireland: clover sheep beer
+antarctica: snowflake thermometer-snowflake ship mountain-snow
+earthquake: house building tent mountain volcano triangle-exclamation-point
+flood: waves big-wave cloud-rain life-buoy
+harvest: wheat apple tractor grape carrot
+vineyard: grape wine bottle-wine
+expedition: compass map backpack mountain tent
+nomad: tent footprints backpack caravan compass
+motorway: road car truck
+ferry: ship ship-cargo anchor sailboat
+pub: beer
+banquet: utensils wine crown drumstick chef-hat
+diet: apple carrot
+marathon: person-running sport-shoe medal timer
+swimmer: person-swimming waves
+hockey: hockey-stick ice-skate
+orchestra: music clef-treble piano drum
+dancer: music sport-shoe spotlight disc-3 theater person-arms-spread
+sculptor: hammer amphora palette stone
+comedian: drama mic-vocal face-grinning
+gossip: message-circle speech ear mouth
+translation: languages
+monk: church hands-folded scroll book-open
+angel: feather cloud sparkles hands-folded
+gladiator: sword shield swords landmark
+election: flag megaphone landmark
+strike: hand-fist megaphone factory
+startup: rocket laptop briefcase lightbulb
+blacksmith: anvil hammer
+burnout: flame flame-kindling briefcase face-slightly-frowning brain
+addiction: pill cigarette syringe bottle-wine beer
+autism: brain puzzle infinity
+disability: person-wheelchair-mobility person-walking-cane
+pony: chess-knight
+frog: droplet leaf bug turtle
+zoo: panda turtle rabbit paw-print
+bees: flower bug
+grey sky: cloud cloud-fog cloud-rain
+theif: venetian-mask vault footprints lock-keyhole-open
+homicide: skull fingerprint-pattern pocket-knife siren gavel tombstone
+constable: siren shield gavel
+moscow: building-complex snowflake landmark cloud-snow dome
+kenya: sun tree-palm globe map paw-print
+buddha: hands-folded
+lust: flame heart mouth
+hinduism: hands-folded
+buddhism: hands-folded
+hanukkah: flame gift
+savannah: paw-print
+wolfpack: paw-print dog
+puppets: drama theater
+atheist: circle-question-mark
+violin: clef-treble music
+whale: fish
+chateau: castle
+torch: flashlight
+spanner: wrench
+petrol station: fuel
+parcel: package
+noughts and crosses: tic-tac-toe
+rubbish bin: trash-2
+bribe: hand-coins
+manslaughter: skull gavel fingerprint-pattern scale siren pocket-knife
+artillery: bomb swords helicopter shield medal
+ecstatic: face-grinning face-slightly-smiling party-popper person-arms-spread
+goldsmith: gem anvil hammer coins
+hermit: moon tent lighthouse mountain house snail
+
+[by meaning]
+chieftain: crown axe shield flag
+treachery: venetian-mask heart-crack pocket-knife sword swords
+matrimony: heart-handshake church heart gem
+nuptials: heart-handshake church heart gem
+felony: gavel fingerprint-pattern siren lock scale
+larceny: gavel venetian-mask vault fingerprint-pattern siren scale
+sergeant: medal shield flag siren
+lieutenant: medal shield flag siren
+admiral: anchor ship medal ship-wheel
+infantry: shield medal swords flag helicopter
+revolver: crosshair target pocket-knife
+gunfire: crosshair bomb siren
+saxophone: music piano clef-treble drum disc-3
+trumpet: music clef-treble drum piano
+harp: music clef-treble piano guitar
+trombone: music clef-treble drum piano
+banjo: guitar music guitar-electric
+accordion: music piano guitar clef-treble
+ukulele: guitar music
+puppeteer: drama theater
+ventriloquist: drama mic-vocal theater
+orchid: flower flower-2 rose plant-pot
+sunflower: flower flower-2 sun wheat
+lavender: flower flower-2 perfume-bottle
+willow: tree-deciduous trees leaf
+maple: tree-deciduous leaf trees
+cedar: tree-pine trees tree-deciduous
+bamboo: panda trees leaf plant-pot
+spaghetti: utensils pizza soup cooking-pot bowl-chopsticks
+burrito: utensils hamburger bean pizza
+yoghurt: milk cheese ice-cream-cone
+lettuce: carrot leaf apple
+cucumber: carrot citrus
+pineapple: banana citrus tree-palm apple
+peach: apple cherry citrus
+strawberry: cherry apple ice-cream-cone grape
+broccoli: carrot leaf
+elephant: paw-print panda tree-palm
+giraffe: paw-print panda
+hippopotamus: paw-print panda
+goat: sheep milk
+donkey: sheep chess-knight paw-print
+eagle: bird feather
+falcon: bird feather
+penguin: bird snowflake duck fish
+rooster: egg duck bird drumstick
+jellyfish: fish shrimp waves shell
+gorilla: banana paw-print panda
+pillow: bed sofa armchair
+blanket: bed sofa armchair
+mattress: bed
+chandelier: lamp gem castle
+bookcase: library book-open book-marked
+corridor: door-open door-stairwell door-closed hotel
+chimney: house factory flame
+monastery: church hands-folded bell
+pagoda: landmark bowl-chopsticks origami mosque dome
+bungalow: house houses house-heart tree-palm
+canyon: mountain stone kayak signpost
+meteor: star volcano stone galaxy orbit rocket
+hailstorm: cloud-lightning cloud-snow cloud-rain wind tornado
+bliss: face-slightly-smiling heart sun face-grinning rainbow
+terrified: ghost skull face-slightly-frowning cloud-lightning
+wicked: skull broom crown ghost face-angry
+sinister: skull ghost eye venetian-mask cloud-fog
+malice: skull face-angry flame sword venetian-mask pocket-knife
+melancholia: cloud-rain face-slightly-frowning moon cloud sunset
+crochet: spool sheep rocking-chair
+engraver: pen-tool hammer image signature
+butcher: drumstick utensils pocket-knife
+dentist: mouth stethoscope lollipop candy syringe
+psychologist: brain armchair stethoscope
+roofer: hammer house hard-hat
+electrician: zap lightbulb toolbox wrench hard-hat
+senator: landmark lectern flag gavel
+governor: landmark lectern flag gavel
+mayor: landmark lectern building-complex flag
+ambassador: globe landmark handshake flag lectern
+referendum: landmark flag megaphone lectern
+schooner: sailboat ship anchor
+gondola: sailboat cable-car venetian-mask kayak
+canoe: kayak sailboat
+locomotive: train-front train-track
+limousine: car car-taxi-front
+minivan: van car caravan
+helmsman: ship-wheel ship anchor
+karate: hand-fist boxing-glove
+judo: hand-fist boxing-glove
+cricket: baseball bug
+lacrosse: hockey-stick football-helmet volleyball goal
+gymnast: person-arms-spread medal dumbbell
+sonnet: feather rose quote pen-line
+haiku: feather quote bowl-chopsticks
+typist: keyboard
+stepfather: users house-heart user baby persons-holding-hands
+nephew: users baby house-heart persons-holding-hands
+quadruplets: baby users
+retiree: person-walking-cane rocking-chair armchair caravan golf-ball fishing-rod
+archbishop: church cross hands-folded
+rabbi: hands-folded dome church
+heroin: syringe pill cigarette
+marijuana: cigarette pill syringe leaf
+tequila: martini bottle-wine beer wine barrel citrus
+champagne: wine bottle-wine martini party-popper
+espresso: coffee
+tuberculosis: virus stethoscope hospital biohazard syringe pill microscope
+chemotherapy: ribbon syringe hospital stethoscope
+asthma: stethoscope hospital wind pill
+schizophrenia: brain pill hospital
+astronomer: telescope
+geologist: stone volcano mountain pickaxe
+chemist: flask-conical test-tube microscope flask-round atom pill
+calculus: ruler drafting-compass infinity triangle
+bankruptcy: coins banknote piggy-bank chart-column gavel
+shareholder: chart-column briefcase banknote coins building
+auction: gavel image banknote gem
+sweater: jacket shirt spool
+necklace: gem
+trousers: shirt jacket scissors spool sport-shoe
+sandals: sport-shoe parasol footprints
+tuxedo: jacket martini shirt

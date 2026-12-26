@@ -2734,6 +2734,34 @@ class JournalTest(StoreTestCase):
                 self.assertEqual({key: projects[ONE["id"]][key] for key in look}, look)
                 self.assertFalse(look.keys() & projects[TWO["id"]].keys())
 
+    def test_choosing_an_icon_keeps_the_date_of_the_manuscript(self):
+        book = {"id": BOOK_ID, "title": "Title", "kind": "book", "archived": False, "revision": 0,
+                "updatedAt": 1, "chapters": [ONE, TWO]}
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                saved = request("PUT", BOOK, book)["body"]
+                written = saved["updatedAt"]
+
+                def change(**fields):
+                    nonlocal saved
+                    time.sleep(.003)
+                    before, saved = saved, request("PUT", BOOK, dict(book, revision=saved["revision"], **fields))["body"]
+                    self.assertEqual(saved["revision"], before["revision"] + 1)
+                    return saved["updatedAt"]
+
+                # The page adds its own counts to an older manuscript. That isn't writing either.
+                counted = [dict(ONE, origins=[[0, len(ONE["text"]), "legacy"]], frozen=0), dict(TWO, written=0, frozen=0)]
+                for look in ({"icon": "ghost"}, {"icon": "ghost", "sceneBreak": "🐑"}, {}, {"icon": "cat", "chapters": counted}):
+                    self.assertEqual(change(**look), written, look)
+                stored = request("GET", "/api/backup")["body"]
+                self.assertEqual([p["updatedAt"] for p in stored["projects"]], [written])
+                self.assertEqual(stored["dayDrafts"], [])
+                for more in ({"icon": "ghost", "title": "New"}, {"archived": True}, {"archived": True, "target": {"words": 9, "mode": "atLeast"}},
+                             {"icon": "cat", "chapters": [ONE, dict(TWO, text="三")]}, {"icon": "cat", "chapters": [TWO, ONE]}):
+                    updated = change(**more)
+                    self.assertGreater(updated, written, more)
+                    written = updated
+
 
 @unittest.skipUnless(current_build(BINARY, "Sources"), "Run desktop/build.sh --test for store parity")
 class NativeStoreTest(StoreTestCase):

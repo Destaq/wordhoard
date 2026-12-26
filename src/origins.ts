@@ -648,16 +648,16 @@ export function projected(doc:Document,date?:string,definitions?:Definitions,ban
   const result={live:0,past:0,legacy:0,starts,tokens:'',typed:[] as string[],activity:new Map<string,number>()}
   const runs=source.origins
   if(!runs.some(r=>r[3]))return result
-  const {text,sourceRange}=searchText(source.text,definitions)
-  const verbatim=text===source.text,pattern=new RegExp(wordPattern)
+  const {text,ordered,sourceRange,visibleOffset}=searchText(source.text,definitions)
+  const passes=ordered && !source.text.includes('\r'),pattern=new RegExp(wordPattern)
   for(let match=pattern.exec(text);match;match=pattern.exec(text)){
     const word=match[0],span=sourceRange(match.index,match.index+word.length)
     const start=offset(span.start),end=offset(span.end)
     const index=indexAt(runs,start),first=runs[index]
     // Imported and pasted text earns nothing. Go on at the line where it
     // ends, because a word can't begin on an earlier one.
-    if(verbatim && first && !first[3] && !dated(first[2])){
-      pattern.lastIndex=Math.max(pattern.lastIndex,text.lastIndexOf('\n',first[1]-1)+1)
+    if(passes && first && !first[3] && !dated(first[2])){
+      pattern.lastIndex=Math.max(pattern.lastIndex,text.lastIndexOf('\n',visibleOffset(first[1])-1)+1)
       continue
     }
     // Unmappable or overlapping prose has no reliable address. Leave it

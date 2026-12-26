@@ -13,11 +13,12 @@ line and press Return. In a book, a heading such as `## The station` also starts
 a scene. A short story has scenes and no chapters. A script has acts, and a line
 such as `INT. KITCHEN - NIGHT` starts a scene.
 
-To give a manuscript its own icon in the Library, open its options and choose
-**Choose icon**. In a book, **Scene breaks** changes how the breaks look on the
-page and in PDFs and e-books. What you typed stays the same. In a short story,
-it sets the mark between scenes in PDFs and e-books. If you start a scene with
-🐑 or another ornament, that becomes the mark until you choose one.
+To give a manuscript its own icon, click the icon beside its title in the
+Library. You can search the icons by name, theme or mood. In a book, **Scene breaks**
+changes how the breaks look on the page and in PDFs and e-books. What you typed
+stays the same. In a short story, it sets the mark between scenes in PDFs and
+e-books. If you start a scene with 🐑 or another ornament, that becomes the mark
+until you choose one.
 
 Start a manuscript from a Word, OpenDocument, RTF, HTML, Markdown or text
 file under **New project**. Scripts can also start from a Fountain file.
@@ -321,7 +322,7 @@ Once the release commit is on GitHub, upload both files together. Replace the
 version number, and put the release notes in `notes.md`.
 
 ```sh
-gh release create v1.0.8 --target main --title "Wordhoard 1.0.8" --notes-file notes.md \
+gh release create v1.0.9 --target main --title "Wordhoard 1.0.9" --notes-file notes.md \
   desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
 npm run downloads
 ```

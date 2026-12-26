@@ -233,8 +233,10 @@ function readBody(xml: string, shared: Shared, broken?: Set<number>): Block[] {
   }
   function kind({layout}: Piece): Block['kind'] {
     const {names, layout:base} = styles.get(layout.style ?? styles.normal)
-    if (names[0] === 'title' || names.includes('title') && !names[0]?.startsWith('heading')) return 'title'
-    if (names.includes('subtitle')) return 'subtitle'
+    // A subtitle's style can be based on the one of the title.
+    const cover = names.find(name => /^(?:title|subtitle|author|byline)$/.test(name))
+    if (cover === 'title' && !names[0]?.startsWith('heading')) return 'title'
+    if (cover && cover !== 'title') return 'subtitle'
     if (names.some(name => /^heading [1-9]$/.test(name))) return 'heading'
     const outline = layout.outline ?? base.outline
     if (outline !== undefined && outline >= 0 && outline < 9) return 'heading'
@@ -425,6 +427,19 @@ function resolve(base: string, target: string) {
   return parts.join('/')
 }
 
+// The author in the details of a file, which it can do without.
+export async function readAuthor(archive: Archive, path: string) {
+  const elements = 'http://purl.org/dc/elements/1.1/', meta = 'urn:oasis:names:tc:opendocument:xmlns:meta:1.0'
+  let name = ''
+  try {
+    readXml(await archive.text(path) ?? '<none/>', uri => uri === elements ? 'dc' : uri === meta ? 'meta' : undefined, {
+      open(tag) { if (name && /^(?:dc:|meta:initial-)creator$/.test(tag)) name += ';' },
+      text(text, parents) { if (/^(?:dc:|meta:initial-)creator$/.test(parents.at(-1) ?? '')) name += text },
+    })
+  } catch {}
+  return name
+}
+
 export async function readDocx(archive: Archive): Promise<RichText | undefined> {
   const root = readRelations(await archive.text('_rels/.rels'))
   const main = [...root.values()].find(link => link.type.endsWith('/officeDocument'))
@@ -446,5 +461,7 @@ export async function readDocx(archive: Archive): Promise<RichText | undefined> 
     readBody(notes.xml, {...shared, links:own, notes:'w:' + type})
   }
   result.blocks = readBody(source, {...shared, links})
+  const details = [...root.values()].find(link => link.type.endsWith('/core-properties'))
+  if (details) result.author = await readAuthor(archive, resolve('', details.target))
   return result
 }

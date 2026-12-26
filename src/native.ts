@@ -19,6 +19,11 @@ const bridge = typeof handler?.postMessage === 'function' ? handler : undefined
 const shortcut = '⌘ ⇧ D'
 let lastProgress = ''
 export const macHost = bridge && ((message: Record<string, unknown>) => bridge.postMessage(message))
+/** How close in meaning each word is to what was typed, from -1 to 1. Null if the app can't tell. */
+export const closeness = bridge && (async (text: string, words: string[]) => {
+  const answer = await bridge.postMessage({action:'closeness', text, words}).catch(() => null)
+  return Array.isArray(answer) && answer.length === words.length && answer.every(n => typeof n === 'number') ? answer as number[] : null
+})
 
 // Never send the writing or titles. Three completed days through yesterday
 // are enough to decide both today's and tomorrow's streak reminder.

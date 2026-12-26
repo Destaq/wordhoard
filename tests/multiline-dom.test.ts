@@ -97,3 +97,59 @@ test('a copied multiline fragment wraps its nested runs in a single pair of mark
   assert.equal(balancedRange(text, text.indexOf('mid'), text.length), '**mid *two* more\nword** here')
   assert.equal(balancedRange(text, 0, text.indexOf('more') + 3), 'A **bold\nmid *two* mor**')
 })
+
+// WebKit counts the lines above a selection that has lost its line again for
+// each line of the chapter. With 14,000 lines, Return took a third of a second.
+test('no line goes while the selection is in it', t => {
+  const ed = editor(t, 'One.\n\nTwo.\n\nThree.'), sel = document.getSelection()
+  assert.ok(sel)
+  let gone = 0, selected = false
+  const remove = Element.prototype.remove
+  t.after(() => { Element.prototype.remove = remove })
+  Element.prototype.remove = function(this: Element) {
+    if (this.parentNode === ed) {
+      gone++
+      selected ||= this.contains(sel.anchorNode) || this.contains(sel.focusNode)
+    }
+    remove.call(this)
+  }
+  const press = (inputType: string) => ed.dispatchEvent(new InputEvent('beforeinput', {inputType, bubbles:true, cancelable:true}))
+  const steps: [() => unknown, string, number][] = [
+    [() => press('insertParagraph'), 'One.\n\nTw\no.\n\nThree.', 9],
+    [() => press('deleteContentBackward'), 'One.\n\nTwo.\n\nThree.', 8],
+    [() => { ed.undo() }, 'One.\n\nTw\no.\n\nThree.', 9],
+    [() => { ed.redo() }, 'One.\n\nTwo.\n\nThree.', 8],
+  ]
+  ed.setSelectionRange(8)
+  for (const [step, text, caret] of steps) {
+    const before = gone
+    step()
+    assert.equal(ed.value, text)
+    assert.ok(gone > before && !selected)
+    // The caret is back in the text, and the editor still has the keyboard.
+    assert.ok(ed.contains(sel.focusNode))
+    assert.ok(document.activeElement === ed)
+    assert.deepEqual([ed.selectionStart, ed.selectionEnd], [caret, caret])
+  }
+})
+
+// Clearing it would end a word being composed, or close the menu of a selection.
+test('the selection never leaves a line that stays', t => {
+  const ed = editor(t, 'One.\n\nTwo.\n\nThree.'), sel = document.getSelection()
+  assert.ok(sel)
+  let cleared = 0
+  const clear = sel.removeAllRanges
+  t.after(() => { sel.removeAllRanges = clear })
+  sel.removeAllRanges = function() {
+    cleared++
+    clear.call(this)
+  }
+  ed.setSelectionRange(6, 9)
+  // A chapter of the book was renamed or moved, on this device or another.
+  ed.setChapters(['Another chapter.'], new Map())
+  assert.deepEqual([ed.selectionStart, ed.selectionEnd, cleared], [6, 9, 0])
+  ed.setSelectionRange(0, ed.value.length)
+  ed.insertText('All new.\n\nAnd more.')
+  assert.equal(ed.value, 'All new.\n\nAnd more.')
+  assert.equal(cleared, 1)
+})

@@ -160,7 +160,7 @@ test('the writer handles reading view, exports, imported books and draft recover
   assert.ok(imported, document.querySelector('#modal')?.textContent)
   // Comment delimiters are ordinary prose on either side of a real heading.
   assert.deepEqual(imported.chapters.map(c => c.title), ['First[^year]', 'Second'])
-  assert.ok(imported.chapters[0]?.text.endsWith('<!--\n'))
+  assert.ok(imported.chapters[0]?.text.endsWith('\n<!--'))
   assert.ok(imported.chapters[1]?.text.startsWith('-->\n'))
   await t.test('the live count and chapters list exclude reference IDs and footnote definitions', () => {
     assert.equal(document.querySelector('#chapterTotal')?.textContent, '6 words')

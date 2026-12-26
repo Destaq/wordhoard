@@ -168,7 +168,12 @@ select:hover{border-color:color-mix(in srgb,var(--muted) 55%,var(--line))}
 .row>.icon:first-child{color:var(--accent);width:1.45rem;height:1.45rem}
 .row>.icon:last-child{color:var(--muted)}
 .row,.book-row,.chapter-row{border-bottom:1px solid var(--line)}
-.book-row .row{border:0}
+.book-row .row{border:0;margin-left:.5rem}
+/* Large enough to tap. The margins keep the icon and the title in place. */
+.book-icon{display:grid;place-items:center;flex:none;width:2.75rem;height:2.75rem;margin:0 -.65rem;border-radius:.55rem;color:var(--accent)}
+.book-icon:hover{background:var(--soft)}
+.book-icon:focus-visible{outline-offset:-2px}
+.book-icon .icon{width:1.45rem;height:1.45rem}
 .book-row,.chapter-row{gap:.65rem}
 .chapter-row{padding:.4rem 0}
 .chapter-row.chosen .pick{color:var(--accent)}
@@ -229,7 +234,13 @@ input[type=file]::file-selector-button{border:0;padding:.27rem .5rem;border-radi
 .marks label>span{font:1.05rem/1.4 var(--face)}
 .marks .own{grid-column:1/-1;justify-content:flex-start;padding-left:1rem}
 .marks .own>input#own-mark{width:auto;flex:1;min-width:0;margin:0 0 0 .4rem}
-.icon-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:.5rem}
+/* A fixed height keeps the search field still as the results change. */
+#icon-picker .search{margin-bottom:.8rem}
+#icon-picker .search input{margin:0;text-overflow:ellipsis}
+#icon-list{height:min(52dvh,27rem);overflow-y:auto;overscroll-behavior:contain;margin:0 -.4rem;padding:.4rem}
+#icon-list h3{margin:1.35rem 0 .6rem;font:640 .87rem/1.4 var(--sans);letter-spacing:0;color:var(--muted)}
+#icon-list h3:first-child{margin-top:0}
+.icon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(3.25rem,1fr));gap:.5rem}
 .icon-grid button{display:grid;place-items:center;aspect-ratio:1;border:1px solid var(--line);border-radius:.5rem}
 .icon-grid .icon{width:1.4rem;height:1.4rem}
 .icon-grid button:hover{background:var(--faint)}
@@ -307,6 +318,8 @@ dialog:has(.recovery) #change-status{margin:0}
  .page-top .btn{padding:.56rem .67rem}
  h1{font-size:1.95rem}
  .row{gap:.6rem}
+ .book-row .row{margin-left:0}
+ .book-icon{margin:0 -.7rem 0 -.65rem}
  .row strong{font-size:1.08rem}
  .meta{font-size:.8rem}
  .row .meta{max-width:4rem;text-align:right}

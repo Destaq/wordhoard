@@ -484,10 +484,24 @@ struct Journal: Sendable {
         }
     }
 
-    private func savedVersion(_ record: inout Record) throws -> String {
+    // Choosing an icon or a scene break is not writing. The manuscript keeps
+    // its date and its place in the Library.
+    private static func onlyLook(_ before: Record, _ after: Record) -> Bool {
+        func writing(_ project: Record) -> NSDictionary {
+            var fields = project.filter { ["title", "kind", "archived", "target", "cast"].contains($0.key) }
+            fields["chapters"] = (project["chapters"] as? [Record] ?? []).map { chapter in
+                chapter.filter { ["id", "title", "text"].contains($0.key) }
+            }
+            return fields as NSDictionary
+        }
+        func look(_ project: Record) -> [String?] { ["icon", "sceneBreak"].map { project[$0] as? String } }
+        return look(before) != look(after) && writing(before) == writing(after)
+    }
+
+    private func savedVersion(_ record: inout Record, updated: Any? = nil) throws -> String {
         guard let revision = record["revision"] as? Int else { throw JournalError.invalid }
         record["revision"] = try Self.integer(revision + 1, Self.maxRevision)
-        record["updatedAt"] = Self.now
+        record["updatedAt"] = updated ?? Self.now
         return try encode(record)
     }
 
@@ -948,7 +962,8 @@ struct Journal: Sendable {
                 }
                 try archive(db, current, key: id, projectBody: row, keep: keep)
             }
-            try db.run("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", [id, savedVersion(&project)])
+            let updated = current.flatMap { activity == nil && Self.onlyLook($0, project) ? $0["updatedAt"] : nil }
+            try db.run("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", [id, savedVersion(&project, updated: updated)])
             if var activity = result.page {
                 try writeEntry(db, &activity, previous)
                 if previous?["survivors"] == nil {

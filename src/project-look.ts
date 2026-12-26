@@ -1,24 +1,15 @@
-import { $, btn, escape as esc, icon } from './ui.ts'
+import { laterDrawings, sharedDrawings } from './icon-names.ts'
+import { $, btn, escape as esc } from './ui.ts'
 import { isSceneMark, type Project } from './types.ts'
 import { asterisks } from './markdown.ts'
 
 // How a manuscript looks: the icon beside its title and the mark for its
 // scene breaks. Both are stored with the manuscript, never in its text.
 const formats = {book:'book', story:'file-text', script:'clapperboard'} as const
-// Names of drawings in public/icons.svg. Backups hold them, so don't rename one.
-const icons = {feather:'Feather', 'mail-open':'Letter', heart:'Heart', key:'Key', skull:'Skull', ghost:'Ghost',
-  sword:'Sword', crown:'Crown', castle:'Castle', house:'House', map:'Map', compass:'Compass',
-  ship:'Ship', rocket:'Rocket', mountain:'Mountain', 'tree-pine':'Tree', sheep:'Sheep', bird:'Bird',
-  cat:'Cat', moon:'Moon', flame:'Flame', music:'Music', hourglass:'Hourglass'} as const
-
-export const projectIcon = ({kind, icon}: Pick<Project, 'kind' | 'icon'>) =>
-  icon !== undefined && Object.hasOwn(icons, icon) ? icon : formats[kind]
-
-export function iconChoices(project: Project) {
-  const current = projectIcon(project), standard = formats[project.kind]
-  return '<div class="icon-grid" role="group" aria-label="Icon">' + [[standard, 'Standard'], ...Object.entries(icons)].map(([name = '', label]) =>
-    `<button type="button" data-action="set-icon" data-icon="${name === standard ? '' : name}" aria-label="${label}" title="${label}" aria-pressed="${name === current}"${name === current ? ' autofocus' : ''}>${icon(name)}</button>`).join('') + '</div>'
-}
+export const standardIcon = ({kind}: Pick<Project, 'kind'>) => formats[kind]
+export const knownIcon = (name: string | undefined) => name !== undefined && (sharedDrawings.has(name) || laterDrawings.has(name))
+// A name from a later version shows the standard icon.
+export const projectIcon = ({kind, icon}: Pick<Project, 'kind' | 'icon'>) => icon !== undefined && knownIcon(icon) ? icon : formats[kind]
 
 const marks = [['', 'As typed', 'As typed'], [asterisks, '* * *', 'Asterisks'], ['⁂', '⁂', 'Asterism'], ['❧', '❧', 'Leaf'], ['🐑', '🐑', 'Sheep'],
   ['blank', 'Blank space', 'Blank space']] as const

@@ -1069,8 +1069,17 @@ def stored_draft(raw):
         return day_draft_data(draft)
 
 
-def saved_version(document):
-    document["updatedAt"] = int(time.time() * 1000)
+def only_look(before, after):
+    # Choosing an icon or a scene break is not writing. The manuscript keeps
+    # its date and its place in the Library.
+    def writing(project):
+        chapters = [[c["id"], c["title"], c["text"]] for c in project["chapters"]]
+        return chapters, [project.get(k) for k in ("title", "kind", "archived", "target", "cast")]
+    return project_look(before) != project_look(after) and writing(before) == writing(after)
+
+
+def saved_version(document, updated=None):
+    document["updatedAt"] = int(time.time() * 1000) if updated is None else updated
     document["revision"] = integer(document["revision"] + 1, MAX_REVISION)
     return dumps(document)
 
@@ -2133,11 +2142,12 @@ class Journal:
             notice = self.snapshot(db)
             changed = settle_save(db, activity, previous, project, current, repaired)
             backfilled = current and self.backfill(db, current, project, activity and activity["date"])
+            updated = current["updatedAt"] if current and not activity and only_look(current, project) else None
             if current:
                 texts = {c["id"]: c["text"] for c in project["chapters"]}
                 keep = replace or any(large_cut(c["text"], texts.get(c["id"], ""), 999) for c in current["chapters"])
                 self.archive(db, project_id, current["revision"], row[0], project=True, keep=keep)
-            db.execute("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", (project_id, saved_version(project)))
+            db.execute("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", (project_id, saved_version(project, updated)))
             if activity:
                 self.write_entry(db, activity, previous)
                 if not previous or "survivors" not in previous:

@@ -1673,14 +1673,20 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       paint(only, lines[head] ?? '', head)
       return setEmpty()
     }
+    const selection = document.activeElement === el ? document.getSelection() : null
     // Don't look up each line by number. After a removal the browser counts
     // the children again from the top.
     let div = el.children[head] ?? null
     for (let i = head; div && i < old.length - tail; i++) {
-      const next = div.nextElementSibling
-      active.delete(div)
-      div.remove()
-      div = next
+      const line = div
+      div = line.nextElementSibling
+      active.delete(line)
+      // Once its line is gone, the selection counts the lines above it instead.
+      // WebKit then counts them again for each line of the chapter it styles.
+      // Every caller selects anew, so take the selection out of the line first.
+      if (inside(selection) && [selection.anchorNode, selection.focusNode].some(node => node === el || line.contains(node)))
+        selection.removeAllRanges()
+      line.remove()
     }
     el.insertBefore(lineFragment(head, lines.length - tail), el.children[head] || null)
     setEmpty()

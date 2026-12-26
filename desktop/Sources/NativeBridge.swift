@@ -11,6 +11,7 @@ enum NativeRequest: Equatable {
     case start(String), stop(String)
     case spelling([String])
     case misspelling(String, NSRange)
+    case closeness(String, [String])
 
     init?(_ body: Any) {
         guard let data = body as? [String: Any], let action = data["action"] as? String else { return nil }
@@ -55,6 +56,11 @@ enum NativeRequest: Equatable {
             guard let text = data["text"] as? String, let at = integer("at", 0...4000),
                   let length = integer("length", 0...4000) else { return nil }
             self = .misspelling(text, NSRange(location: at, length: length))
+        case "closeness":
+            guard let text = data["text"] as? String, text.utf16.count <= 100,
+                  let words = data["words"] as? [String], words.count <= 20_000,
+                  words.allSatisfy({ $0.utf16.count <= 100 }) else { return nil }
+            self = .closeness(text, words)
         default: return nil
         }
     }
@@ -237,6 +243,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         case .misspelling(let text, let range):
             spelling.mark(text, range)
             replyHandler(true, nil)
+        case .closeness(let text, let words):
+            Task { replyHandler(await Closeness.shared.measure(text, words), nil) }
         case .stop(let id):
             if id == dictation?.id { dictation?.stop() }
             replyHandler(true, nil)

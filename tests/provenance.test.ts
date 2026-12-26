@@ -218,7 +218,8 @@ test('Salmon loses deleted split writing even when the new chapter gains 500 oth
 })
 
 test('passing over imported text finds the same credit as looking at each of its words', () => {
-  const lines = ['Rain fell.', 'well-known', 'don’t', 'שלום 🌙', '', '1887', 'e\u0301t\u00e9 x'], ids = Array.from({length:5}, () => crypto.randomUUID())
+  const lines = ['Rain fell.', 'well-known', 'don’t', 'שלום 🌙', '', '1887', 'e\u0301t\u00e9 x', '“*Come* here,” she **said**.', 'un*believ*able', '> *quoted*', 'A &amp; B', '***',
+    '| a *b* | c |\n|---|---|\n| d | e |', '- `one`'], ids = Array.from({length:5}, () => crypto.randomUUID())
   let seed = 5
   const random = (n: number) => (seed = seed * 48271 % 2147483647) % n
   for (let i = 0; i < 400; i++) {
@@ -232,9 +233,8 @@ test('passing over imported text finds the same credit as looking at each of its
       } else origins.push([at, end, 'pasted'])
       at = end
     }
-    // One styled word at the end makes the prose differ from its source.
-    const styled = text + '\n\n*x*', length = text.length
-    const plain = projected({text, origins, ids:runIds}, tuesday)
-    assert.deepEqual(plain, projected({text:styled, origins:[...origins, [length, styled.length, 'pasted']], ids:runIds}, tuesday), text)
+    // Pasted text with a date earns nothing either, but isn't passed over.
+    const slow = origins.map((run): OriginRun => run[3] ? run : [run[0], run[1], 'pasted', monday])
+    assert.deepEqual(projected({text, origins, ids:runIds}, tuesday), projected({text, origins:slow, ids:runIds}, tuesday), text)
   }
 })
