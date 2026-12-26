@@ -161,9 +161,11 @@ There are six page sizes. Wordhoard hyphenates and justifies the lines, and the 
 
 ## Privacy and backups
 
-There’s no account, and there are no ads or tracking. You can write offline. Your writing stays on your Mac, where I can’t see it.
+There’s no Wordhoard account, and there are no ads or tracking. You can write offline. Your writing is on your Mac, and I can’t see it.
 
-It’s in one SQLite file in your Mac’s Library folder, with up to 14 daily backups next to it. **Settings → Full backup** saves a copy to Downloads, earlier versions included. Keep that one on another disk.
+Your Macs can share one journal and the same manuscripts through your own iCloud account. The iPhone and iPad app isn’t out yet, and it will sync too. Turn on **Settings → Sync with iCloud** on each device, with the same Apple Account. Macs need Wordhoard 1.1.0 or later. Sync is off until you do, and Wordhoard saves a full copy on your Mac before it sends anything. The [guide](https://wordhoard.simonilincev.com/guide#sync) has the steps, and [Privacy](https://wordhoard.simonilincev.com/privacy#sync) says what Apple can see.
+
+The journal is one SQLite file in your Mac’s Library folder, with up to 14 daily backups next to it. **Settings → Full backup** saves a copy to Downloads, earlier versions included. Keep that one on another disk.
 
 You can lock the window with Touch ID or your Mac password. That doesn’t encrypt the files, and a full backup can contain text you’ve deleted. Turn on FileVault if you want the disk encrypted.
 
@@ -181,7 +183,7 @@ If something breaks, or your Word draft comes in looking odd, please [open an is
 
 The editor is strict TypeScript without a framework. The Mac app is Swift and AppKit. It shows the editor in a `WKWebView` and keeps the writing in SQLite. You need macOS 14 or later, Xcode 26 or later and Node.js 24.
 
-A build of your own opens the same journal as the app you downloaded. `WORDS_HOME` gives it a different folder, so use that while you experiment.
+If you build Wordhoard yourself, it has no iCloud sync. Your build opens the same journal as the app you downloaded. `WORDS_HOME` gives it a different folder, so use that while you experiment.
 
 ```sh
 npm ci

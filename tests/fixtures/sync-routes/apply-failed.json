@@ -1,0 +1,22 @@
+{
+  "reply": {
+    "body": {
+      "error": "The writing changed while it was being combined.",
+      "stale": true
+    },
+    "status": 409
+  },
+  "request": {
+    "body": {
+      "failed": [
+        "day.2027-01-10"
+      ],
+      "id": "hash-16",
+      "names": [
+        "day.2027-01-10"
+      ]
+    },
+    "method": "PUT",
+    "path": "/api/sync/apply"
+  }
+}

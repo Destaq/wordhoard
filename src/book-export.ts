@@ -3,7 +3,8 @@ import type { Manuscript } from './manuscript.ts'
 import type { PageLayout, SizeName } from './pdf-pages.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
-import { $, btn, dialogId, download, escape as esc, icon, modal, popup, read, remember, tell } from './ui.ts'
+import { host } from './host.ts'
+import { $, btn, dialogId, download, escape as esc, icon, modal, popup, read, remember, tell, whenSaved } from './ui.ts'
 
 // The PDF and ePub choices in the Export window. The typesetting code loads
 // only when someone picks one.
@@ -57,6 +58,8 @@ export async function bookForm(format: Format, source: Source) {
   if (owner !== dialogId) return
   const choice = saved(source.author), region = regions()
   const wanted = source.script ? choice.paper ?? paperFor(region) : choice.size ?? paperbackFor(region)
+  // On a phone, focus would raise the keyboard over a form that is ready.
+  const ios = host.platform === 'ios', focus = ios ? '' : ' autofocus'
   const names = (Object.keys(sizes) as SizeName[]).filter(name => !source.script || name === 'letter' || name === 'a4')
   const size = names.find(name => name === wanted) ?? names[0]!
   const work = source.manuscript, pages = format === 'pdf' && !source.script ? {
@@ -66,11 +69,11 @@ export async function bookForm(format: Format, source: Source) {
   popup(format === 'pdf' ? 'Save as PDF' : 'Save as e-book', `<form id="book-export">
     <p class="export-title">${esc(source.title)}</p>
     <div class="submission-fields">
-      ${format === 'pdf' ? `<label class="address">Page size<select name="size" autofocus>${names.map(name =>
+      ${format === 'pdf' ? `<label class="address">Page size<select name="size"${focus}>${names.map(name =>
         `<option value="${name}"${name === size ? ' selected' : ''}>${sizes[name].label}</option>`).join('')}</select></label>` : ''}
       ${format === 'pdf' && !source.script ? `<label>Text size<select name="large"><option value="">Regular</option>
         <option value="1"${choice.large ? ' selected' : ''}>Large</option></select></label>` : ''}
-      <label${format === 'epub' || source.script ? ' class="address"' : ''}>Author <small>(optional)</small><input name="author" autocomplete="name" value="${esc(choice.author)}"${format === 'epub' ? ' autofocus' : ''}></label>
+      <label${format === 'epub' || source.script ? ' class="address"' : ''}>Author <small>(optional)</small><input name="author" autocomplete="name" value="${esc(choice.author)}"${format === 'epub' ? focus : ''}></label>
     </div>
     ${pages ? layoutFields(pages) : `<p class="hint">${format === 'epub' ? 'An e-reader sets the typeface, text size and margins.' :
       'Set in 12 pt Courier Prime with standard screenplay margins.'}</p>`}
@@ -86,7 +89,8 @@ export async function bookForm(format: Format, source: Source) {
     if (readPages && !layout) return
     const data = new FormData(form), text = (key: string) => String(data.get(key) ?? '').trim()
     const author = text('author'), picked = names.find(name => name === text('size')), large = !!text('large')
-    remember('book-export', {...choice, author, ...(picked && (source.script ? {paper:picked} : {size:picked, large, layout}))})
+    const keep = () => { remember('book-export', {...choice, author, ...(picked && (source.script ? {paper:picked} : {size:picked, large, layout}))}) }
+    if (!ios) keep()
     const label = button.textContent
     button.disabled = true
     button.textContent = 'Working…'
@@ -98,6 +102,7 @@ export async function bookForm(format: Format, source: Source) {
       // Closing the window cancels the export.
       if (current !== dialogId || !modal.open) return
       download(source.title + '.' + format, new Blob([done.file], {type:format === 'pdf' ? 'application/pdf' : 'application/epub+zip'}))
+      if (ios) whenSaved(keep)
       modal.close()
       if (done.missing) tell('Some characters aren’t in the book’s typeface and couldn’t be drawn.', 6000)
     } catch (reason) {

@@ -2,6 +2,8 @@ import { unitOf } from './scenes.ts'
 import type { Editor } from './editor.ts'
 import type { Chapter, Project } from './types.ts'
 import { $, escape, icon, modal, popup, tell } from './ui.ts'
+import { host } from './host.ts'
+import { asTyped, leaveWriting, returnToWriting } from './glass.ts'
 import { number, plural } from './journal.ts'
 import { searchText } from './search-text.ts'
 import { clearMatch, markMatches, readerRange } from './highlight.ts'
@@ -132,29 +134,39 @@ export function openPastFind(source: string, reveal: Reveal, drafts?: () => Read
   show(source, reveal, false, undefined, drafts)
 }
 
+const atBottom = ({top, bottom}: DOMRect) => top > window.innerHeight - bottom
+// Where a bar at the bottom starts to cover the text.
+export function findEdge() {
+  const box = document.querySelector('#document-find')?.getBoundingClientRect()
+  return box && atBottom(box) ? box.top : window.innerHeight
+}
 function show(source: string, reveal: Reveal, replacing: boolean, writer?: Writer, drafts?: () => ReaderDraft[]) {
   // A word can still be in another scene of the same page.
   const none = writer?.project && writer.project.chapters.length > 1 ? 'None in this ' + unitOf(writer.project) : 'No matches'
   const editor = writer?.editor, whole = writer?.project ? 'manuscript' : 'journal'
+  leaveWriting()
   const bar = document.createElement('section')
   bar.id = 'document-find'
   bar.setAttribute('role', 'search')
   bar.setAttribute('aria-label', 'Find in this document')
+  // An iPhone or iPad shows one row, with the rest behind a button.
+  const compact = host.platform === 'ios'
   bar.innerHTML = `<div class="find-term">
-      <input id="find-query" aria-label="Find" placeholder="Find" autocomplete="off" spellcheck="false" maxlength="4096">
+      <input id="find-query" aria-label="Find" placeholder="Find" autocomplete="off" spellcheck="false" maxlength="4096"${asTyped}>
       <span id="find-count" role="status"></span>
       <button type="button" class="ib" id="find-prev" aria-label="Previous match" title="Previous match (Shift + Enter)">${icon('arrow-up')}</button>
       <button type="button" class="ib" id="find-next" aria-label="Next match" title="Next match (Enter)">${icon('arrow-down')}</button>
+      ${compact ? `<button type="button" class="ib" id="find-toggle" aria-label="${editor ? 'Replace and options' : 'Options'}">${icon('chevron-down')}</button>` : ''}
     </div>
     <div class="find-options">
       <label><input type="checkbox" id="find-case">Match case</label>
       <label><input type="checkbox" id="find-word">Whole word</label>
-      <span><button type="button" class="text-btn" id="find-all" data-action="search-all" title="Search the whole ${whole} (${appleKeyboard() ? '⌘' : 'Ctrl'} Shift F)">Search ${whole}</button>
-      <button type="button" class="text-btn" id="find-toggle" aria-controls="find-replace" ${editor ? '' : 'hidden'}>Replace ${icon('chevron-down')}</button></span>
+      <span><button type="button" class="text-btn" id="find-all" data-action="search-all" title="Search the whole ${whole}${compact ? '' : ` (${appleKeyboard() ? '⌘' : 'Ctrl'} Shift F)`}">Search ${whole}</button>
+      ${compact ? '' : `<button type="button" class="text-btn" id="find-toggle" aria-controls="find-replace" ${editor ? '' : 'hidden'}>Replace ${icon('chevron-down')}</button>`}</span>
     </div>
     <button type="button" class="ib" id="find-close" aria-label="Close find" title="Close find (Esc)">${icon('x')}</button>
     <div id="find-replace" hidden>
-      <input id="find-with" aria-label="Replace with" placeholder="Replace with" autocomplete="off" spellcheck="false">
+      <input id="find-with" aria-label="Replace with" placeholder="Replace with" autocomplete="off" spellcheck="false"${asTyped}>
       <button type="button" class="btn" id="replace-one">Replace</button>
       <button type="button" class="btn" id="replace-all">Replace all</button>
       <button type="button" class="text-btn" id="replace-book" ${writer?.project ? '' : 'hidden'}>Preview in manuscript…</button>
@@ -197,7 +209,14 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     if (scroll) writing = false
     if (editor && match && scroll) {
       const rect = editor.caretRect(match.start)
-      const top = bar.getBoundingClientRect().bottom + 10, bottom = window.innerHeight - $('#dock').offsetHeight - 12
+      const box = bar.getBoundingClientRect()
+      // On a phone the bar sits just above the keyboard.
+      if (atBottom(box)) {
+        const top = (document.querySelector('.project-top')?.getBoundingClientRect().bottom ?? 0) + 10, bottom = box.top - 12
+        if (rect.top < top || rect.bottom > bottom) window.scrollBy(0, (rect.top + rect.bottom - top - bottom) / 2)
+        return
+      }
+      const top = box.bottom + 10, bottom = window.innerHeight - $('#dock').offsetHeight - 12
       if (rect.top < top || rect.bottom > bottom) window.scrollBy(0, rect.top - (bar.offsetHeight + bottom) / 2)
       writer?.actions.found?.(match.start)
     }
@@ -229,17 +248,29 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     display()
   }
   function toggleReplace(show: boolean) {
-    panel.hidden = !show
+    panel.hidden = !show || compact && !editor
+    if (compact) $('.find-options', bar).hidden = !show
     toggle.setAttribute('aria-expanded', String(show))
   }
   function focus(show: boolean) {
-    toggleReplace(show || !panel.hidden)
+    toggleReplace(show || toggle.getAttribute('aria-expanded') === 'true')
     syncView()
     const selection = editor && selectedProse(editor, view, query.maxLength)
     if (selection) query.value = selection
     query.focus()
     query.select()
     refresh()
+  }
+  // The keyboard moves a phone's bar up over the page. The Mac's stays put.
+  // A closing keyboard covers nothing, and a writer who has gone back to the
+  // text needs to see that line instead.
+  let width = window.innerWidth, height = window.innerHeight
+  function resized() {
+    if (!bar.isConnected) return window.removeEventListener('resize', resized)
+    const less = window.innerHeight < height || window.innerWidth !== width
+    width = window.innerWidth
+    height = window.innerHeight
+    if (less && bar.contains(document.activeElement) && atBottom(bar.getBoundingClientRect())) display()
   }
   function dismiss() {
     const match = !writing && matches[index]
@@ -251,7 +282,8 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     // and the next key would replace it. WebKit scrolls to the caret it finds
     // on focus, so put it there first.
     if (editor && match && editor.value === source) editor.setSelectionRange(match.end)
-    destination.focus({preventScroll:true})
+    if (editor) returnToWriting(editor)
+    else destination.focus({preventScroll:true})
   }
   async function replace(every: boolean) {
     const match = matches[index]
@@ -307,6 +339,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
   document.addEventListener('keydown', escapeKey, true)
   editor?.addEventListener('focus', wrote)
   editor?.addEventListener('input', edited)
+  window.addEventListener('resize', resized)
   query.oninput = () => refresh()
   input('#find-case').onchange = input('#find-word').onchange = () => refresh()
   prev.onclick = () => move(-1)

@@ -70,6 +70,21 @@ test('typing narrows the icons and Return takes the first', () => {
   assert.equal(clicks, 0, 'Return in an empty search chooses nothing')
 })
 
+test('Return puts the keyboard on the screen away and chooses nothing', () => {
+  open()
+  type('ghost')
+  document.documentElement.dataset.keyboard = 'up'
+  let clicks = 0
+  const count = () => clicks++
+  modal.addEventListener('click', count)
+  assert.ok(press('Enter'))
+  modal.removeEventListener('click', count)
+  delete document.documentElement.dataset.keyboard
+  assert.equal(clicks, 0)
+  assert.ok(document.activeElement !== field())
+  assert.equal(names()[0], 'ghost', 'what was found stays')
+})
+
 test('arrow keys move between the search and the icons', () => {
   open()
   press('ArrowDown')

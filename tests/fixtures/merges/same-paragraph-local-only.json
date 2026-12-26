@@ -1,0 +1,8 @@
+{
+  "about": "The version from the cloud is missing.",
+  "base": "The train was late.",
+  "cloud": "The night train was late.",
+  "local": "The train never came.",
+  "result": "The train never came.",
+  "ok": false
+}

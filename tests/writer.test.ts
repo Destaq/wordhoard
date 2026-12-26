@@ -195,7 +195,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
         if(state.reject){state.rejected++;return Response.json({error:'Rejected'}, {status:400})}
         state.writes.push(String(init.body))
         await state.pause
-        const {checkGoal,saveId,...data}:(ProjectUpdate|Entry)&{checkGoal?:boolean,saveId?:string}=JSON.parse(String(init.body))
+        const {checkGoal,saveId,keepPrevious,...data}:(ProjectUpdate|Entry)&{checkGoal?:boolean,saveId?:string,keepPrevious?:boolean}=JSON.parse(String(init.body))
         const activity='chapters' in data?data.activity:data
         if(checkGoal && activity && !days.has(activity.date) && activity.goal!==state.goal)
           return Response.json({goal:state.goal},{status:412})
@@ -594,7 +594,7 @@ test('a launch broadcast recovers the same tab and a backup includes writing sav
   assert.match(w.status.innerHTML,/Double-click Open Wordhoard\.command for a fresh link\./)
   renew()
   await tick()
-  assert.equal(w.editor,ed)
+  assert.ok(w.editor === ed)
   assert.equal(modal.open,false)
   assert.equal(w.days.get(w.day.date)?.text,w.day.text+' Still here.')
   await w.click('settings')
@@ -665,7 +665,7 @@ test('a launch for a different journal keeps the pending draft until the origina
   w.state.journalId=journalId
   w.restart()()
   await tick()
-  assert.equal(w.editor,original)
+  assert.ok(w.editor === original)
   assert.equal(w.store.dirty(),false)
   assert.equal(w.days.get(w.day.date)?.text,original.value)
 })
@@ -717,7 +717,7 @@ for(const offline of [false,true]){
       w.state.offline=false
       await w.click('retry')
     }
-    assert.equal(w.editor,original)
+    assert.ok(w.editor === original)
     assert.ok(modal.open)
     assert.equal(original.selectionStart,1)
     assert.equal(original.selectionEnd,7)
@@ -974,7 +974,7 @@ test('a failed or expired version can be rechecked without replacing the editor'
   await w.click('versions')
   await w.click('version',{i:'1'})
   assert.match(modal.innerHTML,/Restore this version/)
-  assert.equal(w.editor,original)
+  assert.ok(w.editor === original)
 })
 
 test('failed changes leave the writer attached to the displayed document',async t=>{
@@ -1024,7 +1024,7 @@ test('failed changes leave the writer attached to the displayed document',async 
     assert.deepEqual(current,before,action)
     assert.equal(store.projects.get(book.id),current)
     assert.equal(store.dirty(),false)
-    assert.equal(w.editor,original)
+    assert.ok(w.editor === original)
     modal.close()
     state.reject=false
     type(w.editor,'!')
@@ -1444,7 +1444,7 @@ test('an offline split keeps the displayed chapter intact until a successful ret
   await submit('split')
   assert.equal(store.dirty(),true)
   assert.deepEqual(store.projects.get(book.id),saved)
-  assert.equal(w.editor,original)
+  assert.ok(w.editor === original)
   const cancel=new Event('cancel',{cancelable:true})
   modal.dispatchEvent(cancel)
   assert.equal(cancel.defaultPrevented,true)
@@ -1800,7 +1800,7 @@ test('a split on a blank day is visible, and a journal import can fill that day'
   assert.match(w.progress.innerHTML,/60 words and no date in its name[^]*data-action="import-draft"[^]*data-action="do-import"/)
   w.file.files=[new File([text],w.day.date+'.md')]
   await w.file.onchange()
-  assert.match(w.progress.innerHTML,/1 journal day \([^]*Already in your Library · 0/)
+  assert.match(w.progress.innerHTML,/1 journal day \([^]* and 0 projects\.<\/p><button/)
   w.file.files=[new File([text],'draft.md')]
   await w.file.onchange()
   await w.click('do-import')
@@ -1875,7 +1875,7 @@ test('a blank journal can receive a backup with manuscript activity alone',async
   await w.click('import')
   w.file.files=[new File([JSON.stringify({entries:[activity]})],'backup.json')]
   await w.file.onchange()
-  assert.match(w.progress.innerHTML,/Already in your Library · 0/)
+  assert.match(w.progress.innerHTML,/and 0 projects\.<\/p><button/)
   await w.click('do-import')
   assert.match(w.status.innerHTML,/1 item matched on disk/)
   assert.equal(w.store.entryFor().completedAt,123)

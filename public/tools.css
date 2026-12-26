@@ -47,7 +47,7 @@
   color: var(--muted);
   font: 500 .8125rem/1.25 var(--sans);
 }
-.tool-chip:hover { background: var(--faint); }
+@media(hover:hover){.tool-chip:hover{background: var(--faint);}}
 .tool-chip[aria-pressed=true] {
   color: var(--accent);
   background: var(--soft);
@@ -105,10 +105,8 @@
   font: 500 1rem/1.4 var(--sans);
   text-align: left;
 }
-.tool-tracks button:hover, .tool-tracks [aria-pressed=true] {
-  color: var(--accent);
-  background: var(--soft);
-}
+.tool-tracks [aria-pressed=true]{color: var(--accent); background: var(--soft);}
+@media(hover:hover){.tool-tracks button:hover{color: var(--accent); background: var(--soft);}}
 .tool-tracks button > .icon { width: 1.3rem; height: 1.3rem; }
 .tool-play { display: inline-flex; margin-left: auto; }
 .tool-play .icon { height: 1rem; width: 1rem; fill: currentColor; }

@@ -1,0 +1,8 @@
+{
+  "about": "CRLF is a break like any other.",
+  "base": "One.\r\n\r\nTwo.",
+  "cloud": "One.\r\n\r\nTwo.\r\nThree.",
+  "local": "One.\r\n\r\nTwo, changed.",
+  "result": "One.\r\n\r\nTwo, changed.\r\nThree.",
+  "ok": true
+}

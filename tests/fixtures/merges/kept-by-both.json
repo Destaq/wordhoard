@@ -1,0 +1,8 @@
+{
+  "about": "A line nobody removed is missing.",
+  "base": "One.\nTwo.",
+  "cloud": "One.\nTwo.\nThree.",
+  "local": "One.\nTwo.\nFour.",
+  "result": "One.\nThree.\nFour.",
+  "ok": false
+}

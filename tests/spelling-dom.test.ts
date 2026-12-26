@@ -68,7 +68,7 @@ test('text already on the page is marked without the caret, the focus or an edit
   spelling.show(true)
   await wait()
   assert.deepEqual(words(), ['hosue', 'wierd', 'wierd', 'wrogn'])
-  assert.notEqual(document.activeElement, editor)
+  assert.ok(document.activeElement !== editor)
   assert.deepEqual([selection?.anchorNode, selection?.anchorOffset], at)
   assert.equal(editor.value, 'A **wierd** night.\n\nThe hosue was wi*er*d.')
   // Changing the page brings new lines, and coming back the old ones.

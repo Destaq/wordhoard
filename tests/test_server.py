@@ -87,6 +87,113 @@ class StartupTest(unittest.TestCase):
             open_journal.assert_not_called()
 
 
+class WritingDayTest(unittest.TestCase):
+    """Move only the date. test_native_store crosses real time zones in both stores."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.journal = server.Journal(Path(folder.name) / "data")
+        local = patch.object(server, "local_date", lambda: self.today)
+        local.start()
+        self.addCleanup(local.stop)
+
+    def pages(self):
+        return {e["date"]: e for e in self.journal.read()["entries"]}
+
+    def write(self, day, words):
+        prior = self.pages().get(day)
+        text = " ".join(["rain"] * words)
+        key = PROJECT["id"][:-8] + day.replace("-", "")  # Each day has its own source of words.
+        status, page = self.journal.save(day, {
+            "text": text, "revision": prior["revision"] if prior else 0, "origins": [[0, len(text), "typed", day]],
+            "ids": {"0": [key, 0]}, "tokens": "0,4" + ",1,4" * (words - 1), "pageWords": words,
+            "live": {key: list(range(0, words * 5, 5))}, "peakWords": words})
+        self.assertEqual((status, page["text"]), (200, text))
+        return page["pageWords"] if "survivors" not in page else None
+
+    def rename(self):
+        books = self.journal.projects()["projects"]
+        chapters = [dict(c, frozen=0, origins=[], tokens="", text="") for c in PROJECT["chapters"]]
+        book = dict(PROJECT, title=self.today, frozen=0, chapters=chapters, revision=books[0]["revision"] if books else 0)
+        self.assertEqual(self.journal.save_project(PROJECT["id"], book)[0], 200)
+
+    def closed(self):
+        return {day for day, page in self.pages().items() if "survivors" in page}
+
+    def test_next_day(self):
+        for day, following in (("2026-12-31", "2027-01-01"), ("2028-02-28", "2028-02-29"), ("2027-02-28", "2027-03-01"),
+                               ("9999-12-31", "9999-12-31")):
+            self.assertEqual(server.next_day(day), following)
+
+    def test_flying_west_then_the_date_passing(self):
+        self.today = "2027-01-10"
+        self.write("2027-01-10", 1)
+        self.today = "2027-01-09"
+        self.rename()
+        self.assertEqual(self.write("2027-01-10", 2), 2)
+        self.today = "2027-01-10"
+        self.rename()
+        self.assertEqual(self.write("2027-01-10", 3), 3)
+        self.today = "2027-01-11"
+        self.rename()
+        self.assertEqual(self.closed(), {"2027-01-10"})
+
+    def test_clock_a_year_ahead_and_back(self):
+        self.today = "2027-01-10"
+        self.write("2027-01-10", 1)
+        self.today = "2028-01-10"
+        self.assertEqual(self.write("2028-01-10", 2), 2)
+        self.assertEqual(self.closed(), {"2027-01-10"})
+        self.today = "2027-01-11"
+        self.write("2027-01-11", 3)
+        self.rename()
+        self.assertEqual(self.write("2027-01-11", 4), 4)
+        self.today = "2027-01-12"
+        self.rename()
+        self.assertEqual(self.closed(), {"2027-01-10", "2027-01-11"})
+        self.assertEqual(self.pages()["2028-01-10"]["pageWords"], 2)
+
+    def test_a_book_keeps_words_from_a_wrong_clock_after_that_date_passes(self):
+        def book(revision, **page):
+            credit = dict(date="2027-01-20", words=3)
+            chapter = dict(PROJECT["chapters"][0], text="rain rain rain", frozen=0, written=3, tokens="0,4,1,4,1,4",
+                           origins=[[0, 14, "typed", "2027-01-20"]], ids={"0": [PROJECT["id"], 0]},
+                           credit=dict(credit, live={PROJECT["id"]: [0, 5, 10]}))
+            status, saved = self.journal.save_project(PROJECT["id"], dict(
+                PROJECT, title=self.today, frozen=0, written=3, chapters=[chapter], credit=credit, revision=revision, **page))
+            self.assertEqual((status, saved["written"]), (200, 3))
+
+        self.today = "2027-01-20"
+        book(0, activity=dict(date=self.today, text="", origins=[], tokens="", revision=0, peakWords=3,
+                              manuscripts={PROJECT["id"]: 3}, projectWords=3))
+        for revision, self.today in enumerate(("2027-01-10", "2027-01-19", "2027-01-20", "2027-01-21", "2027-02-01"), 1):
+            book(revision)
+
+    def test_only_a_used_page_for_tomorrow_counts(self):
+        self.today = "2027-01-10"
+        following = "2027-01-11"
+        self.write(self.today, 1)
+        self.assertEqual(self.journal.save(following, {"text": "", "revision": 0})[0], 200)
+        self.rename()
+        self.assertEqual(self.closed(), set())
+        self.assertEqual(self.journal.save(following, {"text": "", "title": "Landing", "revision": 1})[0], 200)
+        self.rename()
+        self.assertEqual(self.closed(), {"2027-01-10"})
+
+    def test_damaged_page_for_tomorrow_blocks_nothing(self):
+        self.today = "2027-01-10"
+        self.write(self.today, 1)
+        for body in ("[]", b'{"date":"2027-01-11","text":"\xff"}', '{"date":"2027-01-11","text":3}',
+                     '{"date":"2027-01-12","text":"Elsewhere"}'):
+            with self.subTest(body=body):
+                with closing(self.journal.connect()) as db, db:
+                    db.execute("INSERT OR REPLACE INTO entries VALUES ('2027-01-11',CAST(? AS TEXT))", (body,))
+                self.rename()
+                with closing(self.journal.connect()) as db, db:
+                    db.execute("DELETE FROM entries WHERE day='2027-01-11'")
+                self.assertEqual(self.closed(), set())
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

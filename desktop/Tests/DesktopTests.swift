@@ -7,7 +7,11 @@ struct DesktopTests {
     static func main() async throws {
         // Exercise both folder selection and opening the store under a temporary HOME.
         let args = CommandLine.arguments
-        if args.count == 3, args[1] == "--data-folder" {
+        // Where this program would sync, after a look at its signature. It asks iCloud nothing.
+        if args.count == 2, args[1] == "--icloud-place" {
+            return print(SyncBuild.place.map { "\($0.environment) \($0.zone)" } ?? "none")
+        }
+        if args.count >= 3, args[1] == "--data-folder" {
             var environment = ["HOME": args[2]]
             environment["WORDS_HOME"] = ProcessInfo.processInfo.environment["WORDS_HOME"]
             do {
@@ -21,14 +25,56 @@ struct DesktopTests {
             }
             return
         }
+        // Open a journal as an app whose files all live in one container.
+        if args.count == 4, args[1] == "--container" {
+            do {
+                let container = URL(filePath: args[2], directoryHint: .isDirectory)
+                let root = container.deletingLastPathComponent().deletingLastPathComponent().appending(component: "public")
+                let journal = try Journal(home: URL(filePath: args[3]), publicRoot: root, container: container)
+                let result: [Any] = try [journal.home.path, journal.settings()]
+                print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+            return
+        }
+        // The store of the iPhone and iPad app, which keeps what it imports.
+        if args.count == 3, args[1] == "--keep-originals" {
+            umask(0o077)
+            let home = URL(filePath: args[2])
+            let root = home.deletingLastPathComponent().appending(component: "public")
+            return try WebService(home: home, publicRoot: root, keepsOriginals: true).serveStdio()
+        }
+        // One device of the sync tests, with a clock and an iCloud of its own.
+        if args.count > 2, args[1] == "--serve-stdio" { return try await SyncDevice(args).serve() }
+        // The same with the runner of both apps, for a page that asks it by itself.
+        if args.count > 2, args[1] == "--serve-app" { return try await AppDevice(args).serve() }
+        // Only what these names contain, while working on it.
+        let only = args.dropFirst().first == "--only" ? Set(args.dropFirst(2)) : []
         let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let root = folder.appending(component: "public")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        if only.isEmpty { try await testApp(in: folder, root: root) }
+        func wants(_ name: String) -> Bool { only.isEmpty || only.contains(name) }
+        if wants("store") { try await testSyncStore(in: folder, root: root) }
+        if wants("loop") { try await testSyncLoop(in: folder, root: root) }
+        if wants("cloudkit") { try await testCloudKit(in: folder, root: root) }
+        if wants("runner") { try await testSyncRunner(in: folder, root: root) }
+        if wants("writer") { try testSyncWriter(in: folder, root: root) }
+        print("Desktop tests passed" + (only.isEmpty ? "" : ": " + only.sorted().joined(separator: ", ")))
+    }
+
+    @MainActor
+    private static func testApp(in folder: URL, root: URL) async throws {
         testQuit()
         try testDownloads(in: folder)
         testExternalLinks()
         try testUpdates(in: folder)
         testNativeRequests()
+        testClock()
         testQuotes(in: folder)
         await testSpelling()
         await testCloseness()
@@ -39,18 +85,19 @@ struct DesktopTests {
         try await testReminderCancellation()
         try await testDictation()
         testPrivacyLock()
-        let root = folder.appending(component: "public")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        try await testRecoveryFiles(in: folder)
         let home = folder.appending(component: "data")
         let service = try WebService(home: home, publicRoot: root)
         try testPrivacy(in: folder, root: root)
+        try testWritingDay(in: folder, root: root)
         try testSQLiteText(in: folder.appending(component: "damaged"), root: root)
         try testJournal(service.journal, home: home)
         try testUpdateCopy(service.journal, home: home)
         try testBackupReadback(service.journal)
+        try testBackupWithoutRoom(service.journal)
         try testAssets(service)
         try await testRequests(service)
-        print("Desktop tests passed")
+        testWebConfiguration(service)
     }
 
     static func testExternalLinks() {
@@ -221,6 +268,31 @@ struct DesktopTests {
         precondition(remaining.isEmpty)
     }
 
+    // A save still counts when only the daily copy has no room.
+    static func testBackupWithoutRoom(_ journal: Journal) throws {
+        let folder = journal.home.appending(component: "no-room")
+        let db = try SQLite(journal.home.appending(component: "journal.sqlite3").path)
+        let deeper = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                             userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        for error in [CocoaError(.fileWriteOutOfSpace) as any Error, POSIXError(.EDQUOT), deeper] {
+            let backups = Backups()
+            for _ in 1...2 { // The second is refused without another try.
+                do {
+                    _ = try backups.publish(db, in: folder, day: "2024-02-29", protected: []) { throw error }
+                    preconditionFailure("Published a copy without room")
+                } catch let full as Backups.Full { precondition(full.warning.contains("Your writing is still saved")) }
+            }
+        }
+        // Any other failure still stops the save.
+        do {
+            _ = try Backups().publish(db, in: folder, day: "2024-02-29", protected: []) { throw POSIXError(.EACCES) }
+            preconditionFailure("Hid a failed backup")
+        } catch is POSIXError {}
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(left.isEmpty)
+        try FileManager.default.removeItem(at: folder)
+    }
+
     static func testAssets(_ service: WebService) throws {
         let root = service.publicRoot
         try Data("The desk".utf8).write(to: root.appending(component: "index.html"))
@@ -271,6 +343,22 @@ struct DesktopTests {
                      "/sounds%2f..%2f.private", "/sounds/../index.html", "/api/other"] {
             precondition(get(path).status == 404, "Exposed \(path)")
         }
+    }
+
+    // The iOS app builds its own WKWebView subclass from this configuration.
+    @MainActor
+    static func testWebConfiguration(_ service: WebService) {
+        let custom = WKWebViewConfiguration()
+        custom.applicationNameForUserAgent = "Host"
+        configureWebView(custom, service: service, url: SchemeHandler.url, offscreen: true)
+        precondition(custom.urlSchemeHandler(forURLScheme: "wordhoard") is SchemeHandler)
+        precondition(custom.applicationNameForUserAgent == "Host" && !custom.websiteDataStore.isPersistent)
+        precondition(custom.mediaTypesRequiringUserActionForPlayback.isEmpty)
+
+        let loopback = WKWebViewConfiguration()
+        configureWebView(loopback, service: service, url: Loopback.url, offscreen: true)
+        precondition(loopback.urlSchemeHandler(forURLScheme: "wordhoard") == nil)
+        precondition(loopback.applicationNameForUserAgent == "Wordhoard")
     }
 
     static func testRequests(_ service: WebService) async throws {

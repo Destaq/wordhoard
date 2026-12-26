@@ -1,0 +1,26 @@
+{
+  "name": "day.2027-01-05",
+  "about": "One code point per accented letter.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "Caf\u00e9 in M\u00e1laga.",
+    "origins": [
+      [
+        0,
+        15,
+        "typed",
+        "2027-01-05"
+      ]
+    ],
+    "ids": {
+      "0": [
+        "aaaaaaaa-1111-4aaa-8aaa-000000000001",
+        0
+      ]
+    }
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"ids\":{\"0\":[\"aaaaaaaa-1111-4aaa-8aaa-000000000001\",0]},\"origins\":[[0,15,\"typed\",\"2027-01-05\"]],\"text\":\"Caf\u00e9 in M\u00e1laga.\"}",
+  "hash": "0c99892283a46636132415f3b6fe04e7",
+  "textHash": "29998637b031a050e68fbf83e80fc0c0"
+}

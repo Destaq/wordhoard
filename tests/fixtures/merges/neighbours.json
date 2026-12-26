@@ -1,0 +1,8 @@
+{
+  "about": "Example C.",
+  "base": "P\nQ",
+  "cloud": "P two\nQ",
+  "local": "P\nQ two",
+  "result": "P two\nQ two",
+  "ok": true
+}

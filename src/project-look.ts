@@ -11,7 +11,7 @@ export const knownIcon = (name: string | undefined) => name !== undefined && (sh
 // A name from a later version shows the standard icon.
 export const projectIcon = ({kind, icon}: Pick<Project, 'kind' | 'icon'>) => icon !== undefined && knownIcon(icon) ? icon : formats[kind]
 
-const marks = [['', 'As typed', 'As typed'], [asterisks, '* * *', 'Asterisks'], ['⁂', '⁂', 'Asterism'], ['❧', '❧', 'Leaf'], ['🐑', '🐑', 'Sheep'],
+const marks = [['', 'As typed', 'As typed'], [asterisks, '* * *', 'Asterisks'], ['⁂', '⁂', 'Asterism'], ['❧', '❧', 'Leaf'],
   ['blank', 'Blank space', 'Blank space']] as const
 const graphemes = new Intl.Segmenter(undefined, {granularity:'grapheme'})
 

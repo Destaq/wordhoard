@@ -1,0 +1,8 @@
+{
+  "about": "Both sides still have the line, and it is gone.",
+  "base": "He knocked.\nCome in.\nNobody moved.\nCome in.\nThe door opened.",
+  "cloud": "He knocked.\nNobody moved.\nCome in.\nThe door opened.",
+  "local": "He knocked.\nCome in.\nNobody moved.\nThe door opened.",
+  "result": "He knocked.\nNobody moved.\nThe door opened.",
+  "ok": false
+}

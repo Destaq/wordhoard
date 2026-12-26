@@ -2,6 +2,7 @@ import {number} from './journal.ts'
 import {chapterName} from './scenes.ts'
 import type {CraftStats} from './craftstats.ts'
 import type {Project} from './types.ts'
+import {valueHint} from './chart-values.ts'
 
 type Helpers = Pick<typeof import('./insights.ts'),'fold'|'esc'|'note'|'decimal'>
 type Row = CraftStats['rows'][number] & {title: string, index: number, id: string, text: string}
@@ -30,7 +31,7 @@ function pointOfView(rows: Row[], unit: string, {fold,esc,note}: Helpers) {
   const leaders=[...names].sort((a,b)=>b[1]-a[1]).map(([name,n])=>esc(name)+' in '+number(n))
   return fold('Point of view',summary,
     note(`Pronouns outside quotes suggest the point of view. Each ${unit.toLowerCase()} also shows the name that comes up most often in the narration. A dash marks a tie or no match.`)+
-    `<ol class="craft-pov" role="list" aria-label="Likely point of view by ${unit.toLowerCase()}">${strip}</ol>`+
+    `<ol class="craft-pov" role="list" aria-label="Likely point of view by ${unit.toLowerCase()}">${strip}</ol>${valueHint('Tap one for its title.')}`+
     (leaders.length && rows.length>1?note('Most mentioned by '+unit.toLowerCase()+' · '+leaders.join(', ')+'.'):''))
 }
 

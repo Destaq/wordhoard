@@ -1,0 +1,11 @@
+{
+  "name": "badges",
+  "body": {
+    "earned": {
+      "streak-3": "2027-01-07",
+      "first": "2027-01-05"
+    }
+  },
+  "canonical": "{\"earned\":{\"first\":\"2027-01-05\",\"streak-3\":\"2027-01-07\"}}",
+  "hash": "ba61e942f725142aca6affa846eb5226"
+}

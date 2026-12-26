@@ -100,21 +100,81 @@ enum DataFolder {
         file.st_dev == other?.st_dev && file.st_ino == other?.st_ino
     }
 
+    // An iOS app may not be able to inspect the folders above its container.
+    #if os(iOS)
+    static let container: URL? = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)
+    #else
+    static let container: URL? = nil
+    #endif
+
     // Compare the resolved directory and its ancestors by filesystem identity.
-    static func contains(_ root: URL, directory: URL) throws -> Bool {
+    // Stop at the app container, which never sits inside the page's files.
+    static func contains(_ root: URL, directory: URL, container: URL? = Self.container) throws -> Bool {
         guard let root = try info(root, follow: true) else { return false }
+        let limit = try container.flatMap { try info($0, follow: true) }
         var ancestor = directory
         while true {
-            if try sameFile(root, info(ancestor, follow: true)) { return true }
+            let file = try info(ancestor, follow: true)
+            if sameFile(root, file) { return true }
             if ancestor.path == "/" { return false }
+            if let limit, sameFile(limit, file) { return false }
             ancestor.deleteLastPathComponent()
         }
     }
 
+    static func isTheWriters(_ folder: URL, environment: [String: String]) throws -> Bool {
+        // HOME can be anything. The user's own folder is looked up as well.
+        let users = [environment["HOME"], NSHomeDirectory(), getpwuid(getuid()).map { String(cString: $0.pointee.pw_dir) }]
+        for user in Set(users.compactMap { $0 }) {
+            let support = URL(filePath: user, directoryHint: .isDirectory).appending(path: "Library/Application Support")
+            if try contains(support.appending(component: "Wordhoard"), directory: folder) { return true }
+            // It may be somewhere else for now, or not made yet. Its place still
+            // isn't free. Compare the names below the last folder that is there.
+            var there = support, missing = ["wordhoard"]
+            while there.path != "/", try info(there, follow: true) == nil {
+                missing.insert(there.lastPathComponent.lowercased(), at: 0)
+                there.deleteLastPathComponent()
+            }
+            guard let parent = try info(there, follow: true) else { continue }
+            var ancestor = folder, below = [String]()
+            while ancestor.path != "/" {
+                below.insert(ancestor.lastPathComponent.lowercased(), at: 0)
+                ancestor.deleteLastPathComponent()
+                if below.starts(with: missing), sameFile(parent, try info(ancestor, follow: true)) { return true }
+            }
+        }
+        return false
+    }
+
+    #if os(iOS)
+    // The app container is the only place for the journal, so ignore WORDS_HOME.
+    static let home = URL.applicationSupportDirectory.appending(component: "Wordhoard")
+    static func open(publicRoot: URL) throws -> Journal {
+        let journal = try Journal(home: home, publicRoot: publicRoot)
+        protect(journal.home)
+        return journal
+    }
+
+    // Allow saves while the device is locked. New files take the folder's
+    // protection. This is also the iOS default, so a failure here must not
+    // stop the journal from opening.
+    private static func protect(_ home: URL) {
+        let database = home.appending(component: "journal.sqlite3").path
+        for path in [home.path, database, database + "-wal", database + "-shm", database + "-journal"]
+        where FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                                   ofItemAtPath: path)
+        }
+    }
+    #else
     static func open(environment: [String: String] = ProcessInfo.processInfo.environment, publicRoot: URL) throws -> Journal {
         let files = FileManager.default
         let user = environment["HOME"].map { URL(filePath: $0, directoryHint: .isDirectory) }
             ?? files.homeDirectoryForCurrentUser
+        // WORDS_HOME may name the writer's own journal, so a trial app ignores it.
+        if let trial = SyncBuild.trial {
+            return try Journal(home: user.appending(path: "Library/Application Support/" + trial.folder), publicRoot: publicRoot)
+        }
         if let path = environment["WORDS_HOME"] {
             guard !path.isEmpty else { throw Failure("Set WORDS_HOME to a private folder or unset it.") }
             let home: URL
@@ -129,5 +189,43 @@ enum DataFolder {
         }
         return try Journal(home: user.appending(path: "Library/Application Support/Wordhoard"),
                            publicRoot: publicRoot)
+    }
+    #endif
+}
+
+/// A trial app sends what it finds to iCloud's zone for tests. So it opens only
+/// journals that it made itself, wherever it is pointed. They carry a mark, one
+/// for each environment, and the writer's own journal has none.
+struct TrialJournal: Sendable {
+    /// In Application Support, and also the name of the app.
+    let folder: String
+    /// SQLite's application_id. It moves with the file, and can be read without
+    /// opening the database.
+    let mark: UInt32
+
+    init?(_ place: CloudPlace) {
+        guard place.zone == "Trial" else { return nil }
+        if place.environment == "Production" { (folder, mark) = ("Wordhoard Trial", 0x5754_7250) } // WTrP
+        else { (folder, mark) = ("Wordhoard Trial Dev", 0x5754_7244) } // WTrD
+    }
+
+    /// Before anything is made or opened there.
+    func check(home: URL, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+        for folder in [home, home.appending(component: "backups")] {
+            guard try !DataFolder.isTheWriters(folder.resolvingSymlinksInPath(), environment: environment) else { throw refusal(home) }
+        }
+    }
+
+    /// Before SQLite opens the file. An empty one is about to become a journal.
+    func check(file: String) throws {
+        let handle = try FileHandle(forReadingFrom: URL(filePath: file))
+        defer { try? handle.close() }
+        let header = try handle.read(upToCount: 72) ?? Data()
+        guard header.isEmpty || header.count == 72 && header.suffix(4).reduce(0, { $0 << 8 | UInt32($1) }) == mark
+        else { throw refusal(URL(filePath: file).deletingLastPathComponent()) }
+    }
+
+    private func refusal(_ home: URL) -> DataFolder.Failure {
+        .init("\(folder) opens only journals that it made itself. The one in \(home.path) isn’t one of them, so nothing was opened or changed.")
     }
 }

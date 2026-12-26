@@ -328,7 +328,7 @@ extension Journal {
     // Only how a manuscript looks. A value this version can't use is left
     // out, and never stops the manuscript from opening or saving. The same
     // rules as isSceneMark and isIconName in src/types.ts.
-    private static func look(_ raw: Record) -> Record {
+    static func look(_ raw: Record) -> Record {
         var clean = Record()
         if let mark = raw["sceneBreak"] as? String, (1...40).contains(mark.unicodeScalars.count),
            mark.unicodeScalars.first != " ", mark.unicodeScalars.last != " ", mark.unicodeScalars.allSatisfy({

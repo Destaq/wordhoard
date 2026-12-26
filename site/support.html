@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support | Wordhoard</title>
+  <meta name="description" content="How to back up your writing, sync your devices, restore an older version and reach the person who makes Wordhoard.">
+  <link rel="canonical" href="https://wordhoard.simonilincev.com/support">
+  <meta name="theme-color" content="#fffefa">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://wordhoard.simonilincev.com/support">
+  <meta property="og:title" content="Wordhoard support">
+  <meta property="og:description" content="How to back up your writing, sync your devices, restore an older version and reach the person who makes Wordhoard.">
+  <meta property="og:image" content="https://wordhoard.simonilincev.com/og.png">
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="icon" href="favicon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap">
+      <a class="logo" href="./"><span class="emblem" aria-hidden="true"></span>Wordhoard</a>
+      <nav aria-label="Main">
+        <a href="guide">Guide</a>
+        <a href="https://github.com/Destaq/wordhoard">Source</a>
+        <a class="button" href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="manual" tabindex="-1">
+    <h1>Support</h1>
+    <p>Write to <a class="address" href="mailto:{{support}}">{{support}}</a>. I’m Simon, and I make Wordhoard.</p>
+    <p>Tell me which device you have and which version of Wordhoard. On a Mac, the version is in <strong>Wordhoard → About Wordhoard</strong>. On an iPhone or iPad, it’s at the end of Settings, under <strong>Help</strong>. Please don’t send me your journal or a backup.</p>
+    <ul class="contents">
+      <li><a href="#folder">Where your journal is</a></li>
+      <li><a href="#backup">Make a full backup</a></li>
+      <li><a href="#open-backup">Open a full backup</a></li>
+      <li><a href="#sync">Sync your devices</a></li>
+      <li><a href="#sync-stopped">Sync isn’t working</a></li>
+      <li><a href="#sync-delete">Delete your writing from iCloud</a></li>
+      <li><a href="#move">Move to a new device</a></li>
+      <li><a href="#import">What Import does</a></li>
+      <li><a href="#restore">Restore an older version</a></li>
+      <li><a href="#wont-open">Wordhoard can’t open the journal</a></li>
+      <li><a href="#missing">Something is missing</a></li>
+      <li><a href="#remove">Put a manuscript away</a></li>
+      <li><a href="#report">Report a bug in public</a></li>
+    </ul>
+
+    <section id="folder">
+      <h2>Where your journal is</h2>
+      <div class="caution">
+        <p><strong>Don’t delete the Wordhoard folder.</strong> On a Mac, it holds your journal and all of its daily backups. If the folder goes, they go together.</p>
+        <p>It’s in your home folder, at <code>Library/Application Support/Wordhoard</code>. Some apps that clean up after other apps will offer to delete it. Say no.</p>
+      </div>
+      <p>The app itself is separate. If you drag just the app to the Trash, your writing stays.</p>
+      <p>On an iPhone or iPad, the journal and its daily backups are inside the app. <strong>Deleting the app deletes them.</strong> Make a full backup and save it somewhere else first.</p>
+    </section>
+
+    <section id="backup">
+      <h2>Make a full backup</h2>
+      <p>Choose <strong>Settings → Full backup</strong>. You get one file, with a name like <code>wordhoard-backup-2026-12-24.json</code>.</p>
+      <p>On a Mac, it goes to your Downloads folder and Finder shows it to you. On an iPhone or iPad, you choose where it goes. <strong>Save to Files</strong> is the simplest.</p>
+      <p>The backup has your entries, manuscripts, earlier versions, badges and daily goal. It leaves out unsaved drafts, submission details and the look of the page.</p>
+      <p>Keep a copy on another disk or another device. The file isn’t encrypted, so anyone who has it can read it, including earlier versions of text you’ve deleted.</p>
+    </section>
+
+    <section id="open-backup">
+      <h2>Open a full backup</h2>
+      <p>Choose <strong>Settings → Import</strong> and pick the file. Wordhoard tells you what’s in it. Nothing changes until you choose <strong>Restore backup</strong>.</p>
+      <p>Wordhoard adds what’s missing from this device and leaves everything else alone. More about that in <a href="#import">What Import does</a>.</p>
+    </section>
+
+    <section id="sync">
+      <h2>Sync your devices</h2>
+      <p>Your Macs, iPhones and iPads can share one journal and the same manuscripts. On the device that has your writing, open <strong>Settings</strong> in Wordhoard and turn on <strong>Sync with iCloud</strong>. When Settings says <strong>Up to date with iCloud</strong>, do the same on the next device. The first time can take a while if you’ve written a lot. You can go on writing.</p>
+      <p>They all have to be signed in to the same Apple Account, and a Mac needs Wordhoard 1.1.0 or later.</p>
+      <p>Sync uses some of your iCloud storage, and I don’t charge for it. If you built Wordhoard from its source code, it has no sync.</p>
+      <p>Wordhoard makes a backup first. On a Mac, Settings shows where it is. If you have writing here and in iCloud, you’ll see how many days and manuscripts are in each place. Choose <strong>Combine</strong> to put them together, or <strong>Not now</strong> to leave them as they are.</p>
+      <ul class="points">
+        <li>If you wrote in the journal on both devices on the same day, both texts end up on one page.</li>
+        <li>If you changed the same paragraph on both, you’ll find the two versions one after the other. Choose <strong>Compare</strong> above the page to keep one of them or both.</li>
+        <li>You can write without a connection. Wordhoard syncs when there is one again.</li>
+        <li>If sync replaced or removed some text on a device, you can read it there for 30 days, in <strong>Settings → Text that sync replaced</strong>.</li>
+      </ul>
+      <p>Version history, daily backups and unsaved drafts stay on the device that made them. Sync isn’t a backup. If you delete a chapter on one device, Wordhoard deletes it on the others too. So keep making a <a href="#backup">full backup</a> now and then.</p>
+    </section>
+
+    <section id="sync-stopped">
+      <h2>Sync isn’t working</h2>
+      <p>Wordhoard saves your writing on your device even when sync isn’t working. <strong>Settings</strong> in Wordhoard shows when it last synced and, if it has paused, why. When Wordhoard is open on both devices, a change usually takes about a minute to appear on the other one.</p>
+      <ol>
+        <li>Open Wordhoard on both devices, with a connection, and choose <strong>Sync now</strong> on each.</li>
+        <li>Open the Settings app, or System Settings on a Mac. Choose your name and check that both devices are signed in to the same account. Under <strong>iCloud</strong>, check that there’s storage left and that Wordhoard is allowed to use iCloud.</li>
+        <li>If there’s no <strong>Sync with iCloud</strong> in Wordhoard’s Settings on a Mac, choose <strong>Wordhoard → Check for Updates</strong>.</li>
+        <li>If it still doesn’t sync, write to me and tell me what Wordhoard’s Settings say. Don’t delete the app. You could lose writing that hasn’t synced yet.</li>
+      </ol>
+    </section>
+
+    <section id="sync-delete">
+      <h2>Delete your writing from iCloud</h2>
+      <p>Turning sync off leaves the copy in iCloud where it is. To delete it:</p>
+      <ol>
+        <li>In Wordhoard, turn off <strong>Sync with iCloud</strong> on every device.</li>
+        <li>Check that everything you want to keep is on one of the devices, and make a <a href="#backup">full backup</a> there. Once you delete the copy in iCloud, you can’t get it back.</li>
+        <li>On an iPhone or iPad, open the Settings app, tap your name, then <strong>iCloud</strong> and <strong>Storage</strong>. Your device may call it <strong>Manage Account Storage</strong>. On a Mac, open System Settings, click your name, then <strong>iCloud</strong> and <strong>Manage</strong>.</li>
+        <li>Choose <strong>Wordhoard</strong> and delete its data.</li>
+      </ol>
+      <p>This doesn’t delete what’s on your devices. If sync is still on somewhere, Wordhoard pauses it there and asks before it uploads your writing again.</p>
+    </section>
+
+    <section id="move">
+      <h2>Move to a new device</h2>
+      <p>You can turn on <a href="#sync">sync</a> on both devices. Your writing then goes to the new one, but its version history stays on the old one. To move that too, or if you don’t want to use iCloud, use a full backup.</p>
+      <ol>
+        <li>On the old device, open Settings. If you see <strong>Unsaved drafts</strong>, press each one to save it as a file, because the backup leaves them out.</li>
+        <li>Choose <strong>Full backup</strong> and get the file to the new device, by AirDrop or on a USB stick, for example.</li>
+        <li>Before you write anything on the new device, choose <strong>Settings → Import</strong> there, pick the file and choose <strong>Restore backup</strong>. If you’ve already written today’s entry on the new device, Wordhoard keeps it and skips the one in the backup.</li>
+        <li>Open a few days and each manuscript to check them. Keep the old device and the backup until you have.</li>
+      </ol>
+      <p>Without sync, each device has its own journal after that. What you write on one doesn’t appear on the other.</p>
+    </section>
+
+    <section id="import">
+      <h2>What Import does</h2>
+      <p>Import only adds. It doesn’t replace, combine or delete anything.</p>
+      <ul class="points">
+        <li>It adds the days and manuscripts that aren’t on this device. From a full backup, their earlier versions come too.</li>
+        <li>If this device already has that day or that manuscript, Wordhoard skips the one in the backup, even if it’s newer or longer. It tells you how many it skipped.</li>
+        <li>It sets the daily goal only if you haven’t chosen one.</li>
+        <li>Words from a text or Word file don’t count toward today’s goal. A full backup brings back the words you’d already counted.</li>
+      </ul>
+      <p>So importing a backup won’t update a manuscript that’s already on the other device. To keep two devices the same, use <a href="#sync">sync</a>.</p>
+      <p>If you’ve changed the same manuscript on both devices, export it as Markdown from one of them. On the other, choose <strong>Library → New project</strong> and load that file. You’ll have both versions side by side and can copy over what’s missing. For a journal day, copy the missing part into today’s entry. Past entries can’t be edited.</p>
+    </section>
+
+    <section id="restore">
+      <h2>Restore an older version</h2>
+      <p>In a manuscript, press the clock above the page. On an iPhone there’s no clock, so press the three dots at the bottom and choose <strong>Version history</strong>. For today’s entry, press the three dots at the bottom and choose <strong>Version history</strong>. Pick a time and read the text as it was then. If it’s the one you want, choose <strong>Restore this version</strong>. The text you’re replacing goes into the history too, so you can go back to it.</p>
+      <p>You can read and save older versions of a past entry, but you can’t put one back.</p>
+      <p>Wordhoard keeps the last five versions and the one from before today’s edits. It also keeps one for every ten minutes of writing today, and one a day for the past 30 days.</p>
+      <p>To look further back, open a day in the calendar. The chapters you worked on are there as they were that day, and you can copy from them.</p>
+    </section>
+
+    <section id="wont-open">
+      <h2>Wordhoard can’t open the journal</h2>
+      <p>You may see “Wordhoard couldn’t start”, “Wordhoard couldn’t open your journal” or “Couldn’t open your writing”. Your writing may well be fine. Don’t delete the app or its folder.</p>
+      <h3>On a Mac</h3>
+      <ol>
+        <li>Take a picture of the message. It often names the file that has the problem, or your newest backup.</li>
+        <li>Quit Wordhoard. In Finder, choose <strong>Go → Go to Folder</strong> and enter <code>~/Library/Application Support</code>. Copy the whole <strong>Wordhoard</strong> folder to another disk or to your desktop.</li>
+        <li>Check that your disk isn’t full, restart the Mac and open Wordhoard again.</li>
+        <li>If it still won’t open, write to me and tell me what the message says.</li>
+      </ol>
+      <p>You can also go back to the newest daily backup yourself:</p>
+      <ol>
+        <li>Quit Wordhoard and rename its folder to <strong>Wordhoard old</strong>. Don’t delete it.</li>
+        <li>In that folder, open <strong>backups</strong>. The daily ones are named by date, like <code>2026-12-24.json</code>. Copy the newest to your desktop.</li>
+        <li>Open Wordhoard. It starts with an empty journal. Choose <strong>Settings → Import</strong>, pick the file on your desktop and choose <strong>Restore backup</strong>.</li>
+      </ol>
+      <p>A daily backup is made just before your first change of the day, so what you wrote after that isn’t in it. Keep the old folder. The rest may still be in there. If you use Time Machine, it may have an older copy of the folder too.</p>
+      <h3>On an iPhone or iPad</h3>
+      <ol>
+        <li>Choose <strong>Try again</strong>.</li>
+        <li>If the message comes back, choose <strong>Save a copy…</strong> and save all the files somewhere outside Wordhoard. If you don’t see that button, go on to the next step.</li>
+        <li>Restart the device and open Wordhoard again.</li>
+        <li>If it still won’t open, write to me. Don’t delete the app, because your writing is inside it.</li>
+      </ol>
+    </section>
+
+    <section id="missing">
+      <h2>Something is missing</h2>
+      <p>If Wordhoard couldn’t save something, it keeps the text in <strong>Settings → Unsaved drafts</strong>. Press the date to save the draft as a file. You can import a manuscript’s draft as a separate copy. A journal draft is a text file you can open and copy from.</p>
+      <p>Then look in <strong>Library → Archived</strong>, and in <a href="#restore">Version history</a> if a chapter or a passage has gone. If you use sync, look in <strong>Settings → Text that sync replaced</strong> too. If you still can’t find it, write to me before you delete or import anything.</p>
+    </section>
+
+    <section id="remove">
+      <h2>Put a manuscript away</h2>
+      <p>In the Library, press the three dots next to it and choose <strong>Archive project</strong>. It moves to the <strong>Archived</strong> tab, and you can bring it back from there. Wordhoard has no way to delete a whole manuscript.</p>
+    </section>
+
+    <section id="report">
+      <h2>Report a bug in public</h2>
+      <p>If you have a GitHub account, you can <a href="https://github.com/Destaq/wordhoard/issues">open an issue</a>. Anyone can read those, so leave your own writing out of it.</p>
+      <p>The <a href="guide">guide</a> explains how to use Wordhoard, and <a href="privacy">Privacy</a> says what it keeps and where.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>Made by <a href="https://simonilincev.com">Simon Ilincev</a></span> ·
+    <a href="guide">Guide</a> ·
+    <a href="support" aria-current="page">Support</a> ·
+    <a href="privacy">Privacy</a> ·
+    <a href="https://github.com/Destaq/wordhoard">Source</a> ·
+    <a href="https://github.com/Destaq/wordhoard/blob/main/CREDITS.md">Credits</a>
+  </footer>
+</body>
+</html>

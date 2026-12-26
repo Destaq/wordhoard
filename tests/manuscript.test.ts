@@ -221,7 +221,7 @@ test('dashes below a literal comment stay a scene break inside a quote', () => {
   const text = '> Winter.\n> <!-- comment -->\n> Snow.\n> Spring\n> ---'
   const {article} = combined({kind:'book', title:'Home', chapters:[{title:'Above', text}]})
   assert.ok(article.querySelector('blockquote hr'))
-  assert.equal(article.querySelector('blockquote :is(h1,h2,h3)'), null)
+  assert.ok(!article.querySelector('blockquote :is(h1,h2,h3)'))
 })
 
 test('literal underlines in the same paragraph as a comment remain prose', () => {

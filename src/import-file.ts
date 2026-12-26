@@ -1,3 +1,4 @@
+import { wording } from './host.ts'
 import { readDocx } from './read-docx.ts'
 import { hasText, readHtml } from './read-html.ts'
 import { openDocument } from './read-odt.ts'
@@ -40,7 +41,7 @@ async function readDocument(file: File): Promise<RichText> {
     if (file.size > partLimit) throw tooLarge(name)
     return new Uint8Array(await file.arrayBuffer())
   }
-  if (/\.gdoc$/i.test(name)) throw saveAs(name, 'It’s only a link to a Google Doc. In Google Docs, choose File > Download > Microsoft Word.')
+  if (/\.gdoc$/i.test(name)) throw saveAs(name, `It’s only a link to a Google Doc. ${wording.googleDocs}.`)
   if (magic.startsWith('\xd0\xcf\x11\xe0')) {
     // Word stores a document with a password inside this older format.
     const text = latin(new Uint8Array(await file.slice(0, 1024 ** 2).arrayBuffer())) + latin(new Uint8Array(await file.slice(-(1024 ** 2)).arrayBuffer()))
@@ -62,14 +63,14 @@ async function readDocument(file: File): Promise<RichText> {
       const document = await readDocx(archive)
       if (document) return document
     }
-    if (archive.names.some(path => /\.iwa$|^Index\.zip$|^Index\//.test(path))) throw saveAs(name, 'In Pages, choose File > Export To > Word.')
+    if (archive.names.some(path => /\.iwa$|^Index\.zip$|^Index\//.test(path))) throw saveAs(name, wording.pages + '.')
     const page = archive.names.find(path => /^(?!__MACOSX)[^/]*(?:\/[^/]+)?\.html?$/i.test(path))
     const bytes = page && await archive.read(page)
     if (bytes) return readHtml(pageText(bytes))
-    throw saveAs(name, 'Choose a Word document, or a Google Doc downloaded as Microsoft Word.')
+    throw saveAs(name, `Choose a Word document, or ${wording.googleWord}.`)
   }
   if (/\.html?$/i.test(name)) return readHtml(pageText(await whole()))
-  if (/\.pages$/i.test(name)) throw saveAs(name, 'In Pages, choose File > Export To > Word.')
+  if (/\.pages$/i.test(name)) throw saveAs(name, wording.pages + '.')
   if (!file.size) throw new Error('This file is empty.')
   throw damaged(name)
 }

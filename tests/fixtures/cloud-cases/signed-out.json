@@ -1,0 +1,62 @@
+{
+  "about": "Without an account nothing works. Another one is only a different answer.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": null,
+    "zone": {
+      "name": "Writing",
+      "made": "m1"
+    },
+    "records": {}
+  },
+  "faults": [
+    {
+      "call": "account",
+      "kind": "other",
+      "data": {
+        "account": "a2"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "call": "account",
+      "answer": {
+        "account": "a2"
+      }
+    },
+    {
+      "call": "account",
+      "answer": {
+        "account": null
+      }
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "error": "signedOut"
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":1}"
+        }
+      ],
+      "answer": {
+        "error": "signedOut"
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {
+        "error": "signedOut"
+      }
+    }
+  ]
+}

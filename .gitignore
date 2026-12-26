@@ -4,3 +4,5 @@ __pycache__/
 node_modules/
 desktop/build/
 public/js/
+ios/build/
+xcuserdata/

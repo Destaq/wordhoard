@@ -1,0 +1,25 @@
+{
+  "name": "day.2027-01-05",
+  "about": "An entered of 0 is not the same as none.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "Before word addresses.",
+    "legacy": {
+      "typed": [
+        0,
+        22
+      ],
+      "entered": 0,
+      "pageWords": 3,
+      "peakWords": 3,
+      "manuscripts": {
+        "legacy": 12,
+        "7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e": 4
+      }
+    }
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"legacy\":{\"entered\":0,\"manuscripts\":{\"7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e\":4,\"legacy\":12},\"pageWords\":3,\"peakWords\":3,\"typed\":[0,22]},\"text\":\"Before word addresses.\"}",
+  "hash": "1938b7de1b959a8ba90e67f42a9f59a7",
+  "textHash": "92e0795cf7363980b2e3e06da55a0b64"
+}

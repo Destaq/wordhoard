@@ -1,0 +1,8 @@
+{
+  "about": "A plain deletion is allowed.",
+  "base": "One.\nTwo.",
+  "cloud": "Two.",
+  "local": "One.\nTwo.",
+  "result": "Two.",
+  "ok": true
+}

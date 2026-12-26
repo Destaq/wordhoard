@@ -1,0 +1,8 @@
+{
+  "about": "Composed and decomposed letters are different text.",
+  "base": "Caf\u00e9.",
+  "cloud": "Cafe\u0301.",
+  "local": "Caf\u00e9.\nTea.",
+  "result": "Cafe\u0301.\nTea.",
+  "ok": true
+}

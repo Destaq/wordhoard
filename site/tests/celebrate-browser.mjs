@@ -1,4 +1,4 @@
-// After node site/build.ts, run node site/tests/celebrate-browser.mjs with
+// After node site/build.ts --preview, run node site/tests/celebrate-browser.mjs with
 // Playwright and Chromium installed locally. All requests use the built site.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
@@ -10,7 +10,7 @@ try {
   const page = await browser.newPage({reducedMotion:'reduce'})
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname
-    const file = new URL('../dist' + (path === '/' ? '/index.html' : path), import.meta.url)
+    const file = new URL('../dist-preview' + (path === '/' ? '/index.html' : path), import.meta.url)
     return route.fulfill({path:fileURLToPath(file)})
   })
   const session = await page.context().newCDPSession(page)

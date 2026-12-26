@@ -246,7 +246,7 @@ test('Return on an empty asterisk list item exits the list without adding a scen
   assert.deepEqual(vocabularyWords(day), ['Next','paragraph'])
   assert.equal(dailyCount(day), 2)
   assert.match(markdown(ed.value), /<\/ul>\s*<p[^>]*>Next paragraph\.<\/p>/)
-  assert.equal(ed.querySelector('.break'), null)
+  assert.ok(!ed.querySelector('.break'))
 })
 
 test('a deleted link label keeps its destination through a chapter split or Enter', t => {
@@ -342,7 +342,7 @@ test('double Enter ends every list marker, including quoted and indented asteris
       assert.equal(countWords(ed.value), 2)
       for (const html of [markdown(ed.value), htmlDocument('Title', ed.value)]) {
         const body = new DOMParser().parseFromString(html, 'text/html').body
-        assert.equal(body.querySelector('hr'), null)
+        assert.ok(!body.querySelector('hr'))
         assert.equal(body.lastElementChild?.localName, 'p')
         assert.equal(body.lastElementChild?.textContent, 'Next.')
       }
@@ -605,7 +605,7 @@ for (const [key, mark, tag] of [['i', '*', 'em'], ['b', '**', 'strong'], ['x', '
     backspace(ed, 5)
     write(ed, 'n')
     assert.equal(ed.value, 'Then')
-    assert.equal(ed.querySelector(tag), null)
+    assert.ok(!ed.querySelector(tag))
   })
 
   test('Return, undo and typing over a selection keep ' + tag, t => {
@@ -1037,7 +1037,7 @@ test('email addresses stay plain in the editor, reader, export and clipboard', t
   for (const source of ['editor@example.org', '<editor@example.org>', '[editor](mailto:editor@example.org)',
     '[editor][mail]\n\n[mail]: MAILTO:editor@example.org']) {
     ed.value = source
-    assert.equal(ed.querySelector('.link'), null)
+    assert.ok(!ed.querySelector('.link'))
     selection().selectAllChildren(ed)
     const clip = clipboard(ed, 'copy')
     for (const html of [markdown(source), htmlDocument('Title', source), clip.getData('text/html')]) {
@@ -1210,7 +1210,7 @@ test('link destinations decode character references exactly once before validati
     }
   }
   ed.value = '[hidden](https://example.org/&#10;bad)'
-  assert.equal(ed.querySelector('.link'), null)
+  assert.ok(!ed.querySelector('.link'))
   assert.doesNotMatch(markdown(ed.value), /href=/)
 })
 

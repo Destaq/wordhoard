@@ -1,4 +1,5 @@
 import {calendarLabel,dateOf,daysInMonth,number,pad,plural} from './journal.ts';
+import {host,saves} from './host.ts';
 import {$,download,escape as esc,icon,modal,popup,read,remember,startOfWeek,weekdays} from './ui.ts';
 import type {Badge, BadgeStats} from './types.ts';
 
@@ -168,7 +169,7 @@ function card({name,date,totals,heatmap,badges,manuscripts}:Profile,art:Illustra
   canvas.width=width;
   canvas.height=246+(totals?144:0)+(heatmap?488:0)+(badges?100+rows*152:0)+(manuscripts?104+manuscripts.length*52:0);
   const ctx=canvas.getContext('2d');
-  if(!ctx)throw Error('Could not create the image. Try downloading a page.');
+  if(!ctx)throw Error(saves('Could not create the image. Try downloading a page.'));
   const text=(value:string,x:number,y:number,font:string,color=c.ink,align:CanvasTextAlign='left',max=span)=>{
     ctx.font=font;
     ctx.fillStyle=color;
@@ -251,7 +252,7 @@ function card({name,date,totals,heatmap,badges,manuscripts}:Profile,art:Illustra
 
 async function downloadImage(canvas:HTMLCanvasElement){
   const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,'image/png'));
-  if(!blob)throw Error('Could not create the image. Try downloading a page.');
+  if(!blob)throw Error(saves('Could not create the image. Try downloading a page.'));
   const link=document.createElement('a');
   link.download='wordhoard-profile.png';
   link.href=URL.createObjectURL(blob);
@@ -265,7 +266,7 @@ export function shareProfile(data:BadgeStats){
   const choices=[...years].sort().reverse().map(year=>`<option>${year}</option>`).join('');
   const count=data.badges.filter(b=>b.earned).length;
   popup('Share profile',`<div class="profile">
-    <label>Display name<input type="text" name="display" maxlength="60" autocomplete="off" autofocus
+    <label>Display name<input type="text" name="display" maxlength="60" autocomplete="off" ${host.platform==='ios'?'':'autofocus'}
       placeholder="Writing profile" value="${esc(read('profile-name',''))}"></label>
     <fieldset><legend>Include in your profile</legend>
       <label><input type="checkbox" name="totals" checked><span>Writing totals<small>Words, days, streaks and goals met</small></span></label>
@@ -276,8 +277,8 @@ export function shareProfile(data:BadgeStats){
     </fieldset>
     <p class="hint">${icon('lock-keyhole')} Your profile leaves out the text of your entries and manuscripts. Wordhoard won’t post it online.</p>
     <div class="profile-actions">
-      <button type="button" class="btn primary" data-format="image">${icon('download')}Download image</button>
-      <button type="button" class="btn" data-format="page">${icon('file-down')}Download page</button>
+      <button type="button" class="btn primary" data-format="image">${icon('download')}${saves('Download image')}</button>
+      <button type="button" class="btn" data-format="page">${icon('file-down')}${saves('Download page')}</button>
       <button type="button" class="text-btn" data-format="copy">${icon('copy')}Copy summary</button>
     </div>
     <div role="status"></div>
@@ -332,7 +333,7 @@ export function shareProfile(data:BadgeStats){
           await document.fonts.ready;
           await downloadImage(card(profile,art,palette()));
         }else download('wordhoard-profile.html',page(profile,art,palette()));
-        message.textContent='Download started.';
+        message.textContent=host.platform==='ios'?'':'Download started.';
       }
     }catch{
       message.textContent='Couldn’t export your profile. Try another format.';

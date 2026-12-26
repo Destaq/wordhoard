@@ -17,7 +17,7 @@ To give a manuscript its own icon, click the icon beside its title in the
 Library. You can search the icons by name, theme or mood. In a book, **Scene breaks**
 changes how the breaks look on the page and in PDFs and e-books. What you typed
 stays the same. In a short story, it sets the mark between scenes in PDFs and
-e-books. If you start a scene with 🐑 or another ornament, that becomes the mark
+e-books. If you start a scene with 🌙 or another ornament, that becomes the mark
 until you choose one.
 
 Start a manuscript from a Word, OpenDocument, RTF, HTML, Markdown or text
@@ -76,8 +76,11 @@ keeps your draft open for review.
 
 Before the first change of the day to a nonempty journal, Wordhoard saves
 a copy in `backups/`. It checks each copy on disk and keeps up to 14 daily
-backups. It sets damaged copies aside with a `.damaged-` suffix. If it
-can’t make a backup, Wordhoard warns you and keeps saving.
+backups. It sets damaged copies aside with a `.damaged-` suffix. If damaged
+writing prevents a backup, Wordhoard warns you. When the disk is nearly full, the
+app removes the oldest one or two copies to make room, always keeping the
+latest seven. If that isn't enough it skips the day's copy, warns you and still
+saves your writing.
 
 **Settings → Full backup** includes your writing, dated drafts, earlier
 versions, earned badges and daily goal. The backup is unencrypted and may
@@ -311,10 +314,37 @@ desktop/build.sh --universal --test \
   staples and validates the ticket with `xcrun stapler`, then packs the
   stapled app into a disk image and does the same for the image. To submit a Developer ID build you've already tested,
   run `desktop/build.sh --notarize "wordhoard-notary"` on its own.
+- `--icloud <provisioning-profile>` builds iCloud sync into the app. Every
+  other build leaves it out: no entitlement, no sync in Settings, no calls to
+  iCloud. It needs `--sign` and a Developer ID profile that allows the
+  container `iCloud.com.simonilincev.wordhoard`. The script checks the profile
+  first, because macOS won't open an app that claims more than its profile
+  allows. In the Xcode project the same switch is `WORDHOARD_ICLOUD`, which is
+  `off`. `Development` or `Production` turns it on.
+- `--trial-production <provisioning-profile>` builds "Wordhoard Trial" instead,
+  to try sync with invented writing. It uses iCloud’s Production environment,
+  like an iPhone app from TestFlight, and needs `--sign` with a Developer ID
+  certificate and a Developer ID profile. `desktop/Trial/production-profile.sh`
+  gets the profile from Apple.
+- `--trial <provisioning-profile>` builds "Wordhoard Trial Dev", the same for
+  the Development environment and an iPhone app from Xcode. It needs `--sign`
+  and a Mac development profile.
 
 The image contains the complete app, including its music and fonts. The
 build also copies it to `Wordhoard-update.dmg` and checks that both files are
 the same.
+
+Each trial app keeps its own journal, in a folder with its name in
+`~/Library/Application Support`. It opens only journals that it made itself.
+They carry a mark that no other journal has, and Development and Production have
+different ones. The trial apps have no updates and stay on this Mac: they can't
+be notarized.
+
+`desktop/Trial/trial.sh` tries sync without a window, with several invented
+devices on one Mac. It uses the Development environment. With
+`--proof <provisioning-profile>` it builds another program for Production, which
+takes only zones whose names begin with `Trial-proof-` and removes them at the
+end. It needs the same profile as `--trial-production`.
 
 ### Publish and count downloads
 

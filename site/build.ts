@@ -3,22 +3,34 @@ import { createHash } from 'node:crypto'
 import { existsSync, globSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { exit } from 'node:process'
+import { argv, exit } from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { fillAddress, isAddress, supportAddress } from './address.ts'
 
 const site = fileURLToPath(new URL('.', import.meta.url))
-const dist = join(site, 'dist')
+// A preview has a folder of its own, so dist only ever holds a site that may
+// go live.
+const preview = argv.includes('--preview')
+const dist = join(site, preview ? 'dist-preview' : 'dist')
 
-function compile(config: string) {
+if (!isAddress(supportAddress)) {
+  console.error(`The support address in site/address.ts is still “${supportAddress}”.`)
+  if (!preview) {
+    console.error('Put the real one there first. To look at the site without it, run node site/build.ts --preview.')
+    exit(1)
+  }
+}
+
+function compile(config: string, ...options: string[]) {
   const tsc = join(site, '../node_modules/.bin/tsc')
-  const {status, error} = spawnSync(tsc, ['-p', join(site, config)], {stdio: 'inherit'})
+  const {status, error} = spawnSync(tsc, ['-p', join(site, config), ...options], {stdio: 'inherit'})
   if (error) throw error
   if (status !== 0) exit(status ?? 1)
 }
 
 compile('tsconfig.json')
 await rm(dist, {recursive: true, force: true})
-compile('tsconfig.build.json')
+compile('tsconfig.build.json', '--outDir', join(dist, 'js'))
 
 // Assets are cached for a long time, so they live under a folder named for
 // their content: change an image and every page asks for the new one.
@@ -32,13 +44,14 @@ async function copy(file: string, target = file) {
   await mkdir(join(path, '..'), {recursive: true})
   await copyFile(join(site, file), path)
 }
-for (const file of ['index.html', 'guide.html', 'style.css', '_headers', 'favicon.ico', 'favicon-192.png', 'apple-touch-icon.png', 'og.png']) await copy(file)
+const documents = ['index.html', 'guide.html', 'support.html', 'privacy.html']
+for (const file of [...documents, 'style.css', '_headers', 'favicon.ico', 'favicon-192.png', 'apple-touch-icon.png', 'og.png']) await copy(file)
 for (const file of assets) await copy(file, file.replace('assets/', versioned))
 
-const pages = ['index.html', 'guide.html', 'style.css', ...globSync([join(dist, 'js/*.js')]).map(file => file.slice(dist.length))]
+const pages = [...documents, 'style.css', ...globSync([join(dist, 'js/*.js')]).map(file => file.slice(dist.length))]
 for (const page of pages) {
   const path = join(dist, page)
-  const text = (await readFile(path, 'utf8')).replaceAll('assets/', versioned)
+  const text = fillAddress((await readFile(path, 'utf8')).replaceAll('assets/', versioned))
   await writeFile(path, text)
   // Every fixed asset path must exist; paths built at run time end in a quote or +.
   for (const [ref] of text.matchAll(new RegExp(versioned.replaceAll('/', '\\/') + '[\\w./-]+\\.\\w+', 'g'))) {

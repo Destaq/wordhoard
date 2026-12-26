@@ -214,20 +214,20 @@ test('damaged choices never break the window', async () => {
 
 test('stories, scripts, e-books and the journal show only what applies', async () => {
   await open({size:'a5', layout:{chapters:true}}, {kind:'story', title:'Slow Sheep', chapters:[{title:'', text:'One.'}]})
-  assert.equal(document.querySelector('[name=chapters]'), null)
+  assert.ok(!document.querySelector('[name=chapters]'))
   assert.equal(panel().open, false)
   await save()
   assert.deepEqual(kept(), {chapters:true}, 'a choice for books is kept')
   // The others leave it alone as well.
   exportMenu(book)
   await choose('epub')
-  assert.equal(document.querySelector('.page-layout'), null)
+  assert.ok(!document.querySelector('.page-layout'))
   submit()
   await until(() => !modal.open)
   assert.deepEqual(kept(), {chapters:true})
   exportMenu({kind:'script', title:'Late', chapters:[{title:'Act', text:'INT. HOUSE - DAY\n\nTea.'}]})
   await choose('pdf')
-  assert.equal(document.querySelector('.page-layout'), null)
+  assert.ok(!document.querySelector('.page-layout'))
   await save()
   assert.deepEqual(kept(), {chapters:true})
   exportJournal('Journal', [{date:'2026-12-01', title:'Rain', text:'Wet.'}], () => {}, () => 'December 2026', () => 'Tuesday')

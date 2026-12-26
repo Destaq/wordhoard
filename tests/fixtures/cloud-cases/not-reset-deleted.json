@@ -1,0 +1,34 @@
+{
+  "about": "The writer deleted the copy himself. That stays the reason.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": "a1",
+    "zone": null,
+    "records": {},
+    "loss": "deletedByUser"
+  },
+  "steps": [
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": false
+      }
+    },
+    {
+      "call": "remove",
+      "answer": {}
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "deletedByUser"
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {}
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "name": "part.2027-01-05.bbbbbbbb-2222-4bbb-9bbb-000000000002",
+  "about": "badgeActiveMs 0 is not the same as none.",
+  "body": {
+    "date": "2027-01-05",
+    "writer": "bbbbbbbb-2222-4bbb-9bbb-000000000002",
+    "closed": true,
+    "page": {
+      "aaaaaaaa-1111-4aaa-8aaa-000000000001": [
+        0,
+        5,
+        9
+      ]
+    },
+    "books": {
+      "7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e": {
+        "aaaaaaaa-1111-4aaa-8aaa-000000000001": [
+          40
+        ]
+      }
+    },
+    "startedAt": 1799136000000,
+    "activeMs": 61000,
+    "breaks": 1,
+    "timeline": [
+      [
+        1799136000000,
+        1
+      ],
+      [
+        1799136060000,
+        4
+      ]
+    ],
+    "peak": 4,
+    "badgeActiveMs": 0,
+    "removedOld": 0
+  },
+  "canonical": "{\"activeMs\":61000,\"badgeActiveMs\":0,\"books\":{\"7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e\":{\"aaaaaaaa-1111-4aaa-8aaa-000000000001\":[40]}},\"breaks\":1,\"closed\":true,\"date\":\"2027-01-05\",\"page\":{\"aaaaaaaa-1111-4aaa-8aaa-000000000001\":[0,5,9]},\"peak\":4,\"removedOld\":0,\"startedAt\":1799136000000,\"timeline\":[[1799136000000,1],[1799136060000,4]],\"writer\":\"bbbbbbbb-2222-4bbb-9bbb-000000000002\"}",
+  "hash": "0b40c6427968ab8b8c97478d7ebabb74"
+}

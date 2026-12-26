@@ -49,9 +49,9 @@ export function onThisDay(entries: Entries, today: string) {
 export function progress(entries: Entries, today: string, journal: boolean) {
   const {total, month, streak} = writingDays(entries, today)
   const day = 'Day ' + number(total), run = number(streak) + '-day streak'
-  const parts = streak > 1 ? [run, day] : [day, run]
+  const parts = streak > 1 ? [run, day] : streak ? [day, run] : [day]
   const link = journal && onThisDay(entries, today).length ? btn('memories', 'On this day', 'history', 'text-btn') : ''
-  return `<span><strong>${parts[0]}</strong> · ${parts[1]} · ${plural(month, 'day')} this month</span>${link}`
+  return `<span><strong>${parts[0]}</strong>${parts[1] ? ' · ' + parts[1] : ''} · ${plural(month, 'day')} this month</span>${link}`
 }
 
 export function entryRows(days: Entry[], today: string) {

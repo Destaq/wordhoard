@@ -1,17 +1,22 @@
 """Build with desktop/build.sh --test before running this compatibility test."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import date, datetime, time as clock, timedelta
+from datetime import date, datetime, time as clock, timedelta, timezone
 from email.message import Message
+import hashlib
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import resource
 import select
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -401,10 +406,43 @@ class NativeDataFolderTest(DataFolderTest):
     def test_browser_and_native_launch_together(self):
         self.check_concurrent_launches(self.home, [super().command(), self.command()] * 2)
 
+    def test_folders_above_the_container_need_not_be_readable(self):
+        # Hide every folder above the container from stat, as an iPhone may.
+        container = self.user / "outer/container"
+        (container / "tmp").mkdir(parents=True)
+        (self.user / "public").mkdir()
+        hidden = "".join(f'(literal "{folder}")' for folder in list(container.parents)[:-1])
+        sandbox = ["sandbox-exec", "-p", f"(version 1)(allow default)(deny file-read-metadata {hidden})"]
+        if subprocess.run(["sandbox-exec", "-p", "(version 1)(allow default)", "true"], capture_output=True).returncode:
+            self.skipTest("Requires sandbox-exec")
+        home = container / "Library/Application Support/Wordhoard"
+        opened = [*sandbox, DESKTOP_TESTS, "--container", container]
+        for path in (home, home, container / "tmp/../Library/Application Support/Wordhoard"):
+            self.assertEqual(self.opened(self.run_command([*opened, path])), (home, {}))
+        # /var and /private/var name the same folder.
+        alias = Path("/", *home.parts[2:]) if home.parts[1] == "private" else home
+        self.assertEqual(self.opened(self.run_command([*opened, alias])), (home, {}))
+        self.assertEqual(list(home.iterdir()), [home / self.db])
+        # The Mac app has no container, so it still checks the whole path.
+        self.assertEqual(self.run_command([*sandbox, *self.command()]).returncode, 1)
+        # Only folders above the container are exempt.
+        result = self.run_command([DESKTOP_TESTS, "--container", container, self.user / "public/home"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("public/", result.stderr)
+        (container / "link").symlink_to(self.user / "public")
+        result = self.run_command([DESKTOP_TESTS, "--container", container, container / "link/home"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("public/", result.stderr)
+        self.assertEqual(list((self.user / "public").iterdir()), [])
+
 
 class StoreTestCase(unittest.TestCase):
-    def launch(self, home):
-        process = subprocess.Popen([BINARY, "--serve-stdio", home], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    command = [BINARY, "--serve-stdio"]
+
+    def launch(self, home, zone=None, prepare=None):
+        process = subprocess.Popen([*self.command, home], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   preexec_fn=prepare,
+                                   env=dict(os.environ, TZ=zone) if zone else None)
 
         def finish():
             process.stdin.close()
@@ -456,6 +494,295 @@ class StoreTestCase(unittest.TestCase):
         yield home / "python", Reference(server.Journal(home / "python")).request
         if current_build(BINARY, "Sources"):
             yield home / "swift", self.launch(home / "swift")
+
+
+class WritingDayTest(StoreTestCase):
+    """Cross real time zones. These two are always exactly one calendar day apart."""
+    east, west = "Etc/GMT-12", "Etc/GMT+12"
+
+    def setUp(self):
+        now = datetime.now(timezone.utc)
+        self.here = (now - timedelta(hours=12)).date()  # The date after landing.
+        self.day = self.date(1)  # The date where he took off, and of his page.
+
+    def date(self, offset):
+        return (self.here + timedelta(days=offset)).isoformat()
+
+    def journals(self):
+        """Open one journal per store in either zone, as a restart would."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        home = self.folder = Path(folder.name)
+
+        def python(zone):
+            request = Reference(server.Journal(home / "python")).request
+
+            def zoned(*args, **options):
+                try:
+                    with patch.dict(os.environ, TZ=zone):
+                        time.tzset()
+                        return request(*args, **options)
+                finally:
+                    time.tzset()
+
+            return zoned
+
+        yield "python", python
+        if current_build(BINARY, "Sources"):
+            yield "swift", lambda zone: self.launch(home / "swift", zone)
+
+    def write(self, request, day, words, status=200):
+        """Write this many words by hand. Return the page as saved."""
+        pages = {e["date"]: e for e in request("GET", "/api/entries")["body"]["entries"]}
+        key = TWO["id"][:-8] + day.replace("-", "")  # Each day has its own source of words.
+        text = " ".join(["rain"] * words)
+        page = dict(text=text, revision=pages[day]["revision"] if day in pages else 0, tokens="0,4" + ",1,4" * (words - 1),
+                    origins=[[0, len(text), "typed", day]], ids={"0": [key, 0]},
+                    live={key: list(range(0, words * 5, 5))}, pageWords=words, peakWords=words)
+        result = request("PUT", "/api/entries/" + day, page)
+        self.assertEqual(result["status"], status, result)
+        self.assertEqual(result["body"]["text"], text)
+        return result["body"]
+
+    def rename(self, request, title):
+        """Save a manuscript without a page, as a title change does."""
+        books = request("GET", "/api/projects")["body"]["projects"]
+        chapter = dict(ONE, text="Old", written=0, frozen=0, origins=[[0, 3, "pasted"]], tokens="")
+        book = dict(id=BOOK_ID, title=title, kind="book", archived=False, frozen=0, chapters=[chapter],
+                    revision=books[0]["revision"] if books else 0)
+        self.assertEqual(request("PUT", BOOK, book)["status"], 200)
+
+    def open_days(self, request):
+        entries = request("GET", "/api/entries")["body"]["entries"]
+        return {e["date"] for e in entries if "survivors" not in e}
+
+    def test_backups_keep_the_real_local_date(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                # The first snapshot needs something saved before it.
+                self.write(journal(self.east), self.day, 1)
+                for zone in (self.east, self.west):
+                    self.rename(journal(zone), zone)
+                copies = {f.name for f in (self.folder / name / "backups").iterdir()}
+                self.assertEqual(copies, {self.day + ".json", self.date(0) + ".json"})
+
+    def test_flying_west_keeps_the_page_open(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                self.write(journal(self.east), self.date(0), 2)
+                self.write(journal(self.east), self.day, 2)
+                landed = journal(self.west)
+                self.rename(landed, "Landed")
+                self.assertEqual(self.open_days(landed), {self.day})
+                page = self.write(landed, self.day, 5)
+                self.assertEqual((page["pageWords"], page.get("settled")), (5, None))
+
+    def test_flying_west_keeps_manuscript_words(self):
+        # The day has words only in a book, so the page itself is blank.
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                def book(words, revision):
+                    text = " ".join(["rain"] * words)
+                    credit = dict(date=self.day, words=words, live={TWO["id"]: list(range(0, words * 5, 5))})
+                    chapter = dict(ONE, text=text, frozen=0, written=words, origins=[[0, len(text), "typed", self.day]],
+                                   ids={"0": [TWO["id"], 0]}, tokens="0,4" + ",1,4" * (words - 1), credit=credit)
+                    page = dict(date=self.day, text="", origins=[], tokens="", revision=revision,
+                                manuscripts={BOOK_ID: words}, projectWords=words, peakWords=words)
+                    return dict(id=BOOK_ID, title=f"Book {words}", kind="book", archived=False, revision=revision, frozen=0,
+                                written=words, chapters=[chapter], credit=dict(date=self.day, words=words), activity=page)
+
+                self.assertEqual(journal(self.east)("PUT", BOOK, book(2, 0))["status"], 200)
+                landed = journal(self.west)
+                title = {k: v for k, v in book(2, 1).items() if k != "activity"}
+                renamed = landed("PUT", BOOK, dict(title, title="Landed"))
+                self.assertEqual((renamed["status"], renamed["body"]["written"]), (200, 2))
+                self.assertEqual(self.open_days(landed), {self.day})
+                more = book(4, 2)
+                more["activity"]["revision"] = 1
+                saved = landed("PUT", BOOK, more)["body"]
+                self.assertEqual((saved["written"], saved["activity"]["projectWords"]), (4, 4))
+                self.assertNotIn("settled", saved)
+
+    def test_first_save_after_landing_keeps_the_day_before_in_the_book(self):
+        # He passed midnight but saved nothing on the new page until he landed.
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                def book(revision, day, origins, ids, live, written, count):
+                    text = " ".join(["rain"] * written)
+                    credit = dict(date=day, words=count, live=live)
+                    chapter = dict(ONE, text=text, frozen=0, written=written, origins=origins, ids=ids,
+                                   tokens="0,4" + ",1,4" * (written - 1), credit=credit)
+                    page = dict(date=day, text="", origins=[], tokens="", revision=0, manuscripts={BOOK_ID: count},
+                                projectWords=count, peakWords=count)
+                    return dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=revision, frozen=0,
+                                written=written, chapters=[chapter], credit=dict(date=day, words=count), activity=page)
+
+                request = journal(self.west)
+                before, first = self.date(0), {TWO["id"]: [0, 5]}
+                self.assertEqual(request("PUT", BOOK, book(0, before, [[0, 9, "typed", before]], {"0": [TWO["id"], 0]},
+                                                           first, 2, 2))["status"], 200)
+                saved = request("PUT", BOOK, book(1, self.day, [[0, 9, "typed", before], [9, 14, "typed", self.day]],
+                                                  {"0": [TWO["id"], 0], "1": [BOOK_ID, 0]}, {BOOK_ID: [1]}, 3, 1))["body"]
+                self.assertEqual((saved["written"], saved["bank"], saved["activity"]["projectWords"]), (3, first, 1))
+                self.assertEqual(self.open_days(request), {self.day})
+
+    def test_flying_east_moves_the_date_on(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                self.write(journal(self.west), self.date(0), 2)
+                landed = journal(self.east)
+                self.rename(landed, "Landed")
+                self.assertEqual(self.open_days(landed), set())
+                self.assertEqual(self.write(landed, self.day, 1)["pageWords"], 1)
+
+    def test_both_ways_twice(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                self.write(journal(self.east), self.day, 1)
+                for words, zone in enumerate([self.west, self.east] * 2, start=2):
+                    landed = journal(zone)
+                    self.rename(landed, f"{zone} {words}")
+                    self.assertEqual(self.write(landed, self.day, words)["pageWords"], words)
+
+    def test_a_delayed_first_save_counts_before_its_day_closes(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                request = journal(self.east)
+                self.write(request, self.day, 2)
+                self.assertEqual(self.write(request, self.date(0), 3)["pageWords"], 3)
+                self.rename(request, "Later")
+                self.assertEqual(self.open_days(request), {self.day})
+
+    def test_a_restored_page_dated_tomorrow_stays_open(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                before = journal(self.east)
+                self.write(before, self.date(0), 2)
+                self.write(before, self.day, 2)
+                backup = before("GET", "/api/backup")["body"]
+                target = next(make for other, make in self.journals() if other == name)(self.west)
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                self.assertEqual(self.open_days(target), {self.day})
+                self.assertEqual(self.write(target, self.day, 4)["pageWords"], 4)
+
+    def test_a_page_two_days_ahead_neither_holds_the_date_nor_closes(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                request = journal(self.west)
+                self.write(request, self.date(-1), 1)
+                far = dict(date=self.date(2), text="Stray", origins=[[0, 5, "pasted"]], tokens="")
+                self.assertEqual(request("POST", "/api/import", {"entries": [far]})["status"], 200)
+                self.write(request, self.date(0), 2)
+                self.rename(request, "Stray")
+                self.assertEqual(self.open_days(request), {self.date(0), self.date(2)})
+
+    def stray(self, *parts, revision=0, key=BOOK_ID, chapter=ONE["id"]):
+        """A manuscript with this many words typed on each day. The last day has its credit."""
+        origins, ids, at = [], {}, 0
+        for day, words in parts:
+            size = words * 5 - (day == parts[-1][0])
+            ids[str(len(ids))] = [TWO["id"][:-8] + day.replace("-", ""), 0]
+            origins.append([at, at + size, "typed", day])
+            at += size
+        total, (day, words) = sum(n for _, n in parts), parts[-1]
+        credit = dict(date=day, words=words, live={ids[str(len(ids) - 1)][0]: list(range(0, words * 5, 5))} if words else {})
+        chapter = dict(id=chapter, title="", text=" ".join(["rain"] * total), frozen=0, written=total, origins=origins,
+                       ids=ids, tokens="0,4" + ",1,4" * (total - 1) if total else "", credit=credit)
+        return dict(id=key, title="Book", kind="book", archived=False, revision=revision, frozen=0, written=total,
+                    chapters=[chapter], credit=dict(date=day, words=words))
+
+    def page(self, day, **books):
+        words = sum(books.values())
+        return dict(date=day, text="", origins=[], tokens="", revision=0, manuscripts=books, projectWords=words, peakWords=words)
+
+    def strays(self):
+        """Each store with a book whose last three words are dated ten days ahead."""
+        self.far = self.date(10)
+        for name, journal in self.journals():
+            request = journal(self.west)
+            book = dict(self.stray((self.far, 3)), activity=self.page(self.far, **{BOOK_ID: 3}))
+            saved = request("PUT", BOOK, book)
+            self.assertEqual((saved["status"], saved["body"]["written"]), (200, 3))
+            self.assertEqual(self.open_days(request), {self.far})
+            yield name, request
+
+    def saved(self, request, day):
+        return next(e for e in request("GET", "/api/entries")["body"]["entries"] if e["date"] == day)
+
+    def test_a_book_keeps_words_dated_days_ahead_when_renamed(self):
+        for name, request in self.strays():
+            with self.subTest(store=name):
+                for revision in (1, 2):
+                    saved = request("PUT", BOOK, dict(self.stray((self.far, 3), revision=revision), title=f"Title {revision}"))["body"]
+                    self.assertEqual((saved["written"], saved["chapters"][0]["written"]), (3, 3))
+                self.assertEqual(self.saved(request, self.far)["projectWords"], 3)
+
+    def test_a_book_keeps_words_dated_days_ahead_when_he_writes_on(self):
+        for name, request in self.strays():
+            with self.subTest(store=name):
+                book = dict(self.stray((self.far, 3), (self.date(0), 2), revision=1), activity=self.page(self.date(0), **{BOOK_ID: 2}))
+                saved = request("PUT", BOOK, book)["body"]
+                self.assertEqual((saved["written"], saved["activity"]["projectWords"]), (5, 2))
+                saved = request("PUT", BOOK, dict(self.stray((self.far, 3), (self.date(0), 2), revision=2), title="Later"))["body"]
+                self.assertEqual(saved["written"], 5)
+                self.assertEqual(self.saved(request, self.far)["projectWords"], 3)
+                self.assertEqual(self.open_days(request), {self.date(0)})
+
+    def test_a_restored_book_keeps_words_dated_days_ahead(self):
+        for name, request in self.strays():
+            with self.subTest(store=name):
+                backup = request("GET", "/api/backup")["body"]
+                target = next(make for other, make in self.journals() if other == name)(self.west)
+                self.assertEqual(target("POST", "/api/import", backup)["status"], 200)
+                [book] = target("GET", "/api/projects")["body"]["projects"]
+                self.assertEqual((book["written"], book["chapters"][0]["text"]), (3, "rain rain rain"))
+                saved = target("PUT", BOOK, dict(self.stray((self.far, 3), revision=book["revision"]), title="Later"))["body"]
+                self.assertEqual(saved["written"], 3)
+
+    def test_words_dated_days_ahead_count_in_the_book_they_move_to(self):
+        other = OwnershipTest.other
+        for name, request in self.strays():
+            with self.subTest(store=name):
+                empty = self.stray((self.date(0), 0), revision=1)
+                self.assertEqual(request("PUT", BOOK, dict(empty, activity=self.page(self.date(0))))["body"]["written"], 0)
+                moved = self.stray((self.far, 3), key=other, chapter=TWO["id"])
+                saved = request("PUT", "/api/projects/" + other, moved)["body"]
+                self.assertEqual(saved["written"], 3)
+
+    def test_an_imported_book_cannot_add_words_to_a_day_ahead_kept_here(self):
+        for name, request in self.strays():
+            with self.subTest(store=name):
+                other = self.stray((self.far, 4), key=OwnershipTest.other, chapter=TWO["id"])
+                other["chapters"][0]["ids"]["0"][0] = key = OwnershipTest.other
+                other["chapters"][0]["credit"]["live"] = {key: [0, 5, 10, 15]}
+                self.assertEqual(request("POST", "/api/import", dict(entries=[], projects=[other]))["status"], 200)
+                books = {p["id"]: p["written"] for p in request("GET", "/api/projects")["body"]["projects"]}
+                self.assertEqual(books, {BOOK_ID: 3, OwnershipTest.other: 0})
+                self.assertNotIn(key, self.saved(request, self.far)["survivors"])
+                saved = request("PUT", BOOK, dict(self.stray((self.far, 3), revision=1), title="Later"))["body"]
+                self.assertEqual(saved["written"], 3)
+
+    def test_goal_without_a_date_belongs_to_the_writing_day(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                self.write(journal(self.east), self.day, 1)
+                # The page exists, so an undated change must be told about it.
+                result = journal(self.west)("PUT", "/api/settings", {"goal": 50})
+                self.assertEqual((result["status"], result["body"]["entry"]["date"]), (409, self.day))
+
+    def test_an_order_change_after_flying_west_reaches_the_page_day(self):
+        for name, journal in self.journals():
+            with self.subTest(store=name):
+                chapters = [dict(ONE, text="One"), dict(TWO, text="Two")]
+                book = dict(id=BOOK_ID, title="Title", kind="book", archived=False, revision=0, frozen=0, chapters=chapters,
+                            editedChapters=[c["id"] for c in chapters], projectSize=1,
+                            activity=dict(date=self.day, revision=0, text="Dawn"))
+                saved = journal(self.east)("PUT", BOOK, book)["body"]
+                saved.pop("activity")
+                landed = journal(self.west)
+                self.assertEqual(landed("PUT", BOOK, dict(saved, chapters=chapters[::-1]))["status"], 200)
+                drafts = landed("GET", f"/api/entries/{self.day}/chapters")["body"]["chapters"]
+                self.assertEqual([d["chapterOrder"] for d in drafts if "chapterOrder" in d], [[TWO["id"], ONE["id"]]])
 
 
 class OwnershipTest(StoreTestCase):
@@ -969,7 +1296,8 @@ class OwnershipTest(StoreTestCase):
                 self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
                 [saved] = request("GET", "/api/entries")["body"]["entries"]
                 self.assertEqual((saved["title"], saved["tokens"], saved["projectWords"]), ("Morning", "", 1))
-                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow))
+                # Only a page with something on it moves the day past the clock.
+                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow, title="Later"))
                 [_, closed] = request("GET", "/api/entries")["body"]["entries"]
                 self.assertEqual(closed["survivors"], self.address)
 
@@ -981,7 +1309,7 @@ class OwnershipTest(StoreTestCase):
                 request("PUT", path, dict(text="rain", revision=0, entered=1))
                 incoming = dict(entries=[], projects=[self.book(BOOK_ID, self.today)])
                 self.assertEqual(request("POST", "/api/import", incoming)["status"], 200)
-                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow))
+                request("PUT", "/api/entries/" + self.tomorrow, self.entry(self.tomorrow, title="Later"))
                 [_, saved] = request("GET", "/api/entries")["body"]["entries"]
                 self.assertNotIn("origins", saved)
                 self.assertEqual((saved["text"], saved["survivors"]), ("rain", self.address))
@@ -1033,6 +1361,49 @@ class OwnershipTest(StoreTestCase):
 
 
 class JournalTest(StoreTestCase):
+    def test_a_replaced_version_outlives_the_next_saves(self):
+        page = dict(date=DAY, text="Three newer minutes.", revision=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[dict(ONE, text="Newer chapter.")])
+
+        for home, request in self.stores():
+            for keep in (False, True):
+                with self.subTest(store=home.name, keep=keep):
+                    day = DAY if keep else "2024-03-01"
+                    path, manuscript = "/api/entries/" + day, dict(book, id=BOOK_ID if keep else TWO["id"])
+                    # An opening copy and one more in the same ten minutes come first.
+                    entry = request("PUT", path, dict(page, date=day, text="Opening."))["body"]
+                    project = request("PUT", "/api/projects/" + manuscript["id"], dict(manuscript, title="Opening"))["body"]
+                    entry = request("PUT", path, dict(entry, text=page["text"]))["body"]
+                    project = request("PUT", "/api/projects/" + manuscript["id"], dict(project, title="Newer title"))["body"]
+                    flag = dict(keepPrevious=True) if keep else {}
+                    replaced = entry["revision"], project["revision"]
+                    # Without the flag nothing large goes, which is kept as well.
+                    entry = request("PUT", path, dict(entry, text="An old draft." if keep else page["text"] + " One more.", **flag))["body"]
+                    old = [dict(ONE, text="An old chapter." if keep else "Newer chapter. More.")]
+                    project = request("PUT", "/api/projects/" + manuscript["id"], dict(project, title="Old", chapters=old, **flag))["body"]
+                    self.assertNotIn("keepPrevious", entry | project)
+                    for i in range(10):
+                        entry = request("PUT", path, dict(entry, text=f"{entry['text']} More {i}"))["body"]
+                        project = request("PUT", "/api/projects/" + manuscript["id"], dict(project, title=f"More {i}"))["body"]
+                    versions = [v["revision"] for v in request("GET", path + "/revisions/list")["body"]["versions"]]
+                    self.assertEqual(replaced[0] in versions, keep, versions)
+                    books = request("GET", f"/api/projects/{manuscript['id']}/revisions")["body"]["projects"]
+                    self.assertEqual(replaced[1] in [v["revision"] for v in books], keep)
+                    if keep:
+                        [kept] = [v for v in books if v["revision"] == replaced[1]]
+                        self.assertEqual(kept["chapters"][0]["text"], "Newer chapter.")
+                        [kept] = request("GET", f"{path}/revisions/{replaced[0]}")["body"]["entries"]
+                        self.assertEqual(kept["text"], page["text"])
+                        # Exports and restores carry it, and the mark stays behind.
+                        backup = request("GET", "/api/backup")["body"]
+                        self.assertIn(page["text"], [v["text"] for v in backup["revisions"]])
+                        # Nor does it go by itself when a month has passed.
+                        with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
+                            db.execute("UPDATE settings SET value=value-31*86400 WHERE name GLOB 'kept:*'")
+                        request("PUT", path, dict(entry, text=entry["text"] + " Last."))
+                        versions = [v["revision"] for v in request("GET", path + "/revisions/list")["body"]["versions"]]
+                        self.assertIn(replaced[0], versions)
+
     def test_partial_restore_reconciles_live_writing_under_the_import_lock(self):
         today = date.today().isoformat()
         path = "/api/entries/" + today
@@ -2763,6 +3134,259 @@ class JournalTest(StoreTestCase):
                     written = updated
 
 
+@unittest.skipUnless(current_build(DESKTOP_TESTS, "Sources", "Tests"), "Run desktop/build.sh --test for import roots")
+class ImportRootsTest(StoreTestCase):
+    """On an iPhone or iPad the store keeps every imported document as it arrived."""
+    command = [DESKTOP_TESTS, "--keep-originals"]
+    other, today, yesterday = OwnershipTest.other, OwnershipTest.today, OwnershipTest.yesterday
+    entry, book = OwnershipTest.entry, OwnershipTest.book
+    address, typed = OwnershipTest.address, [[0, 4, "typed", yesterday]]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name) / "swift"
+        self.request = self.launch(self.home)
+
+    def sql(self, query, *values):
+        with closing(sqlite3.connect(self.home / "journal.sqlite3")) as db, db:
+            return db.execute(query, values).fetchall()
+
+    def roots(self):
+        rows = self.sql("SELECT name,text,body,at FROM sync_root ORDER BY name")
+        return {name: (text, json.loads(body), at) for name, text, body, at in rows}
+
+    def tables(self):
+        return [name for name, in self.sql("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+
+    def restore(self, status=200, **data):
+        result = self.request("POST", "/api/import", dict(dict(entries=[]), **data))
+        self.assertEqual(result["status"], status, result)
+        return result["body"]
+
+    def documents(self):
+        """A page and a book that both lose word credit when they are restored."""
+        page = self.entry(self.yesterday, text="rain", origins=[[0, 4, "typed", self.yesterday]], tokens="0,4",
+                          ids={"0": [TWO["id"], 0]}, live={TWO["id"]: [0]}, pageWords=1)
+        self.assertEqual(self.request("PUT", "/api/entries/" + self.yesterday, page)["status"], 200)
+        return dict(entries=[dict(page, date=self.today)], projects=[self.book(BOOK_ID, self.today)])
+
+    def test_new_and_edited_journals_have_no_roots(self):
+        self.request("PUT", ENTRY, dict(date=DAY, text="Rain", revision=0))
+        self.assertNotIn("sync_root", self.tables())
+        self.assertNotIn("sync_root", str(self.request("GET", "/api/backup")["body"]))
+
+    def test_roots_are_stored_before_credit_is_settled(self):
+        data = self.documents()
+        started = int(time.time() * 1000)
+        self.restore(**data)
+        roots = self.roots()
+        book = "book." + BOOK_ID
+        self.assertEqual(set(roots), {"day." + self.today, "chapter." + ONE["id"], book})
+        text, body, at = roots.pop(book)
+        self.assertEqual((text, body), ("", dict(server.project_data(data["projects"][0]), chapters=[ONE["id"]], revision=1)))
+        self.assertTrue(started <= at <= time.time() * 1000)
+        rain = hashlib.sha256(b"rain").hexdigest()[:32]
+        for name, (text, body, at) in roots.items():
+            self.assertEqual((text, body["origins"], body["ids"]), (rain, self.typed, {"0": [TWO["id"], 0]}), name)
+            self.assertTrue(started <= at <= time.time() * 1000)
+        self.assertEqual(roots["day." + self.today][1]["live"], {TWO["id"]: [0]})
+        chapter = data["projects"][0]["chapters"][0]
+        self.assertEqual(roots["chapter." + ONE["id"]][1], server.project_data(data["projects"][0])["chapters"][0])
+        self.assertEqual(roots["chapter." + ONE["id"]][1]["text"], chapter["text"])
+        # The journal's own copies gave up the word that yesterday's page holds.
+        page = self.request("GET", "/api/entries")["body"]["entries"][0]
+        [book] = self.request("GET", "/api/projects")["body"]["projects"]
+        self.assertEqual((page["origins"], book["chapters"][0]["origins"]), ([[0, 4, "pasted"]],) * 2)
+
+    def test_text_is_kept_byte_for_byte(self):
+        text = "Cafe\u0301 Café\r\n🦦\u2028a\0b/\ufeff\\\"\n"
+        chapters = [dict(ONE, text=text), dict(TWO, text="")]
+        book = dict(id=BOOK_ID, title="Book", kind="script", archived=False, chapters=chapters)
+        self.restore(version=2, entries=[dict(date=DAY, text=text, revision=7)], projects=[dict(book, revision=3)])
+        roots = self.roots()
+        for name, value in [("day." + DAY, text), ("chapter." + ONE["id"], text), ("chapter." + TWO["id"], "")]:
+            self.assertEqual(roots[name][:1], (hashlib.sha256(value.encode()).hexdigest()[:32],))
+            self.assertEqual(roots[name][1]["text"], value)
+        self.assertEqual(roots["day." + DAY][1]["revision"], 7)
+
+    def test_the_first_import_wins_and_skipped_documents_have_no_root(self):
+        local = self.request("PUT", ENTRY, dict(date=DAY, text="Local", revision=0))["body"]
+        book = self.book(BOOK_ID, self.today)
+        self.restore(entries=[dict(date=DAY, text="Skipped")], projects=[book])
+        first = self.roots()
+        self.assertEqual(set(first), {"chapter." + ONE["id"], "book." + BOOK_ID})
+        # Import a changed copy, both in the skipped book and in a new one.
+        chapter = dict(ONE, text="Changed")
+        self.restore(entries=[dict(date="2024-03-01", text="New")],
+                     projects=[dict(id=key, title="", kind="book", archived=False, chapters=[chapter, dict(TWO, id=extra)])
+                               for key, extra in [(BOOK_ID, BOOK_ID), (self.other, self.other)]])
+        roots = self.roots()
+        self.assertEqual(set(roots), {"chapter." + ONE["id"], "chapter." + self.other, "day.2024-03-01",
+                                      "book." + BOOK_ID, "book." + self.other})
+        for name in first:
+            self.assertEqual(roots[name], first[name])
+        self.assertEqual(self.request("GET", "/api/entries")["body"]["entries"][-1], local)
+
+    def test_a_book_keeps_its_fields_and_the_order_of_its_chapters(self):
+        ids = [f"{n:08x}-0000-4000-8000-000000000000" for n in range(12, 0, -1)]
+        split = {"from": ids[0], "date": DAY, "at": 1, "before": 0, "words": 1}
+        chapters = [dict(id=key, title=f"Chapter {i}", text="x", split=split if i == 9 else None)
+                    for i, key in enumerate(ids)]
+        chapters = [{k: v for k, v in chapter.items() if v is not None} for chapter in chapters]
+        title = "Cafe\u0301 \"Café\" \\ 🦦\u2028"
+        book = dict(id=BOOK_ID, title=title, kind="script", archived=True, revision=3, updatedAt=5, chapters=chapters,
+                    target=dict(words=90_000, mode="atLeast", deadline=self.today),
+                    legacyFloors={TWO["id"]: dict(date=DAY, words=4)})
+        empty = dict(id=self.other, title="", kind="story", archived=False, revision=1, updatedAt=6, chapters=[])
+        self.restore(version=2, projects=[book, empty])
+        roots = self.roots()
+        for project, order in [(book, ids), (empty, [self.other])]:  # Every project has a chapter.
+            text, body, _ = roots["book." + project["id"]]
+            self.assertEqual((text, body), ("", dict(server.project_data(project), chapters=order)))
+
+    def test_a_busy_journal_fails_the_import_and_keeps_the_chance_of_roots(self):
+        data = self.documents()
+        before = self.request("GET", "/api/backup")["body"]
+        path = self.home / "journal.sqlite3"
+        with closing(sqlite3.connect(path, isolation_level=None, check_same_thread=False)) as reader:
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM entries").fetchall()
+            # The import gives up after 15 seconds. A second attempt without
+            # roots would then succeed when the reader lets go.
+            release = threading.Timer(17, reader.execute, ["COMMIT"])
+            release.start()
+            try:
+                self.restore(500, **data)
+            finally:
+                release.cancel()
+                release.join()
+        self.assertEqual(self.request("GET", "/api/backup")["body"], before)
+        result = self.restore(**data)
+        self.assertEqual((result["imported"], result["projectsImported"]), (1, 1))
+        self.assertEqual(set(self.roots()), {"day." + self.today, "chapter." + ONE["id"], "book." + BOOK_ID})
+
+    def test_batches_store_roots_once_published(self):
+        batch = dict(id=TWO["id"], total=2, index=0)
+        self.restore(entries=[dict(date=DAY, text="First")], batch=batch)
+        self.assertNotIn("sync_root", self.tables())
+        self.restore(entries=[dict(date="2024-03-01", text="Second")], batch=dict(batch, index=1))
+        self.assertEqual({name: body["text"] for name, (_, body, _) in self.roots().items()},
+                         {"day." + DAY: "First", "day.2024-03-01": "Second"})
+
+    def test_a_failing_root_write_leaves_the_import_intact(self):
+        root = "CREATE TABLE sync_root (name TEXT PRIMARY KEY, text TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)"
+        block = "CREATE TRIGGER block BEFORE INSERT ON sync_root WHEN NEW.name GLOB '{}.*' BEGIN SELECT RAISE({}, 'no'); END"
+        folder = self.home.parent
+        for i, cause in enumerate((
+            [root, block.format("chapter", "ABORT")], [root, block.format("chapter", "FAIL")],
+            [root, block.format("book", "ABORT")],
+            ["CREATE TABLE sync_root (other TEXT)"], ["CREATE VIEW sync_root AS SELECT 1 AS name"],
+        )):
+            with self.subTest(cause=cause[-1]):
+                results = []
+                for name, statements in [("plain", []), ("blocked", cause)]:
+                    self.home = folder / f"{name}-{i}"
+                    self.request = self.launch(self.home)
+                    data = dict(self.documents(), earned={"robin": DAY})
+                    for statement in statements:
+                        self.sql(statement)
+                    results.append((self.restore(**data), self.stable(self.request("GET", "/api/backup")["body"])))
+                self.assertEqual(*results)
+                self.assertEqual((results[1][0]["imported"], results[1][0]["projectsImported"]), (1, 1))
+                # Keep every root of an import or none of them.
+                if root in cause:
+                    self.assertEqual(self.roots(), {})
+                    self.sql("DROP TRIGGER block")
+                    self.restore(entries=[dict(date=DAY, text="Later")])
+                    self.assertEqual(set(self.roots()), {"day." + DAY})
+
+    def stable(self, value):
+        if isinstance(value, dict):
+            return {k: self.stable(v) for k, v in value.items() if k != "updatedAt"}
+        return [self.stable(v) for v in value] if isinstance(value, list) else value
+
+    def test_an_import_survives_losing_its_transaction(self):
+        # SQLite can end the transaction itself. Writing on after that would
+        # publish part of a restore, so the import starts again without roots.
+        self.restore(**self.documents())
+        expected = self.stable(self.request("GET", "/api/backup")["body"])
+        self.home = self.home.parent / "lost"
+        self.request = self.launch(self.home)
+        data = self.documents()
+        self.sql("CREATE TABLE sync_root (name TEXT PRIMARY KEY, text TEXT, body TEXT, at INTEGER)")
+        self.sql("CREATE TRIGGER block BEFORE INSERT ON sync_root BEGIN SELECT RAISE(ROLLBACK, 'full'); END")
+        result = self.restore(**data)
+        self.assertEqual((result["imported"], result["projectsImported"]), (1, 1))
+        self.assertEqual(self.stable(self.request("GET", "/api/backup")["body"]), expected)
+        self.assertEqual(self.roots(), {})
+
+    def test_a_full_disk_loses_the_roots_before_the_import(self):
+        text = "rain " * 200_000
+        data = dict(entries=[dict(date=DAY, text=text), dict(date="2024-03-01", text="Short")])
+
+        def limited(megabytes):
+            def prepare():
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (int(megabytes * 1e6),) * 2)
+            self.home = self.home.parent / str(megabytes)
+            self.request = self.launch(self.home, prepare=prepare)
+
+        limited(1.6)  # Room for the page, but not for a second copy.
+        self.assertEqual(self.restore(**data)["imported"], 2)
+        self.assertEqual([e["text"] for e in self.request("GET", "/api/entries")["body"]["entries"]], ["Short", text])
+        self.assertNotIn("sync_root", self.tables())
+        limited(0.6)  # No room for the page: keep nothing.
+        self.restore(500, **data)
+        self.assertEqual(self.request("GET", "/api/entries")["body"], {"entries": []})
+        limited(4)
+        self.assertEqual(self.restore(**data)["imported"], 2)
+        self.assertEqual(len(self.roots()), 2)
+
+    def test_a_failed_import_keeps_no_roots(self):
+        note = dict(date=self.today, revision=0, text="", floor=10**7, origins=[])
+        self.assertEqual(self.request("PUT", "/api/entries/" + self.today, note)["status"], 200)
+        credit = dict(date=self.today, words=1)
+        chapter = dict(ONE, text="rain", origins=[[0, 4, "typed", self.today]], credit=credit, frozen=0)
+        book = dict(id=BOOK_ID, title="Book", kind="book", archived=False, chapters=[chapter],
+                    written=1, frozen=0, credit=credit)
+        self.restore(400, entries=[dict(date=DAY, text="More")], projects=[book])
+        self.assertNotIn("sync_root", self.tables())
+
+    def test_a_journal_with_roots_still_opens_in_the_python_store(self):
+        self.restore(**self.documents())
+        roots = self.roots()
+        python = Reference(server.Journal(self.home)).request
+        self.assertEqual(python("GET", "/api/backup"), self.request("GET", "/api/backup"))
+        page = python("GET", "/api/entries")["body"]["entries"][0]
+        saved = python("PUT", "/api/entries/" + self.today, dict(page, title="Edited"))
+        self.assertEqual(saved["status"], 200)
+        result = python("POST", "/api/import", dict(entries=[dict(date=DAY, text="From Python")]))
+        self.assertEqual((result["status"], result["body"]["imported"]), (200, 1))
+        self.assertEqual(self.roots(), roots)
+        again = self.launch(self.home)
+        self.assertEqual(again("GET", "/api/backup"), python("GET", "/api/backup"))
+        # A backup restores without the table.
+        self.assertEqual(set(again("GET", "/api/backup")["body"]) & {"sync_root", "roots"}, set())
+
+    @unittest.skipUnless(current_build(BINARY, "Sources"), "Run desktop/build.sh --test for store parity")
+    def test_the_mac_app_keeps_no_roots(self):
+        self.restore(**self.documents())
+        backup, roots = self.request("GET", "/api/backup")["body"], self.roots()
+        # It opens a journal that has them, and leaves them alone.
+        self.command = [BINARY, "--serve-stdio"]
+        mac = self.launch(self.home)
+        self.assertEqual(mac("GET", "/api/backup")["body"], backup)
+        self.assertEqual(mac("POST", "/api/import", dict(entries=[dict(date=DAY, text="From the Mac")]))["body"]["imported"], 1)
+        self.assertEqual(self.roots(), roots)
+        # Otherwise an import is the same with or without them.
+        self.home = self.home.parent / "mac"
+        self.request = self.launch(self.home)
+        self.restore(**self.documents())
+        self.assertNotIn("sync_root", self.tables())
+        self.assertEqual(self.stable(self.request("GET", "/api/backup")["body"]), self.stable(backup))
+
+
 @unittest.skipUnless(current_build(BINARY, "Sources"), "Run desktop/build.sh --test for store parity")
 class NativeStoreTest(StoreTestCase):
     def test_only_the_http_transport_needs_a_launch_header(self):
@@ -2867,6 +3491,63 @@ class NativeStoreTest(StoreTestCase):
             for rev in range(1, 10):
                 self.assertEqual(request("PUT", path, dict(original, revision=rev, title=str(rev)))["status"], 200)
             self.assertEqual(request("GET", path + "/revisions/1")["body"], {"projects": [dict(original, revision=1)]})
+
+    def test_a_nearly_full_disk_costs_the_daily_backup_not_the_save(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        image, disk = Path(root.name) / "small.sparseimage", Path(root.name).resolve() / "disk"
+        disk.mkdir()
+        run = lambda *command: subprocess.run(command, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        run("hdiutil", "create", "-size", "120m", "-type", "SPARSE", "-fs", "HFS+", "-volname", "small", image)
+        run("hdiutil", "attach", image, "-nobrowse", "-noautoopen", "-mountpoint", disk)
+        self.addCleanup(run, "hdiutil", "detach", disk, "-force")
+        free = lambda: shutil.disk_usage(disk).free
+        megabyte = 1024 * 1024
+
+        def leave(size):
+            # Bytes that don't compress, in one file the test can resize.
+            ballast = disk / "ballast"
+            ballast.unlink(missing_ok=True)
+            with ballast.open("wb") as file:
+                extra = max(0, free() - size)
+                for start in range(0, extra, megabyte):
+                    file.write(os.urandom(min(megabyte, extra - start)))
+
+        home, backups = disk / "journal", disk / "journal/backups"
+        request = self.launch(home)
+        entry = request("PUT", ENTRY, dict(date=DAY, revision=0, text="rain " * 300_000))["body"]
+        backups.mkdir(mode=0o700)
+        old = server.dumps(dict(version=2, entries=[dict(date=DAY, text="rain " * 300_000)]))
+        for day in range(1, 11):
+            (backups / f"2026-01-{day:02}.json").write_text(f'{{"snapshotSequence":{day},' + old[1:])
+        today = backups / (date.today().isoformat() + ".json")
+
+        def save(text):
+            nonlocal entry
+            result = request("PUT", ENTRY, dict(entry, text=text))
+            self.assertEqual(result["status"], 200, result["body"])
+            entry = result["body"]
+            return entry.pop("backupWarning", None)
+
+        def kept():
+            return sorted(int(p.stem[-2:]) for p in backups.glob("2026-01-*.json"))
+
+        # Hopeless: say so, keep every earlier copy and save anyway.
+        leave(8 * megabyte)
+        self.assertIn("isn't enough space", save("Saved on a full disk."))
+        self.assertEqual((kept(), today.exists()), (list(range(1, 11)), False))
+        self.assertEqual([p.name for p in backups.iterdir() if not p.name.startswith("2026")], [])
+        # A little short: the oldest copies make way for today's, which is 1.5 MB
+        # and must leave 32 MB free.
+        entry = request("PUT", ENTRY, dict(entry, text="rain " * 300_000))["body"]
+        entry.pop("backupWarning", None)
+        leave(63 * megabyte // 2)
+        request = self.launch(home)
+        self.assertIsNone(save("After."))
+        self.assertTrue(server.valid_snapshot(today))
+        self.assertEqual(json.loads(today.read_text())["entries"][0]["text"], "rain " * 300_000)
+        self.assertIn(kept(), (list(range(2, 11)), list(range(3, 11))))
+        self.assertEqual(request("GET", "/api/entries")["body"]["entries"][0]["text"], "After.")
 
     def test_new_journal_rotates_its_own_backups_without_reopening(self):
         root = tempfile.TemporaryDirectory()
@@ -3193,3 +3874,84 @@ class NativeStoreTest(StoreTestCase):
         self.assertEqual((success[0], conflict[0]), (200, 409))
         self.assertEqual(conflict[1], {"entry": success[1]})
         self.assertEqual(shared.read(), native("GET", "/api/entries")["body"])
+
+
+@unittest.skipUnless(current_build(DESKTOP_TESTS, "Sources", "Tests"), "Run desktop/build.sh --test for sync tables")
+class SyncTablesTest(StoreTestCase):
+    """A journal that has synced opens in every version, and the tables go unnoticed."""
+    command = [DESKTOP_TESTS, "--serve-stdio"]
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.home, self.cloud = self.folder / "mac", self.folder / "cloud"
+        self.cloud.mkdir()
+        (self.cloud / "cloud.json").write_text(json.dumps(dict(format=1, seq=0, account="a1", zone=None, records={})))
+        now = datetime.combine(date.fromisoformat(DAY), clock(12), timezone.utc)
+        (self.folder / "clock.json").write_text(json.dumps(dict(now=now.timestamp() * 1000, zone="UTC")))
+
+    def device(self):
+        process = subprocess.Popen([*self.command, self.home, "--clock", self.folder / "clock.json", "--fake-cloud", self.cloud],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def ask(**request):
+            process.stdin.write(server.dumps(request) + "\n")
+            process.stdin.flush()
+            reply = json.loads(process.stdout.readline())
+            self.assertEqual(reply["status"], 200, reply)
+            return reply["body"]
+
+        def end():
+            process.stdin.close()
+            self.assertEqual(process.wait(timeout=10), 0)
+            process.stdout.close()
+        return ask, end
+
+    def rows(self):
+        with closing(sqlite3.connect(self.home / "journal.sqlite3")) as db:
+            names = [name for name, in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sync_%' AND type='table' ORDER BY name")]
+            return {name: db.execute(f"SELECT * FROM {name} ORDER BY 1,2").fetchall() for name in names}
+
+    def test_other_versions_read_write_and_restore_it(self):
+        ask, end = self.device()
+        entry = dict(date=DAY, text="Rain on Tuesday", revision=0, goal=750)
+        ask(method="PUT", path=ENTRY, body=entry)
+        ask(method="PUT", path=BOOK, body=dict(id=BOOK_ID, title="Book", kind="book", archived=False, revision=0, chapters=[ONE, TWO]))
+        ask(sync="turnOn", writer=TWO["id"])
+        self.assertEqual(ask(sync="run")["state"], "idle")
+        self.assertEqual(ask(method="GET", path="/api/sync/status")["waiting"], 0)
+        end()
+        before = self.rows()
+        self.assertTrue({"sync_base", "sync_copy", "sync_file", "sync_gone", "sync_inbox", "sync_note", "sync_pair", "sync_part",
+                         "sync_past", "sync_sent", "sync_state", "sync_was"} <= set(before))
+        self.assertTrue(before["sync_base"])
+        stores = [Reference(server.Journal(self.home)).request]
+        if current_build(BINARY, "Sources"):
+            old, self.command = self.command, StoreTestCase.command
+            stores.append(self.launch(self.home))
+            self.command = old
+        for number, request in enumerate(stores):
+            [page] = request("GET", "/api/entries")["body"]["entries"]
+            [book] = request("GET", "/api/projects")["body"]["projects"]
+            # Neither has the addresses, and neither says a word about the tables.
+            for path in ("/api/sync/status", "/api/sync/work", "/api/sync/copies"):
+                self.assertEqual(request("GET", path)["status"], 404)
+            for method, path in (("PUT", "/api/sync/apply"), ("PUT", "/api/sync/notes/" + BOOK_ID)):
+                self.assertEqual(request(method, path, {})["status"], 404)
+            text = page["text"] + "."
+            self.assertEqual(request("PUT", ENTRY, dict(page, text=text))["status"], 200)
+            self.assertEqual(request("PUT", BOOK, dict(book, title=f"Book {number}"))["status"], 200)
+            backup = request("GET", "/api/backup")["body"]
+            self.assertNotIn("sync", server.dumps(backup))
+            self.assertEqual(self.rows(), before)
+            # The backup goes into a new journal that knows nothing of sync.
+            fresh = Reference(server.Journal(self.folder / f"restored-{number}")).request
+            self.assertEqual(fresh("POST", "/api/import", backup)["status"], 200)
+            self.assertEqual(fresh("GET", "/api/entries")["body"]["entries"][0]["text"], text)
+        # What they changed is found and sent, without a trigger or a flag.
+        ask, end = self.device()
+        self.assertEqual(ask(sync="run")["state"], "idle")
+        end()
+        [day] = [record for name, record in json.loads((self.cloud / "cloud.json").read_text())["records"].items() if name == "day." + DAY]
+        self.assertEqual(json.loads(day["envelope"])["body"]["text"], "Rain on Tuesday" + "." * len(stores))

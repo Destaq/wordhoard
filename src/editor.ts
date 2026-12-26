@@ -27,6 +27,7 @@ import { address, inlineTokens, decodeProse, htmlParts, isSceneBreak, itemMarker
 import { blocks, cells, sameBlock, splitPoint, type Block } from './blocks.ts'
 import { appendDefinitions, bookDefinitions, combineChapters, manuscriptChapters, neededDefinitions, references,
   pasteReferences, splitDefinitions, type Definitions } from './references.ts'
+import { glass, longPress } from './glass.ts'
 import { parsedProse, plainText } from './prose.ts'
 import { elided, type Marks } from './language.ts'
 import { curl, curlText, inWord, marksFor, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
@@ -42,6 +43,7 @@ export interface Editor extends HTMLDivElement {
   readonly selectionEnd: number
   readonly disposed: boolean
   readonly composition?: Promise<void>
+  readonly styles: readonly string[]
   readonly selectionBeforeInput: EditSelection | undefined
   setChapters(chapters: readonly string[], definitions: Definitions): void
   setSelectionRange(start: number, end?: number): void
@@ -1674,6 +1676,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       return setEmpty()
     }
     const selection = document.activeElement === el ? document.getSelection() : null
+    // Read once. After a removal Chromium works the selection out again.
+    let ends = inside(selection) ? [selection.anchorNode, selection.focusNode] : []
     // Don't look up each line by number. After a removal the browser counts
     // the children again from the top.
     let div = el.children[head] ?? null
@@ -1684,8 +1688,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       // Once its line is gone, the selection counts the lines above it instead.
       // WebKit then counts them again for each line of the chapter it styles.
       // Every caller selects anew, so take the selection out of the line first.
-      if (inside(selection) && [selection.anchorNode, selection.focusNode].some(node => node === el || line.contains(node)))
-        selection.removeAllRanges()
+      if (ends.some(node => node === el || line.contains(node))) {
+        selection?.removeAllRanges()
+        ends = []
+      }
       line.remove()
     }
     el.insertBefore(lineFragment(head, lines.length - tail), el.children[head] || null)
@@ -1963,6 +1969,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Enter continues a list or quote. An empty item ends the list, and each
   // new task starts unchecked, even after a completed task.
   function newline(step = false) {
+    finishBreak()
     const {start, end} = readSelection() || saved
     if (start === end) settleQuote(start, '\n')
     const style = keptStyle(start, end, start === end)
@@ -1970,6 +1977,16 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     // The next paragraph goes on in the same style.
     if (style) keepStyle({...style, left:0})
     if (pending) pending.loose = Math.max(0, saved.end - start)
+  }
+  // An iPhone turns the hyphens of a scene break into dashes. Restore them
+  // before the line ends.
+  function finishBreak() {
+    const {start, end} = readSelection() || saved
+    const i = lineIndex(start), line = lines[i] ?? ''
+    if (!glass.dashes || start !== end || start !== lineStart(i) + line.length || locked(context[i])) return
+    const quote = context[i]?.quote ? /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? '' : ''
+    if (/^[ \t]*(?:[–—]-+|-[–—]-*)[ \t]*$/.test(line.slice(quote.length)))
+      replace(start - line.length + quote.length, start, '---', 'insertReplacementText')
   }
   function breakLine(start: number, end: number, step: boolean) {
     const all = value(), from = start ? all.lastIndexOf('\n', start - 1) + 1 : 0
@@ -2397,7 +2414,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       ev.dataTransfer.dropEffect = dragging && !ev.altKey ? 'move' : 'copy'
     }
   })
-  function dropPoint({clientX:x, clientY:y, target}: DragEvent) {
+  function dropPoint({clientX:x, clientY:y, target}: MouseEvent) {
     const caret = document.caretPositionFromPoint?.(x, y)
     if (caret && el.contains(caret.offsetNode)) return point(caret.offsetNode, caret.offset)
     const range = document.caretRangeFromPoint?.(x, y)
@@ -2438,7 +2455,11 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   const track = () => {
     if (composition) return
     const sel = readSelection()
-    if (sel) { saved = sel; markActive(sel.start, sel.end) }
+    if (sel) {
+      saved = sel
+      // Showing or hiding markers would move the text under a selection handle.
+      if (!glass.freezeMarkers || sel.start === sel.end) markActive(sel.start, sel.end)
+    }
     // Dictation keeps the original insertion range even if WebKit clears the selection.
     if (readOnly()) return
     const moved = (at: number) => !sel || sel.start !== at || sel.end !== at
@@ -2448,8 +2469,41 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Ignore that range until we restore ours. A pointer's default action
   // places its own caret after focus and selectionchange tracks it normally.
   el.addEventListener('focus', () => {
-    if (!composition) select(saved.start, saved.end)
+    if (composition) return
+    // A finger that is still down selects the word under it, once it has gone.
+    // Before that there is only a caret, even if words were selected: iOS
+    // stretches a selection to wherever the finger is, and typing would replace
+    // all of that.
+    const held = glass.firstTouch ? longPress(press => {
+      if (!(press.target instanceof Node) || !el.contains(press.target)) return
+      const at = dropPoint(press), word = press.target !== el
+      return {at, y: press.clientY, lift() {
+        if (document.activeElement !== el) return
+        if (word) selectWord(at)
+        else select(at)
+      }}
+    }) : undefined
+    // iOS scrolls to the caret, above the keyboard. If that would take the held
+    // word off the screen, the caret goes there at once.
+    if (held) select(hides(held.y) ? held.at : saved.end)
+    else select(saved.start, saved.end)
   })
+  function hides(y: number) {
+    const {top, bottom} = caretRect(saved.end), room = window.innerHeight / 2
+    const moved = y - (top < 0 ? top : Math.max(0, bottom - room))
+    return moved < 0 || moved > window.innerHeight
+  }
+  if (glass.firstTouch) el.addEventListener('dblclick', ev => {
+    const at = readSelection()
+    if (at && at.start === at.end && ev.target !== el && !(ev.target instanceof HTMLInputElement)) selectWord(at.end)
+  })
+  function selectWord(at: number) {
+    const text = value(), from = text.lastIndexOf('\n', at - 1) + 1, to = text.indexOf('\n', at)
+    const parts = new Intl.Segmenter(undefined, {granularity:'word'}).segment(text.slice(from, to < 0 ? undefined : to))
+    const word = [...parts].find(part => part.isWordLike && from + part.index <= at && at <= from + part.index + part.segment.length)
+    if (word) select(from + word.index, from + word.index + word.segment.length)
+    else select(at)
+  }
   el.addEventListener('blur', () => {
     if (!composition) saved = readSelection() ?? saved
     // When the whole window loses focus the caret stays in the page, and the
@@ -2496,7 +2550,14 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     clearMatch = paintMatch(rangeAt(start, end))
   }
   el.addEventListener('input', () => highlight(), true)
+  // Bold, italic and so on at the caret, including a style just chosen for the next word.
+  function styles() {
+    const {start} = readSelection() || saved, i = lineIndex(start)
+    const found = pending?.at === start ? pending.styles : stylesAt(lineRuns(lines[i] ?? '', context[i]), start - lineStart(i))
+    return found.map(kind)
+  }
   const editor = Object.assign(el, {
+    styles: [] as readonly string[],
     value: '', selectionStart: 0, selectionEnd: 0, selectionBeforeInput, placeholder: '', readOnly: false, disposed: false,
     setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight, rangeAt,
     setChapters(siblings: readonly string[], refs: Definitions) {
@@ -2572,6 +2633,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     selectionStart: {get: () => (readSelection() || saved).start},
     selectionEnd: {get: () => (readSelection() || saved).end},
     disposed: {get: () => disposed},
+    styles: {get: styles},
     composition: {get: () => composition},
     selectionBeforeInput: {get: () => selectionBeforeInput},
     placeholder: {get: () => el.dataset.placeholder || '', set: (text: string) => { el.dataset.placeholder = text }},
@@ -2582,17 +2644,20 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
 }
 
 // Shared by Settings and the keyboard shortcut outside the writing surface.
-export const formattingHelp = `
-  <p class="hint">Select words to format them, or choose a style and start typing. On Windows and Linux, use Ctrl for ⌘.</p>
+// The iPhone and iPad page lists the Markdown but no keyboard shortcuts.
+export function formattingHelp(ios: boolean) {
+  const keys = (shortcut: string) => ios ? '' : `<kbd>${shortcut}</kbd>`
+  return `
+  <p class="hint">Select words to format them, or choose a style and start typing.</p>
   <dl class="formats">
-    <dt>Italic</dt><dd><code>*word* or _word_</code><kbd>⌘ I</kbd></dd>
-    <dt>Bold</dt><dd><code>**word** or __word__</code><kbd>⌘ B</kbd></dd>
-    <dt>Bold italic</dt><dd><code>***word***</code><kbd>⌘ B then ⌘ I</kbd></dd>
-    <dt>Highlight</dt><dd><code>==revise==</code><kbd>⌘ Shift H</kbd></dd>
-    <dt>Strike</dt><dd><code>~~cut~~</code><kbd>⌘ Shift X</kbd></dd>
+    <dt>Italic</dt><dd><code>*word* or _word_</code>${keys('⌘ I')}</dd>
+    <dt>Bold</dt><dd><code>**word** or __word__</code>${keys('⌘ B')}</dd>
+    <dt>Bold italic</dt><dd><code>***word***</code>${keys('⌘ B then ⌘ I')}</dd>
+    <dt>Highlight</dt><dd><code>==revise==</code>${keys('⌘ Shift H')}</dd>
+    <dt>Strike</dt><dd><code>~~cut~~</code>${keys('⌘ Shift X')}</dd>
     <dt>Inline code</dt><dd><code>\`code\`</code></dd>
-    <dt>Link</dt><dd><code>[text](https://example.org)</code><kbd>⌘ K</kbd></dd>
-    <dt>Open link</dt><dd><kbd>⌘ click</kbd></dd>
+    <dt>Link</dt><dd><code>[text](https://example.org)</code>${keys('⌘ K')}</dd>
+    ${ios ? '' : '<dt>Open link</dt><dd><kbd>⌘ click</kbd></dd>'}
     <dt>Footnote</dt><dd><code>word[^1]\n[^1]: A note.</code></dd>
     <dt>Headings</dt><dd><code># Title</code> to <code>###### Title</code></dd>
     <dt>Quote</dt><dd><code>&gt; A quotation</code></dd>
@@ -2602,7 +2667,7 @@ export const formattingHelp = `
     <dt>Code block</dt><dd><code>\`\`\`\nCode here\n\`\`\`</code></dd>
     <dt>Table</dt><dd><code>| Who | Where |\n| --- | ----- |\n| Ada | Rome  |</code></dd>
   </dl>
-  <p class="hint">Press Enter to continue a list or quote. Press it again on a blank line to finish. Click a checkbox to mark a task done.</p>
+  <p class="hint">Press ${ios ? 'Return' : 'Enter'} to continue a list or quote. Press it again on a blank line to finish. ${ios ? 'Tap' : 'Click'} a checkbox to mark a task done.</p>${ios ? '' : `
   <h3>Keyboard shortcuts</h3>
   <dl class="formats">
     <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
@@ -2612,9 +2677,9 @@ export const formattingHelp = `
     <dt>New chapter or act</dt><dd><kbd>⌘ Enter</kbd></dd>
     <dt>Find</dt><dd><kbd>⌘ F</kbd></dd>
     <dt>Search manuscript or journal</dt><dd><kbd>⌘ Shift F</kbd></dd>
-    <dt>Replace</dt><dd><kbd>⌘ Option F</kbd> or Ctrl H on Windows and Linux</dd>
+    <dt>Replace</dt><dd><kbd>⌘ Option F</kbd></dd>
     <dt>Undo</dt><dd><kbd>⌘ Z</kbd></dd>
-    <dt>Redo</dt><dd><kbd>⌘ Shift Z</kbd> or Ctrl Y on Windows and Linux</dd>
+    <dt>Redo</dt><dd><kbd>⌘ Shift Z</kbd></dd>
     <dt>Cut, copy, paste</dt><dd><kbd>⌘ X, ⌘ C, ⌘ V</kbd></dd>
     <dt>Save</dt><dd><kbd>⌘ S</kbd></dd>
     <dt>Focus mode</dt><dd><kbd>F11 or ⌘ Shift Enter</kbd></dd>
@@ -2623,4 +2688,5 @@ export const formattingHelp = `
     <dt>Leave editor</dt><dd><kbd>Shift Tab</kbd></dd>
     <dt>Go to the tools</dt><dd><kbd>Esc</kbd>, then <kbd>Tab</kbd></dd>
     <dt>Formatting</dt><dd><kbd>?</kbd> outside the editor</dd>
-  </dl>`
+  </dl>`}`
+}

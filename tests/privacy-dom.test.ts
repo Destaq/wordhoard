@@ -105,7 +105,7 @@ test('the writer handles reading view, exports, imported books and draft recover
     for (const ch of source) editor.insertText(ch)
     assert.equal(editor.value, source)
     assert.equal(editor.textContent, source)
-    assert.equal(editor.querySelector('.mk'), null)
+    assert.ok(!editor.querySelector('.mk'))
     assert.equal(countWords(editor.value), 1)
     assert.equal(document.querySelector('#wordcount')?.textContent, '1 word')
     const day = {...entry, text:editor.value}
@@ -119,7 +119,7 @@ test('the writer handles reading view, exports, imported books and draft recover
     window.dispatchEvent(new window.Event('beforeprint'))
     const printed = document.querySelector('#print-copy')
     window.dispatchEvent(new window.Event('afterprint'))
-    assert.equal(document.querySelector('#print-copy'), null)
+    assert.ok(!document.querySelector('#print-copy'))
     click('more')
     click('export-one')
     await nextTask()

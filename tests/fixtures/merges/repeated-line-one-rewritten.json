@@ -1,0 +1,8 @@
+{
+  "about": "One side took out the second of two equal lines, the other rewrote the first. Both still have it.",
+  "base": "Come in.\nNobody moved.\nCome in.",
+  "cloud": "Come in.\nNobody moved.",
+  "local": "Go away!\nNobody moved.\nCome in.",
+  "result": "Come in.\nGo away!\nNobody moved.",
+  "ok": true
+}

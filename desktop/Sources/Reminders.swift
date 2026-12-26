@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import UserNotifications
 
 struct ReminderProgress: Equatable {
@@ -33,7 +37,10 @@ struct ReminderProgress: Equatable {
                   calendar: Calendar = Calendar(identifier: .gregorian)) -> [UNNotificationRequest] {
         let iso = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
         let today = calendar.startOfDay(for: now)
-        let current = today.formatted(iso) == day
+        // After flying west the page can be dated tomorrow. Today's page is then
+        // finished, so its reminders are skipped and tomorrow is current.
+        let ahead = WritingDay.next(after: today.formatted(iso)) == day ? 1 : 0
+        let current = ahead == 1 || today.formatted(iso) == day
         let yesterday = calendar.date(byAdding: .day, value: -1, to: today)?.formatted(iso) == day
         let evening = Self.evening
 
@@ -41,9 +48,9 @@ struct ReminderProgress: Equatable {
         // earns tomorrow's reminder, even if Wordhoard quits before midnight.
         // The native day change can arrive before WebKit updates its counts.
         var streakDay: Int?
-        if nudge && current && !started && streak >= 3 { streakDay = 0 }
+        if nudge && current && !started && streak >= 3 { streakDay = ahead }
         if nudge && completed && streak >= 2 {
-            if current { streakDay = 1 }
+            if current { streakDay = ahead + 1 }
             if yesterday { streakDay = 0 }
         }
 
@@ -56,14 +63,14 @@ struct ReminderProgress: Equatable {
             let id = "reminder.\(kind).\(date.formatted(iso))"
             let content = UNMutableNotificationContent()
             content.title = forStreak ? Self.streakTitle : Self.dailyTitle(calendar.component(.day, from: date))
-            content.body = current && offset == 0 ? body : Self.empty
+            content.body = current && offset == ahead ? body : Self.empty
             let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
         }
 
         var requests: [UNNotificationRequest] = []
-        for offset in (current && completed ? 1 : 0)...30 {
+        for offset in (ahead + (current && completed ? 1 : 0))...(ahead + 30) {
             // Combine the two when the writer chose 9:30 pm.
             if let daily = request(offset, at: minutes, forStreak: offset == streakDay && minutes == evening) {
                 requests.append(daily)
@@ -128,7 +135,12 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
 
     func launch() {
         center.delegate = self
-        for name in [NSApplication.didBecomeActiveNotification, .NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
+        #if os(macOS)
+        let active = NSApplication.didBecomeActiveNotification
+        #else
+        let active = UIApplication.didBecomeActiveNotification
+        #endif
+        for name in [active, .NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh(_:)), name: name, object: nil)
         }
         if enabled { enqueue() }
@@ -238,12 +250,13 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     private func save(_ enabled: Bool, _ minutes: Int, _ nudge: Bool) {
         if !enabled { cancelPending() }
         else if self.nudge && !nudge {
-            // Today's or tomorrow's nudge may predate the launch query.
+            // A nudge may predate the launch query. It can be two days away
+            // when the current page is dated tomorrow.
             let calendar = Calendar(identifier: .gregorian)
             let iso = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
             let now = Date()
             var ids = Set(confirmed.keys.filter { $0.hasPrefix("reminder.streak.") })
-            for offset in 0...1 {
+            for offset in 0...2 {
                 if let date = calendar.date(byAdding: .day, value: offset, to: now) {
                     ids.insert("reminder.streak.\(date.formatted(iso))")
                 }
@@ -348,10 +361,16 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              response.notification.request.identifier.hasPrefix("reminder.") else { return }
-        await openToday()
+    // iOS stops the app unless the handler is called on the main thread. An async
+    // version of this method would call it anywhere.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        let opens = response.actionIdentifier == UNNotificationDefaultActionIdentifier &&
+            response.notification.request.identifier.hasPrefix("reminder.")
+        nonisolated(unsafe) let done = completionHandler
+        Task { @MainActor in
+            if opens { openToday() }
+            done()
+        }
     }
 }

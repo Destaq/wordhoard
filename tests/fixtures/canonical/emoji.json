@@ -1,0 +1,27 @@
+{
+  "name": "day.2027-01-05",
+  "about": "Offsets count UTF-16 units.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "Rain \ud83c\udf27\ufe0f and \ud83d\udc69\u200d\ud83d\ude80.",
+    "title": "\ud83c\udf27",
+    "origins": [
+      [
+        0,
+        19,
+        "typed",
+        "2027-01-05"
+      ]
+    ],
+    "ids": {
+      "0": [
+        "aaaaaaaa-1111-4aaa-8aaa-000000000001",
+        0
+      ]
+    }
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"ids\":{\"0\":[\"aaaaaaaa-1111-4aaa-8aaa-000000000001\",0]},\"origins\":[[0,19,\"typed\",\"2027-01-05\"]],\"text\":\"Rain \ud83c\udf27\ufe0f and \ud83d\udc69\u200d\ud83d\ude80.\",\"title\":\"\ud83c\udf27\"}",
+  "hash": "33bd70c6154c5449bd7cf5a8ca44f265",
+  "textHash": "0aea55cdb8c7fb9490347580257f304f"
+}

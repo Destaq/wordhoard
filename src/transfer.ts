@@ -1,6 +1,6 @@
 import { isRecord, isList, uuid, isProjectTarget, isCast, projectLook, validDraftCounts, validLegacyOrigins } from './types.ts'
 import type { Backup, BackupHistory, Chapter, Credit, DatedChapter, DayDraft, Earned, Entries, Entry, ImportRequest, Project, TextRanges } from './types.ts'
-import { blankEntry, countWords, dailyCount, fullDate, GOAL, iso, recordImport } from './journal.ts'
+import { blankEntry, countWords, dailyCount, fullDate, GOAL, recordImport, writingToday } from './journal.ts'
 import { rangeKeys, validTokens, validRanges, validOrigins, validSources, validIds, validWordSet } from './origins.ts'
 import { fitWriting, requestLimit } from './credit-size.ts'
 import { importPassage } from './scenes.ts'
@@ -489,10 +489,11 @@ function readMonthly(source: string) {
   })
 }
 
-export function parseFile(filename: string, rawText: string, today = iso(), goal = GOAL, existing?: Entries): Entry[] {
+export function parseFile(filename: string, rawText: string, day?: string, goal = GOAL, existing?: Entries): Entry[] {
   const source = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
   if (!source.trim()) throw new Error('This file is empty.')
   if (source.includes('\0')) throw new Error('Choose a text, Markdown, or JSON file.')
+  const today = day ?? writingToday(existing ?? new Map())
   const defaults = {today, goal, existing}
   if (/\.json$/i.test(filename)) return readEntries(readBackup(source).entries, defaults)
   let entries

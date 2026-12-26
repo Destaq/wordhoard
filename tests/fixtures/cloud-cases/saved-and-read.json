@@ -1,0 +1,153 @@
+{
+  "about": "Tags and numbers follow each record. Only the newest version is kept.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": "a1",
+    "zone": {
+      "name": "Writing",
+      "made": "m1"
+    },
+    "records": {}
+  },
+  "steps": [
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":1}"
+        },
+        {
+          "name": "badges",
+          "kind": "badges",
+          "format": 1,
+          "envelope": "{\"n\":1}"
+        }
+      ],
+      "answer": {
+        "tags": {
+          "goal": "m1-1",
+          "badges": "m1-2"
+        }
+      }
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":1}",
+            "tag": "m1-1"
+          },
+          {
+            "name": "badges",
+            "kind": "badges",
+            "format": 1,
+            "envelope": "{\"n\":1}",
+            "tag": "m1-2"
+          }
+        ],
+        "failed": [],
+        "deleted": [],
+        "more": false,
+        "token": {
+          "made": "m1",
+          "seq": 2
+        }
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":2}",
+          "tag": "m1-1"
+        }
+      ],
+      "answer": {
+        "tags": {
+          "goal": "m1-3"
+        }
+      }
+    },
+    {
+      "call": "changes",
+      "token": {
+        "made": "m1",
+        "seq": 1
+      },
+      "answer": {
+        "items": [
+          {
+            "name": "badges",
+            "kind": "badges",
+            "format": 1,
+            "envelope": "{\"n\":1}",
+            "tag": "m1-2"
+          },
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":2}",
+            "tag": "m1-3"
+          }
+        ],
+        "failed": [],
+        "deleted": [],
+        "more": false,
+        "token": {
+          "made": "m1",
+          "seq": 3
+        }
+      }
+    },
+    {
+      "call": "changes",
+      "token": {
+        "made": "m1",
+        "seq": 3
+      },
+      "answer": {
+        "items": [],
+        "failed": [],
+        "deleted": [],
+        "more": false,
+        "token": {
+          "made": "m1",
+          "seq": 3
+        }
+      }
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal",
+        "day.2027-01-10"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":2}",
+            "tag": "m1-3"
+          }
+        ],
+        "missing": [
+          "day.2027-01-10"
+        ]
+      }
+    }
+  ]
+}

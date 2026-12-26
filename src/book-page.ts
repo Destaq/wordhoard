@@ -1,5 +1,6 @@
 import { chapterCopy, type ChapterCopy, type Editor } from './editor.ts'
 import { bookDefinitions } from './references.ts'
+import { glass } from './glass.ts'
 import { unitOf, unitTitle } from './scenes.ts'
 import { breakMark } from './markdown.ts'
 import type { Chapter, Project } from './types.ts'
@@ -11,6 +12,15 @@ import type { Chapter, Project } from './types.ts'
 // scene puts pos where the outline puts the start of a scene.
 export interface Place { chapter: string, pos: number, y?: number, near?: boolean, scene?: boolean }
 interface Section { el: HTMLElement, title: HTMLButtonElement, copy?: ChapterCopy, key?: string }
+
+// Scrolling the page from here would stop or jump a finger's own scroll.
+let touches = 0, touched = false, moved = 0
+if (typeof window !== 'undefined') {
+  const count = (ev: TouchEvent) => { touches = ev.touches.length; touched = true; moved = performance.now() }
+  for (const type of ['touchstart', 'touchend', 'touchcancel'] as const) window.addEventListener(type, count, {passive: true, capture: true})
+  window.addEventListener('scroll', () => { moved = performance.now() }, {passive: true})
+}
+const scrolling = () => touched && (touches > 0 || performance.now() - moved < glass.settle)
 
 // The last of these places down the page that starts at or above y. Halving
 // the list measures a handful of them, however long the book is.
@@ -72,6 +82,7 @@ export function bookPage(open: (place: Place) => void) {
   function work() {
     timer = undefined
     if (!root.isConnected) return
+    if (scrolling()) { timer = window.setTimeout(work, glass.settle); return }
     const until = performance.now() + 12
     steady(() => {
       do {
@@ -107,7 +118,7 @@ export function bookPage(open: (place: Place) => void) {
     for (const [id, {el}] of sections) if (!ids.has(id)) { el.remove(); sections.delete(id) }
     liveId = chapter.id
     live = editor
-    const at = next.chapters.indexOf(chapter)
+    const at = next.chapters.indexOf(chapter), kept = editor.closest('section')
     let previous: Element | null = null
     let left: Chapter | undefined
     for (const [i, c] of next.chapters.entries()) {
@@ -120,8 +131,14 @@ export function bookPage(open: (place: Place) => void) {
       s.title.dataset.pos = '0'
       s.el.classList.toggle('writing', writing)
       s.el.setAttribute('aria-label', name)
-      const wanted: Element | null = previous ? previous.nextElementSibling : root.firstElementChild
-      if (wanted !== s.el) root.insertBefore(s.el, wanted)
+      let wanted: Element | null = previous ? previous.nextElementSibling : root.firstElementChild
+      // Moving the editor would take the caret out of it. Move the others.
+      if (s.el === kept) while (wanted && wanted !== s.el) {
+        const next: Element | null = wanted.nextElementSibling
+        root.append(wanted)
+        wanted = next
+      }
+      else if (wanted !== s.el) root.insertBefore(s.el, wanted)
       previous = s.el
       // Clear out the editor this one replaces, here or in the chapter just left.
       for (const child of [...s.el.children]) {

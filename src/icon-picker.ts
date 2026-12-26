@@ -1,3 +1,4 @@
+import { asTyped } from './glass.ts'
 import { choices, combine, findIcons, meant, nearIcons, vocabulary } from './icon-search.ts'
 import { closeness } from './native.ts'
 import { knownIcon, standardIcon } from './project-look.ts'
@@ -22,7 +23,7 @@ export function chooseIcon(project: Project) {
   // On a phone or a tablet the keyboard would cover half the icons.
   const typing = !matchMedia('(pointer:coarse)').matches
   popup('Choose icon', `<div id="icon-picker"><label class="search">${icon('search')}<input id="icon-query" type="search" aria-label="Search icons"
-      autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60" placeholder="Search by name or theme"${typing ? ' autofocus' : ''}></label>
+      autocomplete="off" spellcheck="false" maxlength="60" placeholder="Search by name or theme"${asTyped}${typing ? ' autofocus' : ''}></label>
     <div id="icon-list">${groups}</div><p class="quiet" id="icon-count" role="status"></p></div>`)
   const field = $<HTMLInputElement>('#icon-query', modal), list = $('#icon-list', modal), count = $('#icon-count', modal)
   const tiles = () => [...list.querySelectorAll<HTMLButtonElement>('.icon-grid button')]
@@ -74,7 +75,9 @@ export function chooseIcon(project: Project) {
     if (ev.isComposing) return
     if (ev.key === 'Enter') {
       ev.preventDefault()
-      if (field.value.trim()) tiles()[0]?.click()
+      // The keyboard on the screen covers most of the icons. Show them first.
+      if (document.documentElement.dataset.keyboard) field.blur()
+      else if (field.value.trim()) tiles()[0]?.click()
     } else if (ev.key === 'ArrowDown') {
       ev.preventDefault()
       const start = tiles().find(b => b.tabIndex === 0)

@@ -1,0 +1,52 @@
+{
+  "about": "The zone is made once, and keeps what is in it.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": "a1",
+    "zone": null,
+    "records": {},
+    "loss": "notFound"
+  },
+  "steps": [
+    {
+      "call": "account",
+      "answer": {
+        "account": "a1"
+      }
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "notFound"
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":1}"
+        }
+      ],
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "notFound"
+      }
+    },
+    {
+      "call": "summary",
+      "answer": {
+        "days": 0,
+        "books": 0
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {}
+    }
+  ]
+}

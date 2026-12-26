@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 usage() {
-    echo "Usage: desktop/build.sh [--test] [--universal] [--sign <identity>] [--notarize <keychain-profile>]" >&2
+    echo "Usage: desktop/build.sh [--test] [--universal] [--sign <identity>] [--notarize <keychain-profile>] [--icloud <provisioning-profile> | --trial <provisioning-profile> | --trial-production <provisioning-profile>]" >&2
     exit 2
 }
 
@@ -11,18 +11,46 @@ test_build=false
 universal=false
 identity=
 profile=
+icloud=
+trial=
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --test) test_build=true ;;
         --universal) universal=true ;;
-        --sign|--notarize)
+        --sign|--notarize|--icloud|--trial|--trial-production)
             [[ $# -gt 1 && -n "$2" && "$2" != -* ]] || usage
-            if [[ "$1" == --sign ]]; then identity="$2"; else profile="$2"; fi
+            case "$1" in
+                --sign) identity="$2" ;;
+                --notarize) profile="$2" ;;
+                --icloud) icloud="$2" trial= ;;
+                --trial) icloud="$2" trial=Development ;;
+                --trial-production) icloud="$2" trial=Production ;;
+            esac
             shift ;;
         *) usage ;;
     esac
     shift
 done
+
+# iCloud is left out of every build that doesn't ask for it. macOS won't open an
+# app that claims it without a profile from Apple, so check that first.
+entitlements=Wordhoard.entitlements
+if [[ -n "$icloud" ]]; then
+    entitlements=Wordhoard-iCloud.entitlements
+    if [[ -z "$identity" ]]; then
+        echo "--icloud, --trial and --trial-production need --sign." >&2
+        usage
+    fi
+    if [[ -n "$trial" ]]; then
+        entitlements=Wordhoard-Trial.entitlements
+        [[ $trial == Production ]] && entitlements=Wordhoard-Trial-Production.entitlements
+        if [[ -n "$profile" ]]; then
+            echo "A trial app stays on this Mac, so it can't be notarized." >&2
+            usage
+        fi
+    fi
+    python3 -I check-profile.py "$icloud" "$entitlements"
+fi
 
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export PATH="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$DEVELOPER_DIR/usr/bin:$PATH"
@@ -34,6 +62,13 @@ mkdir -p "$TMPDIR" build/ModuleCache
 # the real journal. The link keeps the shorter path working.
 app=build/app.noindex/Wordhoard.app
 link=build/Wordhoard.app
+# For sync with invented writing. DataFolder.swift gives each environment a
+# journal of its own, with the same name as the app.
+if [[ -n "$trial" ]]; then
+    name="Wordhoard Trial"
+    [[ $trial == Development ]] && name="Wordhoard Trial Dev"
+    app="build/trial-app.noindex/$name.app" link="build/$name.app"
+fi
 contents="$app/Contents"
 resources="$contents/Resources"
 executable="$contents/MacOS/Wordhoard"
@@ -94,12 +129,23 @@ fi
 
 rm -rf "$app" "$link"
 mkdir -p "$contents/MacOS" "$resources"
-ln -s app.noindex/Wordhoard.app "$link"
+ln -s "${app#build/}" "$link"
 cp Info.plist "$contents/"
 # Development builds can pick up web edits on reload. Distributed builds
 # always use signed resources and don't disclose the build machine's path.
 if [[ -z "$identity" ]]; then
     plutil -insert WordhoardSource -string "$(cd .. && pwd)" "$contents/Info.plist"
+fi
+if [[ -n "$icloud" ]]; then
+    environment=Production zone=Writing
+    if [[ -n "$trial" ]]; then
+        environment=$trial zone=Trial
+        plutil -replace CFBundleIdentifier -string com.simonilincev.wordhoard "$contents/Info.plist"
+        plutil -replace CFBundleName -string "$name" "$contents/Info.plist"
+    fi
+    plutil -insert WordhoardICloud -string "$environment" "$contents/Info.plist"
+    plutil -insert WordhoardICloudZone -string "$zone" "$contents/Info.plist"
+    cp "$icloud" "$contents/embedded.provisionprofile"
 fi
 cp README.md build/SelfTest.js "$resources/"
 cp -R ../public "$resources/"
@@ -134,11 +180,21 @@ else
 fi
 
 if [[ -n "$identity" ]]; then
-    codesign --force --sign "$identity" --options runtime --entitlements Wordhoard.entitlements --timestamp "$app"
+    codesign --force --sign "$identity" --options runtime --entitlements "$entitlements" --timestamp "$app"
 else
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
+if [[ -n "$icloud" ]]; then
+    # macOS ends an app at once if the profile doesn't fit its signature.
+    # Nothing appears on the screen, and the journal is an empty folder.
+    empty=$(mktemp -d "$TMPDIR/journal.XXXXXX")
+    if [[ "$(echo '{"method":"GET","path":"/api/health"}' | "$executable" --serve-stdio "$empty")" != '{"status":200,'* ]]; then
+        echo "macOS doesn't let this app run. Was it signed with a certificate that the profile names?" >&2
+        exit 1
+    fi
+    rm -rf "$empty"
+fi
 echo "Built $PWD/$app"
 
 if $test_build; then

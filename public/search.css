@@ -7,7 +7,7 @@
 #search-summary .text-btn{min-height:2rem}
 .passages{padding:1rem 0;border-bottom:1px solid var(--line)}
 .passages button{text-align:left;width:100%;padding:.5rem;border-radius:.45rem}
-.passages button:hover{background:var(--faint)}
+@media(hover:hover){.passages button:hover{background:var(--faint)}}
 .passages button span{flex:1;overflow-wrap:anywhere}
 .passages h2{font-size:1.2rem;letter-spacing:-.015em}
 .passages h2 .icon{color:var(--accent)}
@@ -31,10 +31,10 @@
 #all-results{height:min(48dvh,34rem);overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line);padding:.2rem .75rem .2rem .1rem}
 #all-results h3{display:flex;justify-content:space-between;align-items:baseline;gap:1rem;margin:.9rem 0 .3rem;padding:0 .55rem;font:640 .93rem/1.4 var(--sans);letter-spacing:0;overflow-wrap:anywhere}
 #all-results h3 .scene{margin-left:.4rem;color:var(--muted);font-weight:420}
-#all-results h3 small{color:var(--muted);font-weight:420;font-size:.85rem;font-variant-numeric:tabular-nums}
+#all-results h3 small{flex:none;color:var(--muted);font-weight:420;font-size:.85rem;font-variant-numeric:tabular-nums}
 #all-results button span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #all-results button{display:block;width:100%;padding:.42rem .55rem;border-radius:.4rem;font:1rem/1.5 var(--face);text-align:left;overflow-wrap:anywhere}
-#all-results button:hover{background:var(--faint)}
+@media(hover:hover){#all-results button:hover{background:var(--faint)}}
 #all-results [aria-selected=true]{background:var(--soft)}
 #all-results mark{background:color-mix(in srgb,var(--paper),var(--accent) 26%);color:var(--ink);font-weight:650}
 #all-results [aria-selected=true] mark{background:color-mix(in srgb,var(--paper),var(--accent) 42%)}

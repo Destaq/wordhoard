@@ -4,10 +4,14 @@ import type {
   EntriesResponse, Entry, ImportBatch, ImportRequest, ImportResponse, Project, ProjectsResponse,
   ProjectUpdate, SavedProject, Settings, TextRanges, Version
 } from './types.ts';
-import {blankEntry,closeDay,closeEntry,done,holdingProgress,iso,joinDay,migrateCredit,placeholder,projectSize} from './journal.ts';
+import {beginEdit,blankEntry,closeDay,closeEntry,done,forgetProgress,holdingProgress,joinDay,migrateCredit,placeholder,projectSize,writingToday} from './journal.ts';
 import {rangeKeys,uniform,validTokens,validRanges,validOrigins,validSources,validIds,validWordSet} from './origins.ts';
 import {remember,read} from './ui.ts';
 import {fitWriting,pageLimit,requestLimit} from './credit-size.ts';
+import {host,journalDevice} from './host.ts';
+import {hasFiles,keepFile,readFiles,removeFile} from './recovery-files.ts';
+import {settlePairs,typedSince,type Applied,type FailedWork, type MergedWork,type Work} from './sync-work.ts';
+import {nameOf,type Pair} from './records.ts';
 import {validManuscripts,chapterFields,importBatches,readRemovedChapters,validClipboard,validDraftContent,validEarned,validMarks,validTimeline} from './transfer.ts';
 
 export const entries=new Map<string,Entry>(), projects=new Map<string,Project>();
@@ -95,7 +99,7 @@ async function request(path:string,method:string,key?:string,body?:unknown){
     if(path.startsWith('entries/') && !path.endsWith('/close'))writing=fitWriting(body as Entry,pageLimit);
   }
   const response=await fetch('/api/'+path,{method,headers,credentials:'omit',redirect:'error',
-    body:writing?.json??JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+    body:writing?.json??JSON.stringify(body),signal:AbortSignal.timeout(path==='sync/apply'?120000:20000)});
   const data: unknown=await response.json().catch(()=>null);
   // Publish the compacted credit just like a store-side repair, only
   // after acknowledgement and without overwriting newer keystrokes.
@@ -359,7 +363,7 @@ export async function api(path: string,method='GET',body?: unknown): Promise<Api
     const message=isRecord(data) && isString(data.error) && data.error;
     if(response.status===500 && message && isRecord(data) && isString(data.backupWarning))
       throw new BackupDamage(response.status,message);
-    const error=new SaveError(response.status,message||(response.status===409?'A different version was saved on this Mac.':
+    const error=new SaveError(response.status,message||(response.status===409?'A different version was saved on '+journalDevice()+'.':
       'Wordhoard couldn’t complete the request. Try again.'));
     if(response.status===409){
       if(!isConflict(data,body))throw new Error('Couldn’t confirm the save. Try again.');
@@ -575,7 +579,7 @@ async function readAll(){
     draftHistory=undefined;
     entries.clear(); projects.clear(); savedChapters.clear();
     days.entries.forEach(e=>{migrateCredit(e,[]);entries.set(e.date,e);});
-    savedPage=structuredClone(entries.get(iso()));
+    savedPage=structuredClone(entries.get(writingToday(entries)));
     migrateCredit(undefined,books.projects);
     books.projects.forEach(p=>{projects.set(p.id,p);trackBook(p);});
     window.dispatchEvent(new Event('journalloaded'));
@@ -589,18 +593,22 @@ export async function finishDay(entry:Entry){
   closeEntry(entry,projects.values());
   // A queued old-day save carries the closing snapshot with the last
   // keystroke. Never race it with a separate request for the prior text.
-  if(dirty() || !entry.revision)return;
+  // With other devices the store has the last word on the count.
+  if(dirty() && !(host.can.sync && await flush()) || !entry.revision)return;
   const {response,data}=await localRequest('entries/'+entry.date+'/close','PUT',{});
   if(!response.ok || !isRecord(data) || !validWordSet(data.survivors))
     throw Error('Couldn’t confirm the day’s final count. Wordhoard will check again on the next save.');
   entry.survivors=data.survivors;
+  if(!isEntry(data.entry) || data.entry.revision!==entry.revision || data.entry.text!==entry.text || pendingDrafts().some(draft=>draft.entry?.date===entry.date))return;
+  update(entry,data.entry);
+  window.dispatchEvent(new Event('journalloaded'));
 }
 
 export async function loadAll(){
   const publish=await readAll();
   return publish();
 }
-export function entryFor(date=iso()){
+export function entryFor(date=writingToday(entries)){
   let entry=entries.get(date);
   if(!entry) {
     entry={...blankEntry(date),goal};
@@ -610,7 +618,7 @@ export function entryFor(date=iso()){
   return entry;
 }
 let changingGoal: Promise<void> | undefined;
-export async function setGoal(n: number,day=iso()) {
+export async function setGoal(n: number,day=writingToday(entries)) {
   if(dirty() || changingGoal)throw Error('Save the current document before changing the goal.');
   changingGoal=saveGoal(n,entryFor(day));
   try{await changingGoal;}finally{changingGoal=undefined;}
@@ -658,13 +666,31 @@ export interface Pending {
   editedChapters?: string[]
   joinedChapter?: string
   staged?: boolean
+  // The whole saved version is about to be replaced. Keep it in history.
+  keepPrevious?: boolean
+  // The day's own page had unsaved words when a manuscript joined it.
+  editedPage?: boolean
 }
-interface Recovery extends Pending { when: number, key: string, retained: boolean }
-interface Attempt { live: Pending, sent: Pending, size?: number, saveId:string, provisional:boolean }
+// A loose draft holds words typed while a chapter was opening, not a version
+// of the page. It must never replace one.
+export interface Recovery extends Pending {
+  when: number, key: string, retained: boolean, loose?: boolean
+  // What a manuscript's draft had changed itself (see changes), and the parts
+  // already used since. The rest of the draft is only a copy of old saves.
+  changed?: string[], used?: string[]
+}
+interface Attempt { live: Pending, sent: Pending, size?: number, saveId:string, provisional:boolean, pairs?:ReadonlyMap<string,Pair[]> }
 // Measure the live chapters while the editor's count cache is still valid.
 // Freeze the size with the text so retries and midnight saves agree.
 function capture(live: Pending): Attempt {
-  const size=live.project && live.entry?projectSize(live.project):undefined;
+  // A paragraph kept in two versions may have just one of them left.
+  for(const [name,list] of settlePairs(pairs,live.entry,live.project))choosePairs(name,list);
+  const size=live.project && live.entry?projectSize(live.project):undefined, sent=frozen(live);
+  const names=owed.size?[...sent.project?.chapters.map(nameOf.chapter)??[],...sent.entry?[nameOf.day(sent.entry)]:[]].filter(name=>owed.has(name)):[];
+  return {live,sent,size,saveId:crypto.randomUUID(),provisional:!!live.entry && holdingProgress(live.entry),
+    ...(names.length && {pairs:new Map(names.map(name=>[name,owed.get(name)??[]]))})};
+}
+function frozen(live: Pending): Pending {
   const {project,entry,...pending}=live;
   const sent:Pending={...structuredClone(pending),entry:null,project:null};
   if(entry){
@@ -693,7 +719,21 @@ function capture(live: Pending): Attempt {
     if(bank)book.bank=bank;
     sent.project=book;
   }
-  return {live,sent,size,saveId:crypto.randomUUID(),provisional:!!live.entry && holdingProgress(live.entry)};
+  return sent;
+}
+// Paragraphs that a sync kept in two versions. They stay out of the documents,
+// so a save has to carry the ones that changed.
+const pairs=new Map<string,Pair[]>(), owed=new Map<string,Pair[]>();
+export const pairsOf=(name:string)=>pairs.get(name)??[];
+const setPairs=(name:string,list:Pair[])=>{if(list.length)pairs.set(name,list);else pairs.delete(name);};
+export function choosePairs(name:string,list:Pair[]){
+  setPairs(name,list);
+  owed.set(name,list);
+}
+function withPairs<T extends Entry | Project>(doc:T,left?:ReadonlyMap<string,Pair[]>):T{
+  if(!left)return doc;
+  if('chapters' in doc)return {...doc,chapters:doc.chapters.map(c=>left.has(nameOf.chapter(c))?{...c,pairs:left.get(nameOf.chapter(c))}:c)};
+  return left.has(nameOf.day(doc))?{...doc,pairs:left.get(nameOf.day(doc))}:doc;
 }
 let pending: Pending | null=null, writing: Promise<boolean> | null=null;
 // The editor can cross midnight while a save is still in flight. Freeze the
@@ -701,7 +741,7 @@ let pending: Pending | null=null, writing: Promise<boolean> | null=null;
 const earlierDays: (Attempt & {key:string})[]=[];
 export function endWritingDay(){
   if(!pending)return;
-  cache(true);
+  cache(true,true);
   earlierDays.push({...capture(pending),key:draftKey});
   pending=null;
   draftKey=newDraftKey();
@@ -743,8 +783,25 @@ function releaseDraft(key:string){
 }
 function removeDraft(key: string){
   releaseDraft(key);
+  removeFile(key);
   try{localStorage.removeItem('ink:'+key);}catch{}
 }
+// A draft can hold the whole book, and later writing may change any of it.
+// Note which chapters, titles and page this draft changed: only those are lost.
+function changes({project,editedChapter,editedPage}: Pending){
+  if(!hasFiles || !project)return {};
+  const old=projects.get(project.id), texts=savedChapters.get(project.id), titles=new Map(old?.chapters.map(c=>[c.id,c.title]));
+  const changed=project.chapters.filter(c=>c.id===editedChapter || texts?.get(c.id)?.text!==c.text).map(c=>c.id);
+  for(const c of project.chapters)if(titles.has(c.id) && titles.get(c.id)!==c.title)changed.push('title:'+c.id);
+  if(old && old.title!==project.title)changed.push('title');
+  if(old && old.chapters.map(c=>c.id).join()!==project.chapters.map(c=>c.id).join())changed.push('order');
+  if(editedPage)changed.push('page');
+  return {changed};
+}
+// The clock can be set back between two copies of a draft, so number them. A
+// key belongs to one page, which writes its copies in order.
+let copies=0;
+const nextCopy=()=>hasFiles?{copy:++copies}:{};
 const CACHE_INTERVAL=900;
 let cacheTimer: number | undefined, lastCache=0;
 function largeBook(project: Project) {
@@ -757,7 +814,7 @@ function proseOnly(key:string,draft:Pending,when:number,retained=false){
   const {entry,project:book}=draft;
   const saved=!retained && book?savedChapters.get(book.id):undefined;
   const keepText=writing || unconfirmed || earlierDays.length?draft.editedChapter:null;
-  const prose={...draft,when,journalId,compact:true,...(retained && {retained}),
+  const prose={...draft,...changes(draft),when,journalId,compact:true,...(retained && {retained}),
     entry:entry && {date:entry.date,title:entry.title,text:entry.text,revision:entry.revision,updatedAt:entry.updatedAt},
     project:book && {id:book.id,kind:book.kind,title:book.title,archived:book.archived,
       target:isProjectTarget(book.target)?book.target:undefined,cast:isCast(book.cast)?book.cast:undefined,...projectLook(book),
@@ -770,9 +827,44 @@ function proseOnly(key:string,draft:Pending,when:number,retained=false){
 }
 function keepDraft(key:string,draft:Pending){
   const when=Date.now();
-  return remember(key,{...draft,when,journalId,retained:true}) || proseOnly(key,draft,when,true);
+  const kept={...draft,...changes(draft),...nextCopy(),when,journalId,retained:true};
+  keepFile(key,()=>JSON.stringify(kept),true);
+  return remember(key,kept) || proseOnly(key,kept,when,true);
 }
-function cache(immediate=false) {
+// A chapter whose text and provenance still match the last save can be read
+// back from the journal, so a draft only needs its name and place.
+function changedChapters(book: Project,baseline: Map<string,ChapterText>,keepText: string | null){
+  return book.chapters.map(chapter=>{
+    if(chapter.id===keepText)return chapter;
+    const saved=baseline.get(chapter.id);
+    if(saved?.text!==chapter.text || !sameValue(saved.ids,chapter.ids) ||
+        !sameValue(saved.origins,chapter.origins) || !sameValue(saved.sources,chapter.sources) ||
+        !sameValue(saved.tokens,chapter.tokens) || !sameValue(saved.credit?.live,chapter.credit?.live) || !rangeKeys.every(key=>sameValue(saved[key],chapter[key])))return chapter;
+    const {text,origins,sources,ids,tokens,...metadata}=chapter;
+    if(metadata.credit?.live){
+      metadata.credit={...metadata.credit};
+      delete metadata.credit.live;
+    }
+    for(const key of rangeKeys)delete metadata[key];
+    return metadata;
+  });
+}
+// Undo can match the last acknowledgement while an earlier edit is
+// still on its way to disk, or already there with a lost reply.
+const inFlight=(draft: Pending)=>writing || unconfirmed || earlierDays.length?draft.editedChapter:null;
+function draftFile(){
+  if(!pending)return;
+  const {project}=pending, draft={...pending,...changes(pending),...nextCopy(),when:Date.now(),journalId}, baseline=project && savedChapters.get(project.id);
+  return JSON.stringify(project && baseline?
+    {...draft,compact:true,project:{...project,chapters:changedChapters(project,baseline,inFlight(pending))}}:draft);
+}
+// The app may be about to close, or words just moved here from another draft.
+export function keepDraftNow(){
+  if(pending)cache(true,true);
+}
+function cache(immediate=false,leaving=false) {
+  // Files keep their own time, so a long book is never more than a second behind.
+  if(pending)keepFile(draftKey,draftFile,leaving);
   const now=Date.now(), book=pending?.project;
   const wait=CACHE_INTERVAL-(now-lastCache);
   if(!immediate && book && wait>0 && largeBook(book)) {
@@ -788,10 +880,8 @@ function cache(immediate=false) {
   }
   lastCache=now;
   holdDraft(draftKey);
-  const draft={...pending,when:now,journalId};
-  // Undo can match the last acknowledgement while an earlier edit is
-  // still on its way to disk, or already there with a lost reply.
-  const keepText=writing || unconfirmed || earlierDays.length?draft.editedChapter:null;
+  const draft={...pending,...changes(pending),...nextCopy(),when:now,journalId};
+  const keepText=inFlight(draft);
   // Local recovery and HTTP autosave serialize the same manuscript. Reuse
   // the immutable runs for both, even when local storage is nearly full.
   try{
@@ -808,25 +898,12 @@ function cache(immediate=false) {
   // Never truncate the live draft, even when storage is entirely unavailable.
   const baseline=book && savedChapters.get(book.id);
   if(!book || !baseline)return proseOnly(draftKey,draft,now);
-  const chapters=book.chapters.map(chapter=>{
-    if(chapter.id===keepText)return chapter;
-    const saved=baseline.get(chapter.id);
-    if(saved?.text!==chapter.text || !sameValue(saved.ids,chapter.ids) ||
-        !sameValue(saved.origins,chapter.origins) || !sameValue(saved.sources,chapter.sources) ||
-        !sameValue(saved.tokens,chapter.tokens) || !sameValue(saved.credit?.live,chapter.credit?.live) || !rangeKeys.every(key=>sameValue(saved[key],chapter[key])))return chapter;
-    const {text,origins,sources,ids,tokens,...metadata}=chapter;
-    if(metadata.credit?.live){
-      metadata.credit={...metadata.credit};
-      delete metadata.credit.live;
-    }
-    for(const key of rangeKeys)delete metadata[key];
-    return metadata;
-  });
+  const chapters=changedChapters(book,baseline,keepText);
   if(!remember(draftKey,{...draft,compact:true,project:{...book,chapters}}))proseOnly(draftKey,draft,now);
 }
 function cacheAndFlush(){
   if(!dirty())return;
-  cache(true);
+  cache(true,true);
   if(!pending?.staged)return flush();
 }
 // A server round trip may reorder object keys. Compare every saved field except
@@ -840,15 +917,64 @@ function sameValue(a: unknown,b: unknown): boolean {
     keys.every(k=>Object.hasOwn(b,k) && sameValue(a[k],b[k]));
 }
 const content=({revision,updatedAt,...fields}: Entry | Project)=>fields;
+const openDay=({survivors,live,...fields}: Entry)=>fields;
 function matches<T extends Entry | Project>(local: T | null,saved?: T | null) {
-  return !local || (!!saved && sameValue(content(local),content(saved)));
+  if(!local)return true;
+  if(!saved)return false;
+  // The day may have ended since. That alone is nothing to bring back.
+  if('date' in local && 'date' in saved && saved.survivors && !local.survivors)return sameValue(content(openDay(local) as Entry),content(openDay(saved) as Entry));
+  return sameValue(content(local),content(saved));
+}
+// Drafts an earlier page left as files. The app has only one page at a time.
+let leftFiles=new Map<string,Record<string,unknown>>();
+export async function findDraftFiles(){
+  if(hasFiles)leftFiles=await readFiles();
+}
+// The browser's copy and the file are written separately. The newer one wins,
+// and either is enough when the other is missing or damaged.
+function storedDraft(key:string){
+  const local=read(key), file=leftFiles.get(key);
+  for(const d of [local,file])if(isRecord(d) && integer(d.copy))copies=Math.max(copies,d.copy);
+  if(!isRecord(local) || !integer(local.when))return file?structuredClone(file):local;
+  if(!file)return local;
+  const newer=integer(file.copy) && integer(local.copy)?file.copy>local.copy:integer(file.when) && file.when>local.when;
+  return newer?structuredClone(file):local;
+}
+// Words typed while another chapter opens. The key is only listed once this
+// page has gone away without placing them.
+let heldKey:string|undefined;
+// A word the keyboard is still composing, or a sentence it is still hearing.
+// The page's own text gets it only at the end.
+let composedKey:string|undefined;
+function looseDraft(text:string,date:string,title:string){
+  return {project:null,editedChapter:null,loose:true,entry:{...blankEntry(date),title,text}};
+}
+export function keepHeld(text:string,date:string,title:string){
+  if(text)keepDraft(heldKey??=newDraftKey(),looseDraft(text,date,title));
+  else if(heldKey){
+    removeDraft(heldKey);
+    heldKey=undefined;
+  }
+}
+export function keepComposed(text:string,date:string,title:string){
+  if(text)keepDraft(composedKey??=newDraftKey(),looseDraft(text,date,title));
+  else if(composedKey){
+    removeDraft(composedKey);
+    composedKey=undefined;
+  }
+}
+export function keepLoose(text:string,date:string,title:string){
+  return keepDraft(newDraftKey(),looseDraft(text,date,title));
 }
 export function drafts() {
   try {
     const list: Recovery[]=[];
-    for(const k of Object.keys(localStorage)) if(k.startsWith('ink:draft-')&&k!=='ink:'+draftKey) {
+    let names:string[]=[];
+    try{names=Object.keys(localStorage);}catch{}
+    const keys=new Set([...names,...[...leftFiles.keys()].map(key=>'ink:'+key)]);
+    for(const k of keys) if(k.startsWith('ink:draft-')&&k!=='ink:'+draftKey&&k!=='ink:'+heldKey&&k!=='ink:'+composedKey) {
       if(earlierDays.some(day=>'ink:'+day.key===k))continue;
-      const d=read(k.slice(4));
+      const d=storedDraft(k.slice(4));
       if(!isRecord(d) || !integer(d.when) || (d.journalId!==undefined && d.journalId!==journalId))continue;
       const {entry,project}=d;
       if(d.compact && isRecord(project) && isString(project.id) && isList(project.chapters)) {
@@ -880,7 +1006,8 @@ export function drafts() {
       // A damaged look must not reach the store, which would drop it.
       if(p){const look=projectLook(p);delete p.sceneBreak;delete p.icon;Object.assign(p,look);}
       const book=p && projects.get(p.id), day=e && entries.get(e.date);
-      if(d.retained || !matches(p,book) || !matches(e,day))list.push({project:p,entry:e,key:k,when:d.when,retained:d.retained===true,
+      if(d.retained || !matches(p,book) || !matches(e,day))list.push({project:p,entry:e,key:k,when:d.when,retained:d.retained===true,...(d.loose===true && {loose:true}),
+        ...(isList(d.changed) && {changed:d.changed.filter(isString)}),...(isList(d.used) && {used:d.used.filter(isString)}),
         editedChapter:isString(d.editedChapter)?d.editedChapter:null});
       // Only clear an acknowledged draft after its writer has gone away.
       else if((!p || book && book.revision>p.revision) && (!e || day && day.revision>e.revision))
@@ -905,9 +1032,11 @@ export async function reopenSaved(discard=false){
 }
 async function removeUnused(key:string,when:number){
   function remove(){
-    const stored=read(key.slice(4));
+    const name=key.slice(4), stored=storedDraft(name);
     if(!isRecord(stored) || stored.when!==when)return false;
-    localStorage.removeItem(key);
+    try{localStorage.removeItem(key);}catch(error){if(!leftFiles.has(name))throw error;}
+    leftFiles.delete(name);
+    removeFile(name);
     return true;
   }
   try{
@@ -926,6 +1055,18 @@ async function removeUnused(key:string,when:number){
     return remove();
   }catch{return false;}
 }
+// Some of a draft is back in the journal. Keep the rest, and don't offer that
+// part again after the writer edits it.
+export function usedPart(key:string,part:string){
+  const name=key.slice(4), stored=storedDraft(name);
+  if(!isRecord(stored))return;
+  Object.assign(stored,nextCopy(),{used:[...isList(stored.used)?stored.used:[],part]});
+  if(leftFiles.has(name)){
+    leftFiles.set(name,stored);
+    keepFile(name,()=>JSON.stringify(stored),true);
+  }
+  try{if(localStorage.getItem(key)!==null)remember(name,stored);}catch{}
+}
 export async function discardDraft(key:string){
   const draft=drafts().find(d=>d.key===key);
   return !!draft && removeUnused(key,draft.when);
@@ -941,7 +1082,9 @@ export function mark(project: Project | null,entry: Entry | null=null,editedChap
   if(!canMark(project,entry,editedChapter))throw new Error('Save the current document before switching.');
   if(editedChapter && (!entry || !project?.chapters.some(c=>c.id===editedChapter)))
     throw new Error('Chapter edits require a manuscript and daily activity.');
-  pending={project,entry:entry||pending?.entry||null,editedChapter:editedChapter||pending?.editedChapter||null};
+  const editedPage=hasFiles && project && (pending?.editedPage || pending?.entry && !pending.project);
+  pending={project,entry:entry||pending?.entry||null,editedChapter:editedChapter||pending?.editedChapter||null,
+    ...(pending?.keepPrevious && {keepPrevious:true}),...(editedPage && {editedPage})};
   cache();
   clearTimeout(debounce);
   debounce=setTimeout(flush,450);
@@ -954,13 +1097,19 @@ interface ChapterResult { finish(error?: SaveError):void, deleting:boolean, join
 let chapterResult: ChapterResult | undefined;
 // Dialog edits use the same retry and recovery path, but only replace the
 // displayed objects after confirmation. The staged copy owns its generated IDs.
-export function stage(document: Project | Entry, activity?: Entry, editedChapters?: string[], result?: ChapterResult) {
+export function stage(document: Project | Entry, activity?: Entry, editedChapters?: string[], result?: ChapterResult, keepPrevious=result?.deleting) {
   if(dirty())throw new Error('Save the current document before switching.');
   chapterResult=result;
   pending={staged:true,editedChapter:null,project:'chapters' in document?document:null,
-    entry:'date' in document?document:activity??null,editedChapters,joinedChapter:result?.joinedChapter};
+    entry:'date' in document?document:activity??null,editedChapters,joinedChapter:result?.joinedChapter,
+    ...(keepPrevious && {keepPrevious})};
   cache(true);
   notify();
+}
+// Autosaves soon push an old version out of history. Call this after an edit
+// that replaced much of the text at once.
+export function keepPrevious(){
+  if(pending)pending.keepPrevious=true;
 }
 export function rejected(){
   return failed instanceof SaveError && (failed.status===400 || failed.status===413);
@@ -974,6 +1123,10 @@ export function pendingDrafts(){
   if(pending)list.push(pending);
   return list;
 }
+function update(target:Chapter|Entry|Project,source:Chapter|Entry|Project){
+  for(const key of Object.keys(target))if(!Object.hasOwn(source,key))Reflect.deleteProperty(target,key);
+  Object.assign(target,source);
+}
 // A stale tab can legitimately save prose with an identity another book
 // now owns. Publish the store's projection to badge history and to the live
 // editor, keeping both editor references and any newer input intact.
@@ -985,10 +1138,6 @@ function settledRevision(live:Pending,sent:Pending,book:Project|null,page:Entry|
           return c.id!==saved?.id || c.text!==saved.text || c.title!==saved.title;
         })))throw Error('Couldn’t confirm the saved text.');
   const current=matches(sent.entry,live.entry) && matches(sent.project,live.project);
-  function update(target:Chapter|Entry|Project,source:Chapter|Entry|Project){
-    for(const key of Object.keys(target))if(!Object.hasOwn(source,key))Reflect.deleteProperty(target,key);
-    Object.assign(target,source);
-  }
   if(page && sent.entry){
     // The next input mutates the live timeline and manuscript subtotals.
     // Keep those separate from the confirmed revision queued for badges.
@@ -1018,6 +1167,8 @@ function stamp(target: Version,from: Version){target.revision=from.revision;targ
 export async function flush(recheck=false): Promise<boolean> {
   // A queued edit to today's writing must use the goal transaction's revision.
   if(changingGoal)try{await changingGoal;}catch{if(!dirty())return false;}
+  // The words from another device have to be here first, or this save would be stale.
+  while(merging)await merging.catch(()=>{});
   if(writing)return writing;
   if(!dirty())return true;
   if(canReopen() && !recheck)return false;
@@ -1028,6 +1179,9 @@ export async function flush(recheck=false): Promise<boolean> {
       clearTimeout(debounce);clearTimeout(deadline);deadline=undefined;
       const attempt: Attempt | null=unconfirmed??earlierDays[0]??(pending && capture(pending));
       if(!attempt)break;
+      // The app can be killed once the journal has these words but before the
+      // page hears of it. An older draft would then look like lost writing.
+      if(attempt.live===pending)keepFile(draftKey,draftFile,true);
       const {live,sent}=attempt;
       const {project,entry,editedChapter,editedChapters}=sent;
       const wasDifferent=differentJournal;
@@ -1037,12 +1191,13 @@ export async function flush(recheck=false): Promise<boolean> {
         if(retryPending && globalThis.location?.protocol==='http:')await verifyJournal();
         retryPending=false;
         if(project) {
-          const payload: ProjectUpdate={...project};
+          const payload: ProjectUpdate={...withPairs(project,attempt.pairs)};
           if(entry)payload.activity=entry;
           if(editedChapter)payload.editedChapter=editedChapter;
           if(editedChapters)payload.editedChapters=editedChapters;
           if(sent.joinedChapter)payload.joinedChapter=sent.joinedChapter;
           if(attempt.size!==undefined)payload.projectSize=attempt.size;
+          if(sent.keepPrevious)payload.keepPrevious=true;
           const saved=await api(`projects/${project.id}`,'PUT',{...payload,saveId:attempt.saveId});
           if(live.staged || saved.settled){
             const {activity,backfilled,settled,...book}=saved;
@@ -1052,7 +1207,7 @@ export async function flush(recheck=false): Promise<boolean> {
           if(live.entry && saved.activity)stamp(live.entry,saved.activity);
           if(live.project)stamp(live.project,saved);
         } else if(entry && live.entry){
-          const saved=await api(`entries/${entry.date}`,'PUT',{...entry,saveId:attempt.saveId});
+          const saved=await api(`entries/${entry.date}`,'PUT',{...withPairs(entry,attempt.pairs),saveId:attempt.saveId,...(sent.keepPrevious && {keepPrevious:true})});
           if(saved.settled){
             const {settled,...page}=saved;
             settledRevision(live,sent,null,page);
@@ -1122,6 +1277,7 @@ export async function flush(recheck=false): Promise<boolean> {
       if(project && (live.staged || entry && entry.date!==draftHistory?.today))draftHistory=undefined;
       if(entry && live.entry)stamp(entry,live.entry);
       if(project && live.project)stamp(project,live.project);
+      for(const [name,list] of attempt.pairs??[])if((project || name===(entry && nameOf.day(entry))) && owed.get(name)===list)owed.delete(name);
       // The page answers this event by asking whether saving still fails.
       failed=null;
       if(!attempt.provisional)window.dispatchEvent(new SavedRevision(entry,project));
@@ -1141,7 +1297,9 @@ export async function flush(recheck=false): Promise<boolean> {
       const next=earlierDays[0];
       if(next?.sent.project && next.live.project)stamp(next.sent.project,next.live.project);
       if(next?.sent.entry && next.live.entry)stamp(next.sent.entry,next.live.entry);
-      cache();
+      // Whatever was typed meanwhile now follows the version just saved. The
+      // file has to say so, or a kill would seem to leave two versions.
+      cache(false,true);
       if(chapterResult){
         const result=chapterResult;
         chapterResult=undefined;
@@ -1152,6 +1310,147 @@ export async function flush(recheck=false): Promise<boolean> {
   })().finally(()=>{writing=null;notify()});
   return writing;
 }
+// ---- What other devices wrote. sync.ts decides when.
+let merging: Promise<unknown> | undefined;
+export const mergeUnderWay=()=>merging;
+export const quiet=()=>!dirty() && !writing && !changingGoal && !merging && !failed && !chapterResult;
+/** Undefined when this store knows nothing about sync. */
+export async function waitingWork(){
+  const {response,data}=await localRequest('sync/work','GET');
+  if(response.status===404)return;
+  if(!response.ok || !isRecord(data) || !isString(data.id) || !isList(data.items) || !isRecord(data.pairs) || !isList(data.gone))
+    throw Error('Couldn’t read what the other devices sent.');
+  const work=data as unknown as Work;
+  // One that is still on its way to the store is newer here.
+  pairs.clear();
+  for(const [name,list] of [...Object.entries(work.pairs),...owed])setPairs(name,list);
+  return work;
+}
+/** Some couldn't be merged here. True once the store has put those aside. */
+export async function reportFailure(work:FailedWork){
+  return (await localRequest('sync/apply','PUT',work)).response.status===422;
+}
+/** What the store knows about sync. A path under /api/sync, without changing anything. */
+export async function syncRead(path:string){
+  const {response,data}=await localRequest('sync/'+path,'GET');
+  return {status:response.status,data};
+}
+/** What the writer decided. True once the store has it. */
+export const syncAnswer=async(answers:Record<string,string>)=>(await localRequest('sync/apply','PUT',{answers})).response.ok;
+export async function syncClose(note:string){
+  if(!(await localRequest('sync/notes/'+note,'PUT',{closed:true})).response.ok)throw Error('Couldn’t close it.');
+}
+/** What is different now, with the text from before. A document that is new here had none. */
+export interface Changes { days:Map<string,string>, chapters:Map<string,string>, books:Set<string>, gone:Set<string>, badges:string[] }
+export type MergeResult = {changes:Changes, applied:boolean} | {refused:string};
+/**
+ * Stores a merge. `open` is what the editor writes to. Someone may start to
+ * type before the answer comes, so `settled` runs first if its text changed.
+ */
+export function storeMerge(work:MergedWork,open:Pick<Pending,'entry'|'project'|'editedChapter'>,settled:()=>Promise<unknown>|undefined):Promise<MergeResult>{
+  if(!quiet())throw Error('Save the current document first.');
+  const before=frozen({...open});
+  const run=(async():Promise<MergeResult>=>{
+    let reply:Applied|undefined, refused:string|undefined;
+    try{
+      const {response,data}=await localRequest('sync/apply','PUT',work);
+      if(response.ok && isRecord(data) && isList(data.entries) && data.entries.every(isEntry) && isList(data.projects) && data.projects.every(isProject))
+        reply=data as unknown as Applied;
+      else if(response.status===422 && isRecord(data) && isString(data.reason))refused=data.reason;
+    }catch{}
+    if(refused)return {refused};
+    // Out of date, or the answer was lost. See what the store has.
+    const now=reply??await storedChanges(3), {chapter}=openIn(before);
+    if(reply)for(const name of new Set([...work.names,...Object.keys(work.pairs)])){if(!owed.has(name))setPairs(name,work.pairs[name]??[]);}
+    else await waitingWork();
+    const text=chapter?now.projects.find(p=>p.id===before.project?.id)?.chapters.find(c=>c.id===chapter.id)?.text:now.entries.find(e=>e.date===before.entry?.date)?.text;
+    if((chapter || !before.project) && text!==(chapter??before.entry)?.text)await settled();
+    return {changes:publish(now,before,open),applied:!!reply};
+  })();
+  merging=run;
+  return run.finally(()=>{merging=undefined;notify();});
+}
+function openIn({entry,project,editedChapter}:Pick<Pending,'entry'|'project'|'editedChapter'>){
+  return {entry,project,chapter:project?.chapters.find(c=>c.id===editedChapter)??null};
+}
+async function storedChanges(tries:number):Promise<Omit<Applied,'names'>>{
+  let days,books,settings;
+  try{[days,books,settings]=await Promise.all([api('entries'),api('projects'),api('settings')]);}
+  catch(error){
+    if(tries<2)throw error;
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    return storedChanges(tries-1);
+  }
+  // Counts can change without a new revision.
+  return {settings:{goal:settings.goal??750,earned:settings.earned??{}},entries:days.entries.filter(e=>{const here=entries.get(e.date);return here?.revision!==e.revision || !matches(e,here);}),
+    projects:books.projects.filter(p=>{const here=projects.get(p.id);return here?.revision!==p.revision || !matches(p,here);})};
+}
+// The editor holds on to the documents it writes in. Put the new version into
+// those same objects, and then what was typed in the meantime. Everything
+// else looks its documents up, so those are replaced like after a load.
+function publish({entries:days,projects:books,settings}:Pick<Applied,'entries'|'projects'|'settings'>,before:Pending,live:Pick<Pending,'entry'|'project'>):Changes{
+  const changes:Changes={days:new Map(),chapters:new Map(),books:new Set(),gone:new Set(),badges:[]};
+  const old=openIn(before), now=openIn({...live,editedChapter:before.editedChapter});
+  const was=(old.chapter??old.entry)?.text??'', is=(now.chapter??now.entry)?.text??'', typed=!!pending && !pending.staged && was!==is;
+  if(typed){
+    // Take it out first, so it isn't compared with the version from before.
+    if(before.entry && !days.some(e=>e.date===before.entry?.date))days=[...days,before.entry];
+    if(before.project && !books.some(p=>p.id===before.project?.id))books=[...books,before.project];
+  }
+  for(const day of days){
+    migrateCredit(day,[]);
+    const here=entries.get(day.date), known=day.date===before.entry?.date?before.entry:here;
+    if(day.text!==(known?.text??'') || (day.title??'')!==(known?.title??''))changes.days.set(day.date,known?.text??'');
+    if(here && here===live.entry){update(here,day);forgetProgress(here);}
+    else entries.set(day.date,day);
+  }
+  migrateCredit(undefined,books);
+  for(const book of books){
+    const here=projects.get(book.id), known=book.id===before.project?.id?before.project:here, chapters=new Map(known?.chapters.map(c=>[c.id,c]));
+    if(!known || known.title!==book.title || known.archived!==book.archived || known.kind!==book.kind ||
+      known.sceneBreak!==book.sceneBreak || known.icon!==book.icon ||
+      known.chapters.map(c=>c.id).join()!==book.chapters.map(c=>c.id).join())changes.books.add(book.id);
+    for(const c of book.chapters){
+      const own=chapters.get(c.id);
+      chapters.delete(c.id);
+      if(c.text!==(own?.text??'') || c.title!==(own?.title??''))changes.chapters.set(c.id,own?.text??'');
+    }
+    for(const id of chapters.keys())changes.gone.add(id);
+    trackBook(book);
+    if(!here || here!==live.project){projects.set(book.id,book);continue;}
+    if(typed && old.chapter && chapters.has(old.chapter.id)){
+      // Deleted elsewhere, but someone has just gone on writing it here.
+      changes.gone.delete(old.chapter.id);
+      book.chapters.splice(before.project?.chapters.findIndex(c=>c.id===old.chapter?.id)??0,0,old.chapter);
+      // A chapter that is there can't be in the list of removed ones as well.
+      const removed=book.removedChapters?.filter(c=>c.id!==old.chapter?.id);
+      if(removed?.length)book.removedChapters=removed;else delete book.removedChapters;
+    }
+    const mine=new Map(here.chapters.map(c=>[c.id,c]));
+    update(here,{...book,chapters:book.chapters.map(chapter=>{
+      const own=mine.get(chapter.id);
+      if(!own)return chapter;
+      if(!sameValue(own,chapter))update(own,chapter);
+      return own;
+    })});
+  }
+  if(settings){
+    if(integer(settings.goal))goal=settings.goal;
+    if(validEarned(settings.earned)){
+      changes.badges=Object.keys(settings.earned).filter(key=>!Object.hasOwn(earned,key));
+      Object.assign(earned,settings.earned);
+    }
+  }
+  draftHistory=undefined;
+  if(typed && live.entry && (!live.project || now.chapter)){
+    beginEdit(live.entry,entries);
+    typedSince({entry:live.entry,project:live.project,chapter:now.chapter},was,is,Date.now(),0);
+    cache(true);
+  }
+  window.dispatchEvent(new Event('journalloaded'));
+  return changes;
+}
+
 export function discardLocal(){
   clearTimeout(retry);clearTimeout(debounce);clearTimeout(deadline);
   chapterResult=undefined;

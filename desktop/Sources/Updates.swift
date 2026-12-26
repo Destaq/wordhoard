@@ -175,7 +175,8 @@ final class Updater: NSObject, NSMenuItemValidation {
         self.app = app
         self.defaults = defaults
         version = UpdatePackage.version(of: app)
-        supported = version != nil && UpdatePackage.canReplace(app)
+        // The only update there is would be the real app.
+        supported = SyncBuild.trial == nil && version != nil && UpdatePackage.canReplace(app)
     }
 
     var automatic: Bool {

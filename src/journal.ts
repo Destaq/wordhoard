@@ -1,7 +1,8 @@
-import type { Chapter, Credit, EditSelection, Entry, OriginKind, OriginRun, Project, TimelinePoint, WordSet, WritingCounts } from './types.ts';
+import type { Chapter, Credit, EditSelection, Entry, OriginKind, OriginRun, Project, RemovedChapter, TimelinePoint, WordSet, WritingCounts } from './types.ts';
 import { reclaim, takeDropped, uniqueSource, type Claim, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
 export {wordConnector, vocabularyWords} from './origins.ts';
 import { bodyText } from './prose.ts';
+import type { BookBody, ChapterBody, DayBody, Provenance } from './records.ts';
 import { linkLabels, listMarkers, literalMarker, renderMarkdown } from './markdown.ts';
 import { bookDefinitions, joinChapterText, type Definitions } from './references.ts';
 
@@ -15,6 +16,13 @@ export const shift = (day: string, offset: number) => {
   d.setDate(d.getDate() + offset);
   return iso(d);
 };
+// The date being written, which can be tomorrow's after flying west. A page
+// already started there stays open until the local date catches up. Both
+// stores apply the same rule before closing earlier days.
+export function writingToday(entries: ReadonlyMap<string,Entry>, now = new Date()) {
+  const local = iso(now), next = shift(local, 1), page = entries.get(next);
+  return page && (page.text || page.title || page.projectWords > 0) ? next : local;
+}
 export const monthShift = (month: string, offset: number) => {
   const d = dateOf(month + '-01');
   d.setMonth(d.getMonth() + offset);
@@ -754,22 +762,104 @@ export function restoreChapters(entry:Entry,project:Project,chapters:Chapter[],n
     if(c.split && !incoming.has(c.split.from))delete c.split;
     return c;
   });
+  noteRemoved(project,previous,removed,entry.date);
+  summarize(entry,project,project.chapters,defs,replaced(project,previous,entry.date));
+  recordBalance(entry,now);
+}
+function noteRemoved(project:Project,previous:ReadonlyMap<string,Chapter>,removed:Map<string,RemovedChapter>,date:string){
+  const present=new Set(project.chapters.map(c=>c.id));
   for(const old of previous.values()){
-    if(incoming.has(old.id))continue;
+    if(present.has(old.id))continue;
     if(project.chapters.some(c=>c.joinedIds?.includes(old.id) ||
         old.split?.from===c.id && c.text!==previous.get(c.id)?.text))continue;
     // Old stores use these tombstones to retain dated deletion activity.
     // They are never a source of credit when a chapter reappears.
-    removed.set(old.id,{id:old.id,written:Math.max(0,old.written??0),credit:{date:entry.date,words:0}});
+    removed.set(old.id,{id:old.id,written:Math.max(0,old.written??0),credit:{date,words:0}});
   }
   if(removed.size)project.removedChapters=[...removed.values()];
   else delete project.removedChapters;
-  const changed=project.chapters.filter(c=>{
-    const old=previous.get(c.id);
-    return !old || old.text!==c.text || c.frozen!==old.frozen || c.written!==old.written || old.credit?.date===entry.date;
+}
+const replaced=(project:Project,previous:ReadonlyMap<string,Chapter>,date:string)=>project.chapters.filter(c=>{
+  const old=previous.get(c.id);
+  return !old || old.text!==c.text || c.frozen!==old.frozen || c.written!==old.written || old.credit?.date===date;
+});
+
+// The next three build documents from what other devices sent. A merge is
+// not writing: it adds no typed words, minutes or points on the pace chart.
+function assign<T extends object>(target:T,values:Partial<T>,keys:readonly (keyof T)[]){
+  for(const key of keys)if(values[key]===undefined)delete target[key];else target[key]=values[key];
+}
+/** A page as it was sent. Keeps the minutes and totals only this journal knows. */
+export function syncEntry(body:DayBody,before?:Entry):Entry{
+  const entry:Entry & Pick<Provenance,'sources'>=before?{...before}:blankEntry(body.date),{legacy={}}=body;
+  assign(entry,body,['title','origins','ids','sources']);
+  entry.text=body.text;
+  entry.goal=body.goal;
+  delete entry.tokens;
+  assign(entry,legacy,['typed','importRanges','legacyCredit','projectDeficit','journalBulk','entered','projectEntered','projectGrowth',
+    'projectEdits','journalEdits','nonWriting','projectNonWriting','floor']);
+  if(!body.origins){
+    // Counted the way the version that wrote it did.
+    assign(entry,{projectWords:0,peakWords:0,...legacy},['pageWords','projectWords','peakWords','manuscripts']);
+    return entry;
+  }
+  const {legacy:_,...books}=entry.manuscripts??{};
+  const manuscripts={...books,...legacy.manuscripts};
+  if(Object.keys(manuscripts).length)entry.manuscripts=manuscripts;
+  else delete entry.manuscripts;
+  entry.projectWords=manuscriptGrowth(entry);
+  settlePage(entry);
+  return entry;
+}
+/** The book and its live chapters, before any counting. */
+export function plainProject(before:Project|undefined,book:BookBody,chapters:readonly ChapterBody[]):Project{
+  const {id,title,kind,archived,legacy={}}=book;
+  const project:Project={revision:0,updatedAt:0,...before,id,title,kind,archived,chapters:[]};
+  assign(project,book,['target','cast','sceneBreak','icon','frozen','legacyFloors']);
+  if(book.legacy)assign(project,legacy,['written','credit','removedChapters']);
+  const bodies=new Map(chapters.map(c=>[c.id,c])),prior=new Map(before?.chapters.map(c=>[c.id,c]));
+  const live=book.order.flatMap(key=>bodies.get(key)??[]),known=new Set(live.map(c=>c.id));
+  let remaining=book.frozen??Infinity;
+  project.chapters=live.map(body=>{
+    const c:Chapter={...prior.get(body.id),id:body.id,title:body.title,text:body.text};
+    delete c.tokens;
+    assign(c,body,['origins','ids','sources','split','joinedIds','frozen','firstPaste','startedHere']);
+    assign(c,body.legacy??{},['typed','writing','importRanges']);
+    if(body.legacy)assign(c,body.legacy,['written','credit','origins']);
+    if(Array.isArray(c.origins) || c.frozen!==undefined)remaining-=c.frozen=Math.min(remaining,c.frozen??0);
+    if(c.split && !known.has(c.split.from))delete c.split;
+    return c;
   });
-  summarize(entry,project,project.chapters,defs,changed);
-  recordBalance(entry,now);
+  return project;
+}
+/** A manuscript as it was sent, with its words for the open day counted again. */
+export function syncProject(entry:Entry,before:Project|undefined,book:BookBody,chapters:readonly ChapterBody[]):Project{
+  const project=plainProject(before,book,chapters),previous=new Map(before?.chapters.map(c=>[c.id,c]));
+  const removed=new Map(project.removedChapters?.map(c=>[c.id,c]));
+  for(const c of project.chapters)removed.delete(c.id);
+  noteRemoved(project,previous,removed,entry.date);
+  prepare(entry,project);
+  pending.delete(entry);
+  typing.delete(entry);
+  summarize(entry,project,project.chapters,undefined,replaced(project,previous,entry.date));
+  return project;
+}
+
+/** Gives a paragraph its own word credit back. Nobody wrote or removed anything. */
+export function handOver(entry:Entry,project:Project|null,doc:Entry|Chapter,source:Pick<Provenance,'origins'|'ids'|'sources'>){
+  assign(doc as Pick<Provenance,'origins'|'ids'|'sources'>,source,['origins','ids','sources']);
+  // Another page or chapter may hold these words by now.
+  uniqueSource(doc,otherDocuments(entry,'id' in doc?doc:undefined));
+  if(project && 'id' in doc){
+    inheritBank(entry,project,doc);
+    summarize(entry,project,project.chapters,undefined,[doc]);
+  }else settlePage(entry);
+  recordBalance(entry,entry.timeline.at(-1)?.[0]??Date.now());
+}
+/** A page whose saved version was replaced has no unfinished sentence. */
+export function forgetProgress(entry:Entry){
+  pending.delete(entry);
+  typing.delete(entry);
 }
 
 export function restoreEntry(entry:Entry,text:string,now=Date.now(),origins?:OriginRun[],ids?:Entry['ids']){

@@ -21,7 +21,7 @@
 .book-fresh tbody th { border-left:.25rem solid color-mix(in srgb,var(--accent) var(--fresh),var(--line)); }
 .book-fresh tbody tr { color:color-mix(in srgb,var(--ink) var(--fresh),var(--muted)); }
 .book-fresh .ins-link { color:color-mix(in srgb,var(--accent) var(--fresh),var(--muted)); padding-left:.4rem; }
-.book-fresh .ins-link:hover { color:var(--accent); }
+@media(hover:hover){.book-fresh .ins-link:hover{color:var(--accent);}}
 .book-scenes { margin:0; padding:0; list-style:none; }
 .book-scenes li { display:grid; grid-template-columns:min(32%,11rem) minmax(0,1fr) 5.6rem; gap:.65rem; align-items:center; padding:.45rem 0; border-bottom:1px solid var(--line); }
 .book-scenes button { text-align:left; overflow-wrap:anywhere; }

@@ -25,6 +25,9 @@ test('calendar labels and Stats in a running journal',async t=>{
   const {blankEntry,iso}=await import('../src/journal.ts')
   const day={...blankEntry(iso()),goal:1,revision:1}
   const next={...blankEntry('2027-01-01'),text:'First light.',revision:1}
+  // Tomorrow's page would hold the writing day, so its words arrive after
+  // midnight. A later date must stay out of every total.
+  const later={...blankEntry('2027-02-01'),text:'Not yet.',revision:1}
   const index=await readFile(new URL('../public/index.html',import.meta.url),'utf8')
   document.body.innerHTML=index.split('<body>')[1]?.split('</body>')[0] ?? ''
   function stub(obj:object,name:string,value:unknown) {
@@ -50,9 +53,10 @@ test('calendar labels and Stats in a running journal',async t=>{
       data.revision++
       return Response.json(data)
     }
-    return Response.json({entries:[day,next],projects:[],dayDrafts:[]})
+    return Response.json({entries:[day,later],projects:[],dayDrafts:[]})
   })
   await import('../src/app.ts')
+  const {entries}=await import('../src/store.ts')
   const helpers=await import('../src/insights.ts')
   const {changeRows}=await import('../src/bookstats-view.ts')
   const {renderHabitStats}=await import('../src/habitstats-view.ts')
@@ -75,6 +79,7 @@ test('calendar labels and Stats in a running journal',async t=>{
     await click('[data-do=daily]')
     assert.equal(get<HTMLInputElement>('[data-change=date]').value,day.date)
     t.mock.timers.tick(3000)
+    entries.set(next.date,next)
     window.dispatchEvent(new Event('focus'))
     await tick()
     const picker=get<HTMLInputElement>('[data-change=date]')

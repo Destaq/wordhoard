@@ -191,11 +191,11 @@ test('a former Bear holder sees Rowan once even if a recount precedes the celebr
   assert.equal(earned.rowan,undefined)
   await save(500000)
   assert.equal(earned.rowan,today)
-  assert.equal(document.querySelector('.earned-card'),null)
+  assert.ok(!document.querySelector('.earned-card'))
   t.mock.timers.tick(1000)
   await save(0)
   t.mock.timers.tick(1500)
-  assert.equal(document.querySelector('.earned-card'),null)
+  assert.ok(!document.querySelector('.earned-card'))
   t.mock.timers.tick(1000)
   const card=document.querySelector('.earned-card')
   assert.equal(card?.querySelector('h2')?.textContent,'Rowan')
@@ -203,7 +203,7 @@ test('a former Bear holder sees Rowan once even if a recount precedes the celebr
   card?.remove()
   await save(0)
   t.mock.timers.tick(2500)
-  assert.equal(document.querySelector('.earned-card'),null)
+  assert.ok(!document.querySelector('.earned-card'))
 })
 
 test('retrying an earned-date save after a cut preserves the first crossing',async t=>{

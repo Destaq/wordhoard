@@ -358,7 +358,7 @@ test('a reminder leaves unfinished My prompts open on the original page', async 
   assert.ok(modal.open)
   assert.ok(document.activeElement === list)
   assert.equal(list.value, 'A letter arrives\nA door opens')
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
 })
 
 test('a reminder opens today after saving, then keeps the selection and undo history', async t => {
@@ -375,7 +375,7 @@ test('a reminder opens today after saving, then keeps the selection and undo his
   assert.equal(editor().selectionEnd, 7)
   editor().undo()
   assert.equal(editor().value, journal)
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
 })
 
 test('Back twice during a save opens the latest history destination', async t => {
@@ -394,7 +394,7 @@ test('Back twice during a save opens the latest history destination', async t =>
   pop(second)
   pop(first)
   await settle()
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   hold.resolve()
   await settle()
   assert.equal(editor().value, original)
@@ -442,7 +442,7 @@ for (const action of ['add-chapter', 'split', 'archive', 'join', 'delete', 'impo
     await settle()
     if (action === 'add-chapter') {
       assert.equal(modal.open, false)
-      assert.notEqual(editor(), ed)
+      assert.ok(editor() !== ed)
     } else if (!premature) {
       assert.ok(modal.open)
       await submit()
@@ -491,7 +491,7 @@ test('chapter navigation waits for a delayed phrase and a successful save', asyn
   emit('final', 'Six')
   emit('stopped')
   await settle()
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   hold.resolve()
   await settle()
   assert.equal(editor().value, next.text)
@@ -528,7 +528,7 @@ test('failed speech save keeps the editor and blocks structural changes', async 
   emit('final', 'Six')
   emit('stopped')
   await settle()
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   assert.match(control('#change-status').innerHTML, /Couldn’t save your writing/)
   assert.equal(await window.wordhoard?.flush(), false)
   globalThis.fetch = request
@@ -615,7 +615,7 @@ test('a stale daily entry blocks chapter deletion without changing either live d
   assert.equal(await window.wordhoard?.flush(), true)
   assert.equal(entry.projectWords, 1)
   assert.equal(projects.get(id)?.chapters.length, 2)
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   const book = await checkSaved(original + ' Six', 1, 'Another tab')
   assert.equal(book.chapters.length, 2)
 
@@ -694,7 +694,7 @@ for (const action of ['add-chapter', 'name-chapter', 'move-down', 'delete']) {
     assert.equal(projects.get(id), book)
     assert.deepEqual(book, before)
     assert.deepEqual(entries.get(day), entry)
-    assert.equal(editor(), ed)
+    assert.ok(editor() === ed)
     assert.ok(modal.open)
     assert.match(control('#change-status').innerHTML, /Invalid request/)
     assert.doesNotMatch(control('#change-status').innerHTML, /data-action="retry"/)
@@ -768,9 +768,9 @@ for (const rejected of [false, true]) {
     assert.equal(await flush(), !rejected)
     assert.equal(unsaved(), null)
     assert.equal(projects.get(id)?.chapters.length, rejected ? 2 : 3)
-    assert.equal(editor(), ed)
+    assert.ok(editor() === ed)
     assert.ok(modal.open)
-    assert.equal(modal.firstChild, dialog)
+    assert.ok(modal.firstChild === dialog)
     assert.ok(document.activeElement === list)
     assert.equal(list.value, 'A letter arrives\nA door opens')
     click('close')
@@ -778,7 +778,7 @@ for (const rejected of [false, true]) {
     assert.equal(modal.open, rejected)
     if (rejected) {
       assert.match(control('#change-status').innerHTML, /Request too large/)
-      assert.equal(editor(), ed)
+      assert.ok(editor() === ed)
     } else {
       assert.equal(editor().value, '')
       assert.equal(editor().dataset.chapter, projects.get(id)?.chapters[1]?.id)
@@ -818,7 +818,7 @@ test('a retried move updates the current chapter number and its place in the boo
   assert.deepEqual((await api('projects')).projects[0]?.chapters.map(c => c.id), [other.id, chapter])
   assert.match(control('.project-top [data-action=chapters]').innerHTML, /Chapter 2/)
   assert.equal(ed.parentElement?.previousElementSibling?.children.length, 2)
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   ed.insertText(' Six')
   assert.equal(await window.wordhoard?.flush(), true)
   assert.equal((await api('projects')).projects[0]?.chapters[1]?.text, original + ' Six')
@@ -867,7 +867,7 @@ test('ambient sound controls stay accessible during a save conflict', async t =>
   await settle()
   assert.match(modal.innerHTML, /Ambient sounds/)
   assert.match(modal.innerHTML, /tool-track/)
-  assert.equal(editor(), ed)
+  assert.ok(editor() === ed)
   assert.ok(problem()?.conflict)
 })
 
@@ -888,7 +888,7 @@ async function delayedAddition(t: TestContext, backAndForward: boolean) {
   await settle()
   assert.equal(ed.value, original)
   assert.equal(await window.wordhoard?.flush(), true)
-  assert.notEqual(editor(), ed)
+  assert.ok(editor() !== ed)
   assert.equal(projects.get(id)?.chapters.length, 3)
   assert.equal(editor().value, backAndForward ? original : '')
   editor().insertText('Six')

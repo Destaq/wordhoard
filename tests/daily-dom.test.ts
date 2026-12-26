@@ -34,9 +34,9 @@ test('Daily shows the detailed report for that entry and its sittings, without t
   assert.match(text,/9:00 am\s+170/)
   assert.match(text,/10:30 am\s+68/)
   // An entry has no chapter to jump to.
-  assert.equal(root.querySelector('[data-open-chapter]'),null)
+  assert.ok(!root.querySelector('[data-open-chapter]'))
   assert.ok(root.querySelector('.ins-excerpts mark'))
-  assert.equal(root.querySelector('.craft-density'),null)
+  assert.ok(!root.querySelector('.craft-density'))
 })
 
 test('Daily stays quiet about a few lines, manuscript-only days and empty days',async t=>{
@@ -50,7 +50,7 @@ test('Daily stays quiet about a few lines, manuscript-only days and empty days',
   const book:Project={id:'p',title:'Book',kind:'book',archived:false,revision:1,updatedAt:1,chapters:[c]}
   recordManuscriptEdit(day,book,c,scene.repeat(10),at(9))
   const only=await daily(t,day,[book])
-  assert.equal(only.root.querySelector('.ins-report'),null)
+  assert.ok(!only.root.querySelector('.ins-report'))
   assert.match(only.root.textContent??'',/Manuscripts \+170/)
 
   const blank=await daily(t,blankEntry(today))

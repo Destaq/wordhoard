@@ -76,7 +76,7 @@ test('one choice draws every break in the PDF, the e-book and Reading view', asy
     const page = document.createElement('div')
     page.innerHTML = readingPage('Flock', source, undefined, undefined, {sceneBreak:mark}).body
     assert.deepEqual([...page.querySelectorAll('hr')].map(hr => hr.getAttribute('data-mark')), typed.map(() => mark))
-    assert.equal(page.querySelector('b'), null)
+    assert.ok(!page.querySelector('b'))
   }
   assert.deepEqual((await pdfLines('blank')).marks, [])
   assert.deepEqual(await epubMarks('blank'), Array(typed.length + 1).fill('\u00a0'))

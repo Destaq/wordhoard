@@ -2,6 +2,7 @@ import { bookChoices, bookForm, journalMenu, manuscriptSource, scriptChoices, ty
 import { prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
+import { host } from './host.ts'
 import { $, btn, download, escape as esc, icon, modal, popup, read, remember, tell } from './ui.ts'
 
 type Submission = Pick<ReturnType<typeof prepareSubmission>, 'title' | 'docx'>
@@ -48,7 +49,7 @@ export function submissionDetails(work?: Submission) {
   popup('Submission details', `<form id="submission">
     <p class="hint">Wordhoard saves these details on this device. Your contact details go on the first page of Word exports. If you leave the byline blank, Wordhoard uses your legal name.</p>
     <div class="submission-fields">
-      <label>Legal name<input name="legalName" autocomplete="name" value="${esc(d.legalName)}" required autofocus></label>
+      <label>Legal name<input name="legalName" autocomplete="name" value="${esc(d.legalName)}" required ${host.platform === 'ios' ? '' : 'autofocus'}></label>
       <label>Byline <small>(optional)</small><input name="byline" value="${esc(d.byline)}"></label>
       <label class="address">Mailing address<textarea name="address" autocomplete="street-address" rows="3" required>${esc(d.address)}</textarea></label>
       <label>Phone<input name="phone" autocomplete="tel" type="tel" value="${esc(d.phone)}" required></label>

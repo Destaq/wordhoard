@@ -1,0 +1,75 @@
+{
+  "about": "After a reset of iCloud's security nothing can be made until the old copy is deleted.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": "a1",
+    "zone": null,
+    "records": {},
+    "loss": "keychainReset"
+  },
+  "steps": [
+    {
+      "call": "changes",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "keychainReset"
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "keychainReset"
+      }
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": true
+      }
+    },
+    {
+      "call": "remove",
+      "account": "a2",
+      "answer": {
+        "error": "retry",
+        "after": 1
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "keychainReset"
+      }
+    },
+    {
+      "call": "remove",
+      "answer": {}
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "notFound"
+      }
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": false
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {}
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": false
+      }
+    }
+  ]
+}

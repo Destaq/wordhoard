@@ -1,0 +1,18 @@
+{
+  "name": "book.7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e",
+  "about": "The mark for scene breaks travels letter for letter. An icon this version has no drawing for is kept.",
+  "body": {
+    "id": "7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e",
+    "title": "Sheep on the ferry",
+    "kind": "story",
+    "archived": false,
+    "order": [
+      "11111111-2222-4333-8444-555555555555"
+    ],
+    "frozen": 0,
+    "sceneBreak": "👨‍👩‍👧‍👦 \"\\/ é",
+    "icon": "a-newer-icon-2"
+  },
+  "canonical": "{\"archived\":false,\"frozen\":0,\"icon\":\"a-newer-icon-2\",\"id\":\"7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e\",\"kind\":\"story\",\"order\":[\"11111111-2222-4333-8444-555555555555\"],\"sceneBreak\":\"👨‍👩‍👧‍👦 \\\"\\\\/ é\",\"title\":\"Sheep on the ferry\"}",
+  "hash": "325631181a585e9bf21f731d3b79d944"
+}

@@ -54,7 +54,7 @@ test('navigation through a writing session', async t => {
     chapterOrder:[openingId,notes.chapterId,shoreId]}
   const books = [book], days = [day]
   let historyUnavailable = false
-  const saved: ProjectUpdate[] = []
+  const saved: ProjectUpdate[] = [], keptDays: string[] = []
   let holdSave: Promise<void> | undefined, holdProject: Promise<void> | undefined
   function stub(obj: object, name: string, value: unknown) {
     const original = Object.getOwnPropertyDescriptor(obj, name)
@@ -72,7 +72,7 @@ test('navigation through a writing session', async t => {
         Reflect.deleteProperty(draft, 'saveId')
         if (holdProject) await holdProject
         saved.push(structuredClone(draft))
-        const {editedChapters, editedChapter, joinedChapter, projectSize, activity, ...body} = draft
+        const {editedChapters, editedChapter, joinedChapter, projectSize, activity, keepPrevious, ...body} = draft
         body.revision++
         books.push(body)
         if (activity) { activity.revision++; days.push(activity) }
@@ -80,6 +80,8 @@ test('navigation through a writing session', async t => {
       }
       const entry: Entry = JSON.parse(String(init.body))
       Reflect.deleteProperty(entry, 'saveId')
+      if (Reflect.has(entry, 'keepPrevious')) keptDays.push(entry.date)
+      Reflect.deleteProperty(entry, 'keepPrevious')
       if (holdSave) await holdSave
       entry.revision++
       days.push(entry)
@@ -152,8 +154,8 @@ test('navigation through a writing session', async t => {
     await key('ArrowDown')
     assert.ok(document.activeElement === get('[data-scene="1"]'))
     await click('[data-scene="1"]')
-    assert.equal(document.querySelector('.outline'), null)
-    assert.equal(editor(), ed)
+    assert.ok(!document.querySelector('.outline'))
+    assert.ok(editor() === ed)
     assert.ok(document.activeElement === ed)
     ed.setSelectionRange(3)
     await key('ArrowRight', option)
@@ -265,7 +267,7 @@ test('navigation through a writing session', async t => {
     await key('ArrowDown')
     assert.ok(document.activeElement === get('.scene-list [data-scene="1"]'))
     await key('Escape')
-    assert.equal(document.querySelector('.outline'), null)
+    assert.ok(!document.querySelector('.outline'))
     const shut = editor(), rect = shut.getBoundingClientRect
     measured = 0
     await scroll(200)
@@ -308,7 +310,7 @@ test('navigation through a writing session', async t => {
     release()
     holdProject = undefined
     await tick(); await tick()
-    assert.notEqual(editor(), first)
+    assert.ok(editor() !== first)
     assert.ok(editor().value.startsWith('Hi \n'), editor().value)
     assert.equal(await window.wordhoard?.flush(), true)
     editor().undo()
@@ -395,6 +397,7 @@ test('navigation through a writing session', async t => {
     await click('#changes-apply')
     assert.equal(books.length, before + 1)
     assert.equal(saved.at(-1)?.editedChapters?.length, 4)
+    assert.equal(saved.at(-1)?.keepPrevious, true)
     assert.equal(dailyCount(store.entryFor()), count - 2)
     assert.ok(books.at(-1)?.chapters.every(c => c.text.includes('Dr Vera')))
   })
@@ -418,6 +421,7 @@ test('navigation through a writing session', async t => {
     await click(undo)
     await click('[data-action=restore]')
     assert.deepEqual(books.at(-1)?.chapters, prior?.chapters)
+    assert.equal(saved.at(-1)?.keepPrevious, true)
     assert.equal(store.entryFor().projectWords, original.projectWords)
     assert.equal(dailyCount(store.entryFor()), dailyCount(original))
   })
@@ -439,7 +443,7 @@ test('navigation through a writing session', async t => {
     field('#find', 'secret')
     await tick()
     await click('.passage + .passage')
-    assert.equal(document.querySelector('#editor'), null)
+    assert.ok(!document.querySelector('#editor'))
     assert.match(get('#main > article').textContent, /Another secret/)
     await key('f', mod)
     field('#find-query', 'secret')
@@ -462,6 +466,8 @@ test('navigation through a writing session', async t => {
       assert.equal(dailyCount(store.entryFor()), before)
       await key('Escape')
     }
+    // One word at a time shouldn't fill history with whole books.
+    assert.deepEqual(keptDays, [])
     await click('#writer-more')
     await click('#modal [data-action=versions]')
     assert.match(get('[data-action=version]').textContent, /Before replacement/)
@@ -469,6 +475,7 @@ test('navigation through a writing session', async t => {
     await click('[data-action=restore]')
     assert.equal(editor().value, 'Ms Vera wrote.')
     assert.equal(dailyCount(store.entryFor()), before)
+    assert.deepEqual(keptDays, [today])
   })
   await t.test('selecting the same day or chapter in the switcher keeps its caret and undo', async () => {
     for (const destination of [today, 'journey']) {
@@ -825,7 +832,7 @@ test('navigation through a writing session', async t => {
     field('#find-query', 'zebra')
     assert.match(get('#find-count').textContent, /of 2/)
     await click('#find-all')
-    assert.equal(document.querySelector('#document-find'), null)
+    assert.ok(!document.querySelector('#document-find'))
     assert.equal(get<HTMLInputElement>('#all-query').value, 'zebra')
     assert.equal(get('#all-count').textContent, '3 matches in 2 scenes')
     assert.deepEqual([...document.querySelectorAll('#all-results mark')].map(m => m.textContent), ['Zebra', 'Zebra', 'zebra'])
@@ -868,7 +875,7 @@ test('navigation through a writing session', async t => {
     assert.match(get('#all-results h3').textContent, /^First steps/)
     await key('ArrowDown')
     await key('Enter')
-    assert.equal(document.querySelector('#editor'), null)
+    assert.ok(!document.querySelector('#editor'))
     assert.match(get('#main > article').textContent, /Another secret/)
     await click('[data-go=today]')
   })

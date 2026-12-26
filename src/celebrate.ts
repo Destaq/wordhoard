@@ -2,10 +2,15 @@
 // waits for a pause in writing, and it never takes focus from the editor.
 import type {Badge, Entries, Projects} from './types.ts';
 import {$, art, escape, icon} from './ui.ts';
+import {host} from './host.ts';
+import {returnToWriting, typing} from './glass.ts';
 import {unsaved} from './store.ts';
 import {seenBadges,rememberBadges,watchRevisions} from './badge-records.ts';
 
 const PAUSE = 2500, SHOWN = 8000;
+// iOS places the caret a moment after a tap, on whatever is there by then. The
+// closed card stays a little longer, unseen, so the caret can't move beneath it.
+const GONE = host.platform === 'ios' ? 700 : 260;
 
 // state() returns {entries, projects, today}; open() shows the Badges page.
 export function watchBadges(state: () => {entries: Entries, projects: Projects, today: string}, open: () => void) {
@@ -14,7 +19,8 @@ export function watchBadges(state: () => {entries: Entries, projects: Projects, 
     clearTimeout(timer);
     if (unsaved() || !latest.length) return;
     timer = setTimeout(() => {
-      if (unsaved()) return;
+      // Never cover the page while the keyboard is up. Closing it checks again.
+      if (unsaved() || document.documentElement?.dataset.keyboard) return;
       const seen = seenBadges(latest);
       if (!seen) return;
       const fresh = latest.filter(b => b.earned && !seen.has(b.key));
@@ -60,13 +66,15 @@ export function celebrate(badges: Badge[], open: () => void) {
   const close = () => {
     clearTimeout(timer);
     card.classList.add('leaving');
-    setTimeout(() => card.remove(), 260);
+    setTimeout(() => card.remove(), GONE);
   };
   const wait = () => { clearTimeout(timer); timer = setTimeout(close, SHOWN); };
-  // The button goes with the card, so the next words would go nowhere.
   $('.earned-close', card).onclick = () => {
     close();
-    (document.querySelector<HTMLElement>('#editor') ?? $('#main')).focus({preventScroll:true});
+    // The button goes with the card, so the next words would go nowhere. On a
+    // phone the tap also takes the keyboard away, but only a writer wants it back.
+    if (host.platform !== 'ios') (document.querySelector<HTMLElement>('#editor') ?? $('#main')).focus({preventScroll:true});
+    else if (typing()) returnToWriting();
   };
   $('[data-see]', card).onclick = () => { close(); open(); };
   card.addEventListener('pointerenter', () => clearTimeout(timer));

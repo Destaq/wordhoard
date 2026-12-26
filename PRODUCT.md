@@ -44,7 +44,7 @@ A writer revising a book can compare chapters in Stats. For example, they can ch
 
 The name comes from the Old English *wordhord*, a store of words.
 
-The icon shows a sleeping dragon curled around a stack of books (`desktop/icon-1024.png`). The badges look like illustrations in a field guide (`public/collection*.webp`). The app uses a deep green accent on paper with Source Serif 4, Lora and DM Sans.
+The icon shows a sleeping dragon curled around a stack of books (`desktop/icon-1024.png`). The badges look like illustrations in a field guide (`public/collection*.webp`). The app uses a deep green accent on paper. Its typefaces are Wordhoard Serif, Wordhoard Soft Serif and DM Sans. The first two are Source Serif 4 and Lora with fewer characters, renamed because their licenses ask for it.
 
 ## Evidence on Hand
 

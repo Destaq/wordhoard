@@ -1,0 +1,28 @@
+{
+  "reply": {
+    "body": {
+      "copy": "backups/before-icloud-2027-01-10.json",
+      "enabled": true,
+      "held": {
+        "linked": 1,
+        "refused": 1
+      },
+      "lastReceived": 1799575220000,
+      "notes": 0,
+      "ready": 0,
+      "state": "idle",
+      "stopped": [
+        {
+          "name": "day.2027-01-10",
+          "why": "refused"
+        }
+      ],
+      "waiting": 0
+    },
+    "status": 200
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/sync/status"
+  }
+}

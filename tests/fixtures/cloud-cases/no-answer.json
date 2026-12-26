@@ -1,0 +1,198 @@
+{
+  "about": "Accepted, never received, and accepted later look the same.",
+  "cloud": {
+    "format": 1,
+    "seq": 1,
+    "account": "a1",
+    "zone": {
+      "name": "Writing",
+      "made": "m1"
+    },
+    "records": {
+      "goal": {
+        "kind": "goal",
+        "format": 1,
+        "envelope": "{\"n\":1}",
+        "tag": "m1-1",
+        "seq": 1
+      }
+    }
+  },
+  "faults": [
+    {
+      "call": "save",
+      "kind": "lost"
+    },
+    {
+      "call": "save",
+      "kind": "never"
+    },
+    {
+      "call": "save",
+      "kind": "late"
+    },
+    {
+      "call": "save",
+      "kind": "ghost"
+    }
+  ],
+  "steps": [
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":2}",
+          "tag": "m1-1"
+        }
+      ],
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":2}",
+            "tag": "m1-2"
+          }
+        ],
+        "missing": []
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":3}",
+          "tag": "m1-2"
+        }
+      ],
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":2}",
+            "tag": "m1-2"
+          }
+        ],
+        "missing": []
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":4}",
+          "tag": "m1-2"
+        }
+      ],
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":2}",
+            "tag": "m1-2"
+          }
+        ],
+        "missing": []
+      }
+    },
+    {
+      "call": "deliver",
+      "answer": {}
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":4}",
+            "tag": "m1-3"
+          }
+        ],
+        "missing": []
+      }
+    },
+    {
+      "call": "save",
+      "items": [
+        {
+          "name": "goal",
+          "kind": "goal",
+          "format": 1,
+          "envelope": "{\"n\":5}",
+          "tag": "m1-3"
+        }
+      ],
+      "answer": {
+        "error": "changed",
+        "names": [
+          "goal"
+        ]
+      }
+    },
+    {
+      "call": "fetch",
+      "names": [
+        "goal"
+      ],
+      "answer": {
+        "items": [
+          {
+            "name": "goal",
+            "kind": "goal",
+            "format": 1,
+            "envelope": "{\"n\":5}",
+            "tag": "m1-4"
+          }
+        ],
+        "missing": []
+      }
+    }
+  ]
+}

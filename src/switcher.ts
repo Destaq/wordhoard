@@ -2,6 +2,7 @@ import type { Projects, Entries } from './types.ts'
 import { $, escape as esc, icon, popup, modal, read, remember } from './ui.ts'
 import { iso, dateOf, fullDate, hasEntry } from './journal.ts'
 import { chapterName } from './scenes.ts'
+import { asTyped } from './glass.ts'
 import { projectIcon } from './project-look.ts'
 import { straighten } from './quotes.ts'
 
@@ -56,7 +57,7 @@ export function destinations(entries: Entries, projects: Projects, today: string
 export function quickSwitch(entries: Entries, projects: Projects, today: string) {
   popup('Jump to', `<label for="switch-query">Manuscript, chapter or journal date</label>
     <input id="switch-query" type="search" autocomplete="off" autofocus role="combobox" aria-autocomplete="list"
-      aria-expanded="true" aria-controls="switch-results" placeholder="Title or date (YYYY-MM-DD)">
+      aria-expanded="true" aria-controls="switch-results" placeholder="Title or date (YYYY-MM-DD)"${asTyped}>
     <div id="switch-results" role="listbox" aria-label="Documents"></div>
     <p class="hint" id="switch-hint" role="status"></p>`)
   const search = destinations(entries, projects, today)

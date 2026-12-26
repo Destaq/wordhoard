@@ -6,6 +6,12 @@ extension DesktopTests {
     static func testNativeRequests() {
         precondition(NativeRequest(["action": "settings"]) == .settings)
         precondition(NativeRequest(["action": "print"]) == .print)
+        precondition(NativeRequest(["action": "sync", "do": "status"]) == .sync("status", nil))
+        precondition(NativeRequest(["action": "sync", "do": "choose", "choice": "combine"]) == .sync("choose", "combine"))
+        for choice in ["upload", "account", "place"] { precondition(NativeRequest(["action": "sync", "do": "choose", "choice": choice]) == .sync("choose", choice)) }
+        for invalid in [["do": "erase"], ["do": "choose"], ["do": "choose", "choice": "erase"], [:]] {
+            precondition(NativeRequest(invalid.merging(["action": "sync"]) { $1 }) == nil)
+        }
         precondition(NativeRequest(["action": "reminders", "reminder": true, "minutes": 1140.0,
                                     "nudge": false]) == .reminders(true, 1140, false))
         let progress: [String: Any] = ["action": "progress", "words": 312, "goal": 750, "day": "2026-12-21",

@@ -1,0 +1,228 @@
+/* iPhone and iPad. index.html loads this only where the pointer is a finger, so
+   nothing here reaches the Mac. Every target is at least 44 points. */
+:root{--top:env(safe-area-inset-top,0px);--bottom:env(safe-area-inset-bottom,0px);--left:env(safe-area-inset-left,0px);--right:env(safe-area-inset-right,0px);--tap:44px;
+ -webkit-text-size-adjust:100%;text-size-adjust:100%}
+button,summary,label,select{touch-action:manipulation}
+/* The page listens for taps everywhere, and shouldn't flash each time. */
+main,.book,.chapter-copy,#editor{-webkit-tap-highlight-color:transparent}
+/* Safari zooms into a field whose text is under 16 points. */
+input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,textarea,.profile-year select,.profile textarea,#document-find input:not([type=checkbox]){font-size:max(1rem,16px)}
+
+/* Room for the status bar, the home indicator and rounded corners */
+body{padding-inline:var(--left) var(--right)}
+body::before{content:'';position:fixed;z-index:3;inset:0 0 auto;height:var(--top);background:var(--paper)}
+#mast{padding-top:var(--top)}
+#dock{padding-inline:var(--left) var(--right)}
+main.write{padding-bottom:calc(var(--dock) + var(--bottom) + 2rem)}
+main:not(.write){padding-bottom:calc(var(--bottom) + 4rem)}
+.skip:focus{top:var(--top)}
+.project-top{top:var(--top)}
+.project-top .trail,.project-top .trail [data-action=chapters]{min-width:0}
+.project-top .trail>:not([data-action=chapters]),.project-top>div:last-child{flex:none}
+#switch-results:not(:empty)~#switch-hint{display:none}
+html{scroll-padding-top:calc(var(--top) + 1rem)}
+html:has(.book){scroll-padding-top:calc(var(--top) + 4.5rem)}
+#toast{bottom:calc(var(--dock) + var(--bottom) + .75rem)}
+.earned-card{bottom:calc(var(--dock) + var(--bottom) + 1rem)}
+/* A tap inside a dialog can focus the dialog itself, and WebKit then rings it. */
+dialog:focus-visible{outline:none}
+#modal:modal{inset-block:var(--top) var(--bottom);max-height:min(88dvh,calc(100dvh - var(--top) - var(--bottom) - 1rem))}
+#modal:modal:has(.recovery){inset-block:0;max-height:100dvh;padding-top:calc(var(--top) + 4rem)}
+#modal:has(.recovery) header{top:calc(var(--top) + 1rem)}
+.outline{padding:calc(var(--top) + 1rem) 1.2rem calc(var(--bottom) + 1.5rem) calc(var(--left) + 1.2rem);width:min(calc(20rem + var(--left)),90vw)}
+#document-find{top:calc(var(--top) + .75rem)}
+main:has(.project-top) #document-find{top:calc(var(--top) + 4.75rem)}
+.find-options[hidden]{display:none}
+
+/* Sizes */
+.ib,.ins-arrow,.month-nav .ib,.dock-inner .ib,.project-top .ib,#document-find .ib{width:var(--tap);height:var(--tap)}
+.btn,.text-btn,.back,.menu-btn,.tab,.row,.pick,.ins-tabs button,.tool-chip,.tool-choices .btn,.tool-list-controls .text-btn,.month-title,.resume,
+#wordcount,#save,#writing-days .text-btn,.recovery .text-btn,.outline :is(.scene-list,.outline-chapters) button,.passages button,
+input:not([type=checkbox],[type=radio],[type=range],[type=file]),select,.search input[type=search],.profile-year select,.profile-actions .text-btn,#search-summary .text-btn,
+#all-results button,#document-find :is(.btn,.text-btn,label,input:not([type=checkbox])),.find-options label,.find-options .text-btn,#replace-book{min-height:var(--tap)}
+.text-btn,.back,.tab,.ins-tabs button,#save,#wordcount,.tool-chip{min-width:var(--tap)}
+.search{padding-block:0}
+.outline :is(.scene-list,.outline-chapters) button{align-items:center}
+.book-icon{min-width:var(--tap);min-height:var(--tap);margin-right:-.65rem}
+nav button{min-width:3.25rem}
+.logo{min-height:var(--tap)}
+.project-top [data-action=outline]{min-height:var(--tap)}
+.pref a{display:flex;align-items:center;min-height:var(--tap)}
+summary{min-height:var(--tap)}
+.rules summary,.unsaved-draft summary,#changes-list summary{padding-block:.7rem}
+.page-layout .check{min-height:var(--tap);padding-block:0}
+/* A link inside a sentence keeps its place and takes taps around it. */
+.ins-link{position:relative}
+.ins-link::after{content:'';position:absolute;top:50%;left:50%;width:max(100%,var(--tap));height:max(100%,var(--tap));transform:translate(-50%,-50%)}
+.ins-table :is(td,th):has(.ins-link){height:var(--tap)}
+.ins-cast thead button{text-decoration-color:currentColor}
+.cast-forms li{align-items:center;min-height:calc(var(--tap) + 4px)}
+.book-scenes li{min-height:calc(var(--tap) + .9rem)}
+.craft-echoes .ins-link{min-height:var(--tap);margin:0}
+.ins-tag .ins-link{min-width:var(--tap);min-height:var(--tap)}
+.ins-day-picker{display:inline-flex;align-items:center;min-height:var(--tap)}
+.ins-actions{gap:.5rem 1.5rem}
+h1 button{position:relative;z-index:1;padding-block:.6rem;margin-block:-.6rem}
+.book>section>h2 button{padding-block:.7rem;margin-block:-.7rem;min-width:var(--tap)}
+.unsaved-draft textarea{width:100%;padding:.65rem .8rem;border:1px solid var(--line);border-radius:.5rem}
+#unsaved,#backup-due{display:flex;align-items:center;justify-content:space-between;gap:.2rem 1rem;flex-wrap:wrap;margin-bottom:1rem;padding:.35rem 1rem;border-radius:.6rem;background:var(--soft)}
+/* A reopened chapter can start anywhere, so this stays in view until the writer
+   is typing. */
+html:not([data-keyboard=up]) #unsaved{position:sticky;z-index:2;top:calc(var(--top) + .4rem);box-shadow:0 0 0 .4rem var(--paper)}
+html:not([data-keyboard=up]) main:has(.project-top):not(.focusing *) #unsaved{top:calc(var(--top) + 3.7rem)}
+.notice:not(.passed){top:calc(var(--top) + .4rem);box-shadow:0 0 0 .4rem var(--paper)}
+main:has(.project-top) .notice:not(.passed){top:calc(var(--top) + 44px + .6rem)}
+html[data-keyboard=up] .notice{position:static;box-shadow:none}
+#backup-due{margin-top:1.25rem;padding-block:.6rem}
+#backup-notice{display:flex;align-items:center;justify-content:space-between;gap:0 1rem;flex-wrap:wrap;margin-bottom:1rem;padding:.35rem .35rem .35rem 1rem;border-radius:.6rem;background:var(--soft)}
+#backup-notice p{flex:1 1 13rem;padding-block:.4rem}
+#backup-notice span{display:flex;align-items:center;gap:.5rem;margin-left:auto}
+.focusing #backup-notice,html[data-keyboard=up] #backup-notice{display:none}
+.unsaved-draft+.unsaved-draft{margin-top:1.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.unsaved-draft h3{margin-top:1.4rem}
+.unsaved-draft h4{margin:.6rem 0 0;font:600 .88rem/1.5 var(--sans);color:var(--muted)}
+.unsaved-draft .prose{margin-top:.6rem}
+.unsaved-draft .actions{margin-top:1rem}
+
+/* A box beside words can only be as tall as its line. It is wide enough. */
+:is(#editor,.chapter-copy) .task input{appearance:none;-webkit-appearance:none;position:relative;width:var(--tap);height:1.7em;margin:-.3em -.35rem -.3em -.8rem;vertical-align:middle}
+:is(#editor,.chapter-copy) .task input::before{content:'';position:absolute;inset:0;margin:auto;width:1.15em;height:1.15em;border:.09em solid var(--muted);border-radius:.25em;background:center/80% no-repeat}
+:is(#editor,.chapter-copy) .task input:checked::before{border-color:var(--button);background-color:var(--button);
+ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E")}
+
+/* Days are big enough to tap, so the month wraps. A finished day keeps its number. */
+.days{grid-template-columns:repeat(auto-fill,minmax(var(--tap),1fr));gap:4px;counter-reset:day}
+.day{height:var(--tap);font-size:.86rem;counter-increment:day}
+.day.done{align-content:center;gap:.1rem}
+.day.done::after,.day.done.selected::after{content:counter(day)}
+.day.done.selected::after{position:static;height:auto;background:none}
+.day.done.selected{text-decoration:underline;text-underline-offset:.2em}
+.day.done svg{width:.7rem;height:.7rem}
+.ins-calendar{grid-template-columns:repeat(auto-fill,minmax(var(--tap),1fr));gap:3px}
+.ins-date{min-height:var(--tap);font-size:.86rem}
+.ins-date.met{flex-direction:column-reverse;line-height:1.1}
+.ins-date.met span:first-child,.ins-date.met:focus span:first-child{position:static;opacity:1}
+.ins-date.met .ins-tick,.ins-date.met:focus .ins-tick{font-size:.68rem;opacity:1}
+
+/* A tap shows what hovering would. */
+.insights .ins-value{min-height:1.5em;margin:.55rem 0 0;font:.9rem/1.5 var(--sans);color:var(--muted);overflow-wrap:anywhere}
+.insights .ins-value.shown{font-weight:600;color:var(--ink)}
+.ins-balance+.ins-value{margin-top:-1rem}
+.ins-cadence i.picked,.ins-balance .picked i{background:var(--ink)}
+.book-scenes rect.picked{fill:var(--ink)}
+.craft-pov .picked{background:var(--faint)}
+.book-scenes .ins-value{grid-column:1/-1;margin:0}
+.book-scenes svg{height:1.6rem}
+.craft-density .ins-balance{min-width:calc(3.5rem + var(--parts)*46px)}
+.craft-density .ins-balance button{min-width:46px}
+
+#find-count{padding-left:.45rem;white-space:normal;line-height:1.25}
+.find-term input{flex:1 0 5rem;min-width:0}
+/* With large text, the word being looked for takes a line of its own. */
+#document-find{container-type:inline-size}
+@container (max-width:18.5rem){
+ .find-term{flex-wrap:wrap}
+ .find-term input{flex-basis:100%}
+ #find-count{flex:1 1 0;min-width:4rem}
+ #find-close{align-self:start}
+ #find-replace{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #find-with{grid-column:1/-1}
+ #document-find .btn,#replace-book{height:auto;white-space:normal;text-wrap:balance}
+}
+/* The same for the header, on an iPad held upright or an iPhone on its side. */
+#mast{container-type:inline-size}
+@media(min-width:621px){@container (max-width:43rem){
+ .mast-inner{gap:.6rem}
+ .logo{font-size:1.25rem}
+ nav{gap:.6rem}
+ nav button .icon{display:none}
+}}
+/* A long title takes another line, since nothing shows the rest of it. */
+#browse .row :is(strong,small){white-space:normal;overflow-wrap:break-word}
+/* Most groups of badges have four. */
+@media(min-width:37.01rem) and (max-width:49rem){.award-group .collection{grid-template-columns:repeat(4,minmax(0,1fr));gap:2.35rem 1rem}}
+.new-chapter{height:2.75rem;margin-bottom:calc(var(--below) - 5.25rem)}
+
+/* Badge drawings at half the size take a quarter of the memory. */
+.art{background-image:url('/collection-1024.webp')}
+.art.second{background-image:url('/collection2-1024.webp')}
+.art.third{background-image:url('/collection3-1024.webp')}
+.art.fourth{background-image:url('/collection4-1024.webp')}
+.art.fifth{background-image:url('/collection5-1024.webp')}
+
+/* While the keyboard is up, the bar above it stands in for the dock. A save
+   that failed still has to be seen. */
+html[data-keyboard=up]:not(:has(#save.error)){--dock:0rem}
+html[data-keyboard=up]:not(:has(#save.error)) #dock,html[data-keyboard=up] :is(#wordcount,#tools,#writer-more){display:none}
+
+/* The results of a search need the little room that is left. */
+#search-all .find-options{margin:.2rem 0 0}
+html[data-keyboard=up] #modal:has(#search-all){padding-block:.8rem .4rem}
+html[data-keyboard=up] #modal:has(#search-all) header{margin-bottom:.4rem}
+html[data-keyboard=up] #all-replace{margin:.2rem 0}
+html[data-keyboard=up] #all-count{margin:.2rem 0}
+html[data-keyboard=up] #all-results{height:max(6.5rem,calc(100dvh - var(--top) - 16.5rem))}
+html[data-keyboard=up] #all-replace:not([hidden])~#all-results{height:max(6.5rem,calc(100dvh - var(--top) - 19.8rem))}
+
+html[data-keyboard=up][data-idiom=phone] #modal:has(#search-all,#icon-picker) header{position:absolute;z-index:1;top:.8rem;right:1.8rem;margin:0}
+html[data-keyboard=up][data-idiom=phone] #modal:has(#search-all,#icon-picker) h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+html[data-keyboard=up][data-idiom=phone] #all-query{width:calc(100% - var(--tap))}
+html[data-keyboard=up][data-idiom=phone] #all-results{height:max(6.5rem,calc(100dvh - var(--top) - 11.2rem))}
+html[data-keyboard=up][data-idiom=phone] #all-replace:not([hidden])~#all-results{height:max(6.5rem,calc(100dvh - var(--top) - 14.5rem))}
+
+/* So do the icons that were found. The list takes all of it, whatever the text size. */
+html[data-keyboard=up] #modal[open]:has(#icon-picker){display:flex;flex-direction:column;height:100dvh;max-height:calc(100dvh - var(--top) - 1rem);padding-block:.8rem .4rem}
+html[data-keyboard=up] #modal:has(#icon-picker) header{flex:none;margin-bottom:.4rem}
+html[data-keyboard=up] #modal :is(.modal-body:has(#icon-picker),#icon-picker){display:flex;flex-direction:column;flex:1;min-height:0}
+html[data-keyboard=up] #icon-picker .search{flex:none;margin-bottom:.4rem}
+html[data-keyboard=up] #icon-list{flex:1;height:auto;min-height:4rem}
+html[data-keyboard=up] #icon-count{margin:.2rem 0}
+html[data-keyboard=up][data-idiom=phone] #icon-picker .search{width:calc(100% - var(--tap))}
+html[data-keyboard=up][data-idiom=phone] #icon-count{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+/* iPad on its side: the outline is a sidebar and the page moves over. */
+@media(min-width:66rem){
+ .outline:not(:modal){inset:0 auto 0 0;width:calc(19rem + var(--left));height:100dvh;max-height:none;z-index:4;border-right:1px solid var(--line);padding:calc(var(--top) + 1rem) 1.2rem calc(var(--bottom) + 1.5rem) calc(var(--left) + 1.2rem)}
+ body:has(.outline[open]:not(:modal)){padding-left:calc(19rem + var(--left))}
+ body:has(.outline[open]:not(:modal)) #dock{left:calc(19rem + var(--left));padding-left:0}
+}
+@media(max-width:620px){
+ #search-all .find-options{gap:0 .7rem}
+ #search-all .find-options :is(label,.text-btn){font-size:.84rem}
+ .project-top{gap:0;padding-block:.2rem;margin-inline:-.75rem -.6rem}
+ .project-top .trail{gap:0}
+ .project-top [data-action=chapters]{justify-content:flex-start;gap:.35rem}
+ .project-top [data-action=outline]{min-width:var(--tap)}
+ .day-top{margin-bottom:.25rem}
+ .month-nav{margin:.55rem 0 0;gap:0 .75rem}
+ .resume{margin-left:0;padding:0}
+ .dock-inner,#tools{gap:0}
+ #writer-more{margin-right:-.75rem}
+ .past-info{margin-left:-.75rem}
+ .page-top .btn{padding-inline:.75rem}
+}
+/* An iPhone either way up, then an iPad window as narrow as one. The height must
+   not decide this: the keyboard changes it, and the text would jump. */
+html[data-keyboard=up] #mast{display:none}
+html[data-keyboard=up] main{padding-top:calc(var(--top) + .75rem)}
+/* Manuscript stats are in the project menu, versions in the menu below. */
+html[data-idiom=phone] .project-top :is([data-action=craft],[data-action=versions]){display:none}
+html[data-idiom=phone] main:has(.project-top) #document-find,html[data-idiom=phone] #document-find{inset:auto calc(var(--right) + .4rem) calc(var(--dock) + var(--bottom) + .4rem) auto}
+html[data-idiom=phone] .focusing #document-find{position:fixed;right:calc(var(--right) + .4rem);width:calc(100% - .8rem);margin:0}
+@media(max-width:620px){
+ main:has(.project-top) #document-find,#document-find{inset:auto calc(var(--right) + .4rem) calc(var(--dock) + var(--bottom) + .4rem) auto}
+ .focusing #document-find{position:fixed;right:calc(var(--right) + .4rem);width:calc(100% - .8rem);margin:0}
+}
+/* An iPhone on its side is only as tall as a few paragraphs. */
+@media(min-width:621px){
+ html[data-idiom=phone] .mast-inner{min-height:var(--tap)}
+ html[data-idiom=phone] #mast .logo{font-size:1.3rem}
+ html[data-idiom=phone] main{padding-top:calc(var(--top) + .75rem)}
+ html[data-idiom=phone] .project-top{position:static;padding-block:0;margin-bottom:.7rem}
+ html[data-idiom=phone] .heading-wrap{margin-bottom:1.5rem}
+ html[data-idiom=phone] #writing-days{display:none}
+ html[data-idiom=phone] .day-top{padding-top:0;margin-bottom:.25rem}
+ html[data-idiom=phone] .month-nav{margin-top:.25rem}
+ html[data-idiom=phone] main.write h1{font-size:1.5rem}
+ html[data-idiom=phone] #unsaved{top:calc(var(--top) + .4rem)!important}
+}

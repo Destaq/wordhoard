@@ -33,6 +33,7 @@ import {cachedSamples, rememberSamples, type Samples} from './density.ts'
 import {bindDensity, densityChart} from './density-view.ts'
 import {craftReport, entryEchoes} from './craftstats-view.ts'
 import {castList, editChanges, editName, type SaveCast} from './cast-view.ts'
+import {showValue, valueHint} from './chart-values.ts'
 
 const senses = { Sight: SENSORY_SIGHT, Sound: SENSORY_SOUND, Touch: SENSORY_TOUCH, Taste: SENSORY_TASTE, Smell: SENSORY_SMELL }
 const pronouns = { 'I': PRONOUNS.firstSingular, 'We': PRONOUNS.firstPlural, 'You': PRONOUNS.secondPerson, 'He': PRONOUNS.thirdMasculine, 'She': PRONOUNS.thirdFeminine, 'It': PRONOUNS.thirdNeuter, 'They': PRONOUNS.thirdPlural }
@@ -488,11 +489,13 @@ function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=
     `<circle cx="${x}" cy="${y}" r="3.5" fill="var(--accent)"/>` : '').join('') : ''
   const axes = [0,71,142].map(d=>`<path d="M0 ${149-d}H800" fill="none" stroke="var(--line)" stroke-dasharray="${d?'3 4':'0'}"/>`).join('')
   const percent = (x: number)=>+((x-start)*100/span).toFixed(2)
-  // Hide a label that would run into the previous one or the end times.
-  let edge = 14
+  // Hide a label that would run into the previous one or the end times. A
+  // phone shows only the first.
+  let edge = 14, unlabelled = false
   const breaks = gaps.map(({from,to,label})=>{
     const at=percent((from+to)/2), room=at-edge>=0 && at<=86
     if (room) edge=at+14
+    else unlabelled=true
     return `<span class="ins-gap" style="left:${percent(from)}%;width:${(percent(to)-percent(from)).toFixed(2)}%" title="${label}">${room?`<small>${label}</small>`:''}</span>`
   }).join('')
   return `<figure class="ins-chart" role="img" aria-label="${esc(label)}">
@@ -505,7 +508,7 @@ function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=
       </svg>${breaks}
       <span class="ins-peak">${number(ceiling)}</span>
     </div>
-    <figcaption class="${monthly?'ins-days':''}">${monthly?ticks.join(''):ticks.map(t=>`<span>${t}</span>`).join('')}</figcaption></figure>`
+    <figcaption class="${monthly?'ins-days':''}">${monthly?ticks.join(''):ticks.map(t=>`<span>${t}</span>`).join('')}</figcaption></figure>${unlabelled || gaps.length>1?valueHint('Tap a gap for its length.'):''}`
 }
 
 function distribution(rows: Frequency[], unit = '', examples?: Map<string, string[]>) {
@@ -784,7 +787,7 @@ function cadence({count,strokes,median,mean,min,max}: ProseAnalysis['rhythm']) {
   return `<section class="ins-block ins-rhythm"><h3>Sentence rhythm</h3>
     ${note(`${plural(count,'sentence')} · ${wordLabel(mean)} on average · median ${decimal(median)} · longest ${plural(max ?? 0,'word')}`)}
     <div class="ins-cadence" role="img" aria-label="${label}, in order. Sentence lengths range from ${min} to ${plural(max ?? 0,'word')}.">${bars}</div>
-    <div class="ins-scale"><span>Start</span><span>${label}</span><span>End</span></div>
+    <div class="ins-scale"><span>Start</span><span>${label}</span><span>End</span></div>${valueHint('Tap a bar for its length.')}
   </section>`
 }
 
@@ -856,7 +859,7 @@ function toneChart(a: ProseAnalysis, project: Project, unit: string) {
     <div class="ins-balance" role="img" aria-label="Net tone for ${plural(rates.length,unit.toLowerCase())} in order. Exact values appear in the table below.">
       <div aria-hidden="true"><span>+${number(peak)}</span><span>0</span><span>−${number(peak)}</span></div>
       <div aria-hidden="true">${bars}</div>
-    </div></section>`
+    </div>${valueHint('Tap a bar for its value.')}</section>`
 }
 
 function miniBar(value: number, peak: number, label: string) {
@@ -1193,7 +1196,8 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
   el.addEventListener('click',event=>{
     if (!(event.target instanceof Element)) return
     const button=event.target.closest('button')
-    if (!button || button.disabled) return
+    if (!button) return showValue(event)
+    if (button.disabled) return
     if (button.dataset.cast!==undefined || button.dataset.castChanges!==undefined) {
       const project=projects.get(state.source), report=state.reports.get(state.source+'|'+state.chapter)
       if (!project || !report) return

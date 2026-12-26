@@ -1,0 +1,8 @@
+{
+  "about": "A letter was normalized on the way.",
+  "base": "",
+  "cloud": "Cafe\u0301.\nMilk.",
+  "local": "Tea.",
+  "result": "Caf\u00e9.\nMilk.\nTea.",
+  "ok": false
+}

@@ -1,0 +1,26 @@
+{
+  "name": "day.2027-01-05",
+  "about": "No slash or line separator is escaped. Control letters are.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "a\u2028b\u2029c / \"d\" \\ \u007f\ttab\u0001\ufeffe",
+    "origins": [
+      [
+        0,
+        22,
+        "typed",
+        "2027-01-05"
+      ]
+    ],
+    "ids": {
+      "0": [
+        "aaaaaaaa-1111-4aaa-8aaa-000000000001",
+        0
+      ]
+    }
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"ids\":{\"0\":[\"aaaaaaaa-1111-4aaa-8aaa-000000000001\",0]},\"origins\":[[0,22,\"typed\",\"2027-01-05\"]],\"text\":\"a\u2028b\u2029c / \\\"d\\\" \\\\ \u007f\\ttab\\u0001\ufeffe\"}",
+  "hash": "291ea6d37bb445baf62da8d1ac7e8806",
+  "textHash": "9bf0f519863fe330f3288b5d6a094e9d"
+}

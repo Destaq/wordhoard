@@ -1,0 +1,7 @@
+{
+  "about": "Without a base nothing counts as deleted.",
+  "cloud": "One.\nTwo.",
+  "local": "One.\nThree.",
+  "result": "One.\nTwo.\nThree.",
+  "ok": true
+}

@@ -52,5 +52,5 @@ test('choosing a name merges, hides and restores it without closing the report',
   await submit(modal.querySelector('[value="0"]'))
   assert.equal(book.cast,undefined)
   assert.deepEqual(names(),['Josie','Old Man Carver','Donkey'])
-  assert.equal(fold().querySelector('[data-cast-changes]'),null)
+  assert.ok(!fold().querySelector('[data-cast-changes]'))
 })

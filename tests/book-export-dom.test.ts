@@ -52,7 +52,7 @@ test('the Export window saves typeset PDFs and e-books', async t => {
   // The choices are remembered, and an e-book asks only for the author.
   exportMenu(book, 1)
   await choose('epub')
-  assert.equal(document.querySelector('[name=size]'), null)
+  assert.ok(!document.querySelector('[name=size]'))
   assert.equal($<HTMLInputElement>('[name=author]').value, 'Ada Nováková')
   submit()
   await until(() => saved.length === 2)

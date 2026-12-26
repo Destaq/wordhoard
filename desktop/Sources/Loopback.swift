@@ -147,7 +147,8 @@ private struct HTTPExchange: Sendable {
                     break
                 }
             }
-            let request = try Request(httpHead: buffer[..<end.lowerBound])
+            var request = try Request(httpHead: buffer[..<end.lowerBound])
+            request.syncs = service.syncs
             headOnly = request.method == "HEAD"
             if let reply = session.check(request) { return await send(reply, headOnly: headOnly) }
             let length = try request.expectedBodySize.get()
@@ -175,7 +176,7 @@ private struct HTTPExchange: Sendable {
         let reason = [
             200: "OK", 206: "Partial Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
             409: "Conflict", 412: "Precondition Failed", 413: "Content Too Large", 415: "Unsupported Media Type",
-            416: "Range Not Satisfiable", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"
+            422: "Unprocessable Content", 416: "Range Not Satisfiable", 429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"
         ][response.status] ?? "Error"
         var header = "HTTP/1.1 \(response.status) \(reason)\r\nConnection: close\r\n"
         for (name, value) in response.headers { header += "\(name): \(value)\r\n" }

@@ -1,0 +1,274 @@
+"""The iOS project's page build and its list of shared files. Needs no Xcode."""
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PageBuildTest(unittest.TestCase):
+    """Run the real script in a small invented copy of the repository."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / 'repo'
+        self.home = Path(folder.name) / 'home'
+        self.write('ios/build-page.sh', '')
+        shutil.copy(ROOT / 'ios/build-page.sh', self.root / 'ios/build-page.sh')
+        self.write('src/app.ts', 'export {}')
+        self.write('public/index.html', '<!doctype html>')
+        self.write('public/sounds/rain.mp3', 'rain')
+        self.write('node_modules/.bin/tsc', '').chmod(0o755)
+        self.npm('mkdir -p public/js && echo built > public/js/app.js')
+        self.products = Path(folder.name) / 'products'
+        self.page = self.products / 'Wordhoard.app/public'
+
+    def write(self, path, text):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def npm(self, script):
+        # Shadows any real npm, since the script puts this folder first.
+        npm = self.home / '.nvm/versions/node/v24.1.0/bin/npm'
+        npm.parent.mkdir(parents=True, exist_ok=True)
+        npm.write_text('#!/bin/bash\n[[ "$*" == "run build" ]] || exit 64\n' + script + '\n')
+        npm.chmod(0o755)
+        return npm
+
+    def build(self, what='app', bundle='Wordhoard.app'):
+        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TARGET_BUILD_DIR': str(self.products),
+               'UNLOCALIZED_RESOURCES_FOLDER_PATH': bundle}
+        return subprocess.run([self.root / 'ios/build-page.sh', what], env=env, text=True, capture_output=True)
+
+    def fails(self, message, **options):
+        result = self.build(**options)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stderr, r'(?m)^error: .*' + re.escape(message))
+        self.assertFalse(self.page.exists())
+
+    def test_copies_the_built_page_without_sounds(self):
+        self.write('public/.DS_Store', '')
+        old = self.page / 'old.css'
+        for name in ['old.css', 'sounds/rain.mp3']:
+            path = self.page / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('left by an earlier build')
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(old.exists())
+        files = sorted(str(p.relative_to(self.page)) for p in self.page.rglob('*'))
+        self.assertEqual(files, ['index.html', 'js', 'js/app.js'])
+
+    def test_missing_page_stops_the_build(self):
+        self.npm('exit 0')
+        self.fails('public/js/app.js is missing')
+
+    def test_stale_page_stops_the_build(self):
+        self.npm('exit 0')
+        self.write('public/js/app.js', 'old')
+        os.utime(self.root / 'public/js/app.js', (1, 1))
+        self.fails('public/js/app.js is older than src/app.ts')
+
+    def test_failed_or_impossible_build_stops_the_build(self):
+        self.write('public/js/app.js', 'left by an earlier build')
+        self.npm('exit 2')
+        self.fails('The web page didn\'t build')
+        (self.root / 'node_modules/.bin/tsc').unlink()
+        self.fails('Run npm ci')
+        self.npm('').unlink()
+        self.fails('npm wasn\'t found')
+
+    def test_self_test_goes_to_the_test_bundle(self):
+        self.fails('SelfTest.js is missing', what='tests', bundle='WordhoardTests.xctest')
+        self.write('desktop/build/SelfTest.js', 'checks')
+        result = self.build('tests', 'WordhoardTests.xctest')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.products / 'WordhoardTests.xctest/SelfTest.js').read_text(), 'checks')
+        self.assertFalse(self.page.exists())
+
+
+class ProjectTest(unittest.TestCase):
+    def test_shared_files_match_the_ios_compile_check(self):
+        listed = re.search(r'^shared=\((.*?)\)', (ROOT / 'desktop/check-ios.sh').read_text(), re.S | re.M)[1].split()
+        project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
+        app = next(p for p in re.findall(r'isa = PBXSourcesBuildPhase;.*?\};', project, re.S) if 'Journal.swift' in p)
+        self.assertEqual(sorted(re.findall(r'(\w+)\.swift in Sources', app)), sorted(listed))
+        # A folder reference would add every Mac file, main.swift included.
+        folders = re.findall(r'isa = PBXFileSystemSynchronizedRootGroup;.*?path = "?([^;"]+)', project)
+        self.assertEqual(sorted(folders), ['App', 'ForceQuit', 'Tests'])
+
+    def test_debug_builds_keep_their_own_journal(self):
+        project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
+        ids = {}
+        for body, name in re.findall(r'isa = XCBuildConfiguration;(.*?)\n\t\t\tname = (\w+);', project, re.S):
+            if 'INFOPLIST_FILE = Info.plist' in body:
+                ids[name] = re.search(r'PRODUCT_BUNDLE_IDENTIFIER = (\S+);', body)[1]
+        self.assertEqual(ids, {'Debug': 'com.simonilincev.wordhoard.dev', 'Release': 'com.simonilincev.wordhoard'})
+
+
+class ICloudTest(unittest.TestCase):
+    """iCloud is ready in both apps, and off until a build asks for it."""
+
+    def plist(self, path):
+        return plistlib.loads((ROOT / path).read_bytes())
+
+    def test_the_ios_project_leaves_it_out(self):
+        project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
+        self.assertEqual(re.findall(r'WORDHOARD_ICLOUD = (\w+);', project), ['off', 'off'])
+        # "off" names no entitlements file, so nothing is claimed.
+        self.assertEqual(project.count('CODE_SIGN_ENTITLEMENTS = "$(WORDHOARD_ENTITLEMENTS_$(WORDHOARD_ICLOUD))";'), 2)
+        self.assertEqual(set(re.findall(r'WORDHOARD_ENTITLEMENTS_(\w+) = (\S+);', project)),
+                         {(name, 'Wordhoard.entitlements') for name in ['Development', 'Production']})
+        # Invented writing never reaches the zone of the real app.
+        self.assertEqual(re.findall(r'WORDHOARD_ICLOUD_ZONE = (\w+);', project), ['Trial', 'Writing'])
+        info = self.plist('ios/Info.plist')
+        self.assertEqual((info['WordhoardICloud'], info['WordhoardICloudZone']), ('$(WORDHOARD_ICLOUD)', '$(WORDHOARD_ICLOUD_ZONE)'))
+        self.assertNotIn('UIBackgroundModes', info)
+
+    def test_testflight_asks_for_it_and_keeps_invented_writing_apart(self):
+        script = (ROOT / 'ios/testflight.sh').read_text()
+        # Going over to "Writing" is a decision of its own, not a side effect.
+        self.assertEqual(re.findall(r'^(environment|zone|container)=(\S+)$', script, re.M),
+                         [('environment', 'Production'), ('zone', 'Trial'), ('container', 'iCloud.com.simonilincev.wordhoard')])
+        # The archive is built with them, and the finished app is checked against them.
+        archive = re.search(r'xcodebuild archive.*?archive\.log', script, re.S)[0]
+        self.assertIn('WORDHOARD_ICLOUD="$environment" WORDHOARD_ICLOUD_ZONE="$zone"', archive)
+        check = script[script.index('\ncheck() {'):script.index('case "${1:-}"')]
+        for line in ['\nWordhoardICloud $environment\n', '\nWordhoardICloudZone $zone\n', '"$team" "$id" "$environment" "$container"']:
+            self.assertIn(line, check)
+        options = self.plist('ios/ExportOptions.plist')
+        self.assertEqual((options['iCloudContainerEnvironment'], options['testFlightInternalTestingOnly']), ('Production', True))
+        # What the check allows is what the app claims.
+        self.assertEqual(self.plist('ios/Wordhoard.entitlements'), {
+            'com.apple.developer.icloud-container-environment': '$(WORDHOARD_ICLOUD)',
+            'com.apple.developer.icloud-container-identifiers': ['iCloud.com.simonilincev.wordhoard'],
+            'com.apple.developer.icloud-services': ['CloudKit']})
+        needed = re.search(r'needed = \{(.*?)\}\n', check, re.S)[1]
+        self.assertEqual(sorted(re.findall(r'"(com\.apple\.developer\.icloud[\w.-]+)"', needed)), sorted(self.plist('ios/Wordhoard.entitlements')))
+
+    def test_the_mac_app_leaves_it_out(self):
+        self.assertFalse([key for key in self.plist('desktop/Info.plist') if 'ICloud' in key])
+        self.assertEqual(list(self.plist('desktop/Wordhoard.entitlements')), ['com.apple.security.device.audio-input'])
+
+    def test_both_apps_claim_the_same_container_and_no_push(self):
+        ios, mac = self.plist('ios/Wordhoard.entitlements'), self.plist('desktop/Wordhoard-iCloud.entitlements')
+        for name in ['com.apple.developer.icloud-container-identifiers', 'com.apple.developer.icloud-services']:
+            self.assertEqual(ios[name], mac[name])
+        self.assertFalse([key for key in [*ios, *mac] if 'aps' in key])
+        # What the normal Mac app may do, this one may as well.
+        for key, value in self.plist('desktop/Wordhoard.entitlements').items():
+            self.assertEqual(mac[key], value)
+
+    def test_the_trial_apps_of_the_mac_claim_one_environment_each(self):
+        real, development = self.plist('desktop/Wordhoard-iCloud.entitlements'), self.plist('desktop/Wordhoard-Trial.entitlements')
+        production = self.plist('desktop/Wordhoard-Trial-Production.entitlements')
+        environment = 'com.apple.developer.icloud-container-environment'
+        self.assertEqual((development[environment], production[environment]), ('Development', 'Production'))
+        self.assertEqual({**development, environment: 'Production'}, production)
+        self.assertEqual({key for key in real if real[key] != production.get(key)}, {'com.apple.application-identifier'})
+        # What macOS allows and what the app asks for are the same.
+        build = (ROOT / 'desktop/build.sh').read_text()
+        self.assertIn('environment=$trial zone=Trial', build)
+        self.assertIn('[[ $trial == Production ]] && entitlements=Wordhoard-Trial-Production.entitlements', build)
+
+    def test_the_schema_has_the_fields_the_app_writes(self):
+        schema = (ROOT / 'cloudkit/schema.ckdb').read_text()
+        fields = re.findall(r'^        ([a-z]+) ([A-Z0-9 ]+),$', schema, re.M)
+        self.assertEqual(fields, [('kind', 'STRING'), ('format', 'INT64'), ('data', 'ENCRYPTED BYTES'), ('file', 'ASSET')])
+        self.assertEqual(re.findall(r'RECORD TYPE (\w+)', schema), ['Item'])
+        self.assertNotIn('_world', schema)
+        code = (ROOT / 'desktop/Sources/CloudKitCloud.swift').read_text()
+        self.assertEqual(re.findall(r'"(\w+)"', re.search(r'enum Field \{(.*)\}', code)[1]), [name for name, _ in fields])
+
+    def test_the_code_asks_apple_to_delete_in_one_place_only(self):
+        # Simon, 25 December 2026: after a reset of iCloud's security, Wordhoard
+        # may delete its own copy, once he has pressed "Upload it again".
+        # Nothing else may, so each step on the way there has one caller.
+        paths = [path for folder in ('desktop/Sources', 'ios/App') for path in sorted((ROOT / folder).rglob('*.swift'))]
+        self.assertGreater(len(paths), 40)
+        # Without comments. A word in one is no call.
+        code = {path.name: re.sub(r'//.*', '', path.read_text()) for path in paths}
+
+        def found(pattern):
+            return [(name, match) for name, text in code.items() for match in re.findall(pattern, text)]
+
+        def body(name, start):
+            text = code[name]
+            begin = text.index(start)
+            depth = 0
+            for at in range(text.index('{', begin), len(text)):
+                depth += {'{': 1, '}': -1}.get(text[at], 0)
+                if not depth:
+                    return text[begin:at + 1]
+            self.fail(start)
+
+        cloud = 'CloudKitCloud.swift'
+        # Records are never deleted, and one zone in one place: ours.
+        self.assertEqual(sorted(found(r'\bdeleting: ([^,)]+)')), [(cloud, '[]'), (cloud, '[]'), (cloud, '[zone]')])
+        self.assertIn('modifyRecordZones(saving: [], deleting: [zone])', body(cloud, 'func deleteZone(_ zone: CKRecordZone.ID) async throws {'))
+        self.assertFalse(found(r'\b(deleteRecord|delete\(with\w*|deleteRecordZone|CKModifyRecord\w+|recordZonesToDelete|recordZoneIDsToDelete|'
+                               r'recordIDsToDelete|CKSyncEngine|CKSubscription|CKDatabaseSubscription)'))
+        self.assertFalse([name for name, text in code.items() if 'privateCloudDatabase' in text and name != cloud])
+        # Who asks for it: one function, after Apple has just said why.
+        self.assertEqual(found(r'(?<!func )\b(deleteZone)\('), [(cloud, 'deleteZone')])
+        remove = body(cloud, 'func removeUnreadable(of account: String) async throws {')
+        steps = [remove.index(step) for step in ('self.account()', 'guard now == account', 'guard try await unreadable() else { return }', 'try sameAccount()',
+                                                 '< freshFor', 'database.deleteZone(zone)')]
+        self.assertEqual(steps, sorted(steps))
+        # Only one thing counts as a reset.
+        self.assertEqual(body(cloud, 'func unreadable() async throws -> Bool {').count('return true'), 1)
+        self.assertIn('if isReset(error) { return true }', code[cloud])
+        self.assertIn('error.code == .zoneNotFound && (error.userInfo[CKErrorUserDidResetEncryptedDataKey] as? NSNumber)?.boolValue == true', body(cloud, 'func isReset('))
+        # And who asks for that: the loop, only for "Upload it again".
+        self.assertEqual(found(r'(?<!func )\b(removeUnreadable)\('), [('SyncLoop.swift', 'removeUnreadable')])
+        begin = body('SyncLoop.swift', 'func begin(_ choice: SyncChoice) async throws {')
+        self.assertRegex(begin, r'if upload, state\.enabled, state\.pause == \.zoneLost, state\.account == account, try await cloud\.unreadable\(\) \{'
+                                r'\s+try store\.copyBeforeRestart\(\)\s+copied = true\s+try await cloud\.removeUnreadable\(of: account\)')
+        self.assertEqual(re.findall(r'\bupload = .*', begin), ['upload = choice == .upload'])
+        self.assertEqual(found(r'(?<!func )\b(begin\([^)]*\))'), [('SyncLoop.swift', 'begin(choice)')])
+        self.assertEqual(found(r'(?<!func )\b(startAgain\([^)]*\))'), [('SyncRunner.swift', 'startAgain(again)')])
+        self.assertEqual(found(r'(enable\(again: .*?\) (?:async|\?\?) \S+)'), [('SyncRunner.swift', 'enable(again: choice.flatMap(SyncChoice.init) ?? .combine)'),
+                                                                          ('SyncRunner.swift', 'enable(again: SyncChoice? = nil) async throws')])
+        self.assertEqual(found(r'([= (]\.upload\b)'), [('SyncLoop.swift', ' .upload')])
+        # Before that, and before anything is made there: is it still his own account?
+        self.assertLess(begin.index('return try store.pause(question)'), begin.index('cloud.unreadable()'))
+        # The page sends it from that button alone.
+        page = (ROOT / 'src/sync-ui.ts').read_text()
+        self.assertEqual(page.count("choice: 'upload' }"), 1)
+        self.assertRegex(page, r"label: 'Upload it again', primary: true, data: \{ choice: 'upload' \}")
+
+    def test_a_profile_has_to_allow_everything(self):
+        spec = importlib.util.spec_from_file_location('check_profile', ROOT / 'desktop/check-profile.py')
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        claimed, now = self.plist('desktop/Wordhoard-iCloud.entitlements'), datetime.now(timezone.utc)
+        allowed = {key: value for key, value in claimed.items() if not key.startswith('com.apple.security.')}
+        allowed['com.apple.developer.icloud-services'] = '*'
+        allowed['com.apple.developer.icloud-container-environment'] = ['Development', 'Production']
+        good = {'ExpirationDate': (now + timedelta(days=9)).replace(tzinfo=None), 'Entitlements': allowed, 'ProvisionsAllDevices': True}
+        self.assertEqual(list(check.problems(good, claimed, now)), [])
+        # A development profile would only do for Development.
+        listed = {**good, 'ProvisionsAllDevices': False}
+        self.assertEqual(len(list(check.problems(listed, claimed, now))), 1)
+        self.assertEqual(list(check.problems(listed, self.plist('desktop/Wordhoard-Trial.entitlements'), now)),
+                         ["It doesn't allow 74XZC9N7BV.com.simonilincev.wordhoard for com.apple.application-identifier."])
+        self.assertEqual(len(list(check.problems({**good, 'ExpirationDate': (now - timedelta(days=1)).replace(tzinfo=None)}, claimed, now))), 1)
+        for key in allowed:
+            left = {name: value for name, value in allowed.items() if name != key}
+            self.assertTrue(list(check.problems({**good, 'Entitlements': left}, claimed, now)), key)
+        other = {**allowed, 'com.apple.developer.icloud-container-identifiers': ['iCloud.other']}
+        self.assertTrue(list(check.problems({**good, 'Entitlements': other}, claimed, now)))
+
+
+if __name__ == '__main__':
+    unittest.main()

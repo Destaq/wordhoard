@@ -1,310 +1,275 @@
-// Adapted from Flow, src/lib/epigraphs.ts
-// ---------------------------------------------------------------------------
-// epigraphs.ts — 70 literary quotes for the Flow writing app
-// ---------------------------------------------------------------------------
-export interface Epigraph {text: string, author: string}
+// Short quotations for the writing warm-up. All are old enough to be
+// out of copyright: docs/epigraphs.md says where each was found, who translated
+// it and why it's free. Add new ones there too. tests/epigraphs.test.ts compares the two.
+export interface Epigraph { text: string, author: string, work: string }
 
 export const EPIGRAPHS: Epigraph[] = [
-    // --- Borges (4) ---
-    {
-        text: "I have always imagined that Paradise will be a kind of library.",
-        author: "Jorge Luis Borges",
-    },
-    {
-        text: "When a writer dies, he becomes his books.",
-        author: "Jorge Luis Borges",
-    },
-    {
-        text: "Writing long books is a laborious and impoverishing act of foolishness: expanding in five hundred pages an idea that could be perfectly explained in a few minutes.",
-        author: "Jorge Luis Borges",
-    },
-    {
-        text: "I do not write for a select minority... I write for myself and for my friends, and I write to ease the passing of time.",
-        author: "Jorge Luis Borges",
-    },
-    // --- Woolf (6) ---
-    {
-        text: "So long as you write what you wish to write, that is all that matters; and whether it matters for ages or only for hours, nobody can say.",
-        author: "Virginia Woolf",
-    },
-    {
-        text: "I want to write a novel about Silence, the things people don't say.",
-        author: "Virginia Woolf",
-    },
-    {
-        text: "Was not writing poetry a secret transaction, a voice answering a voice?",
-        author: "Virginia Woolf",
-    },
-    {
-        text: "Literature is strewn with the wreckage of those who have minded beyond reason the opinion of others.",
-        author: "Virginia Woolf",
-    },
-    {
-        text: "A woman must have money and a room of her own if she is to write fiction.",
-        author: "Virginia Woolf",
-    },
-    {
-        text: "Lock up your libraries if you like; but there is no gate, no lock, no bolt that you can set upon the freedom of my mind.",
-        author: "Virginia Woolf",
-    },
-    // --- Hemingway (3) ---
-    {
-        text: "All you have to do is write one true sentence. Write the truest sentence that you know.",
-        author: "Ernest Hemingway",
-    },
-    {
-        text: "The first draft of anything is shit.",
-        author: "Ernest Hemingway",
-    },
-    {
-        text: "If I started to write elaborately, I found that I could cut that scrollwork or ornament out and throw it away and start with the first true simple declarative sentence I had written.",
-        author: "Ernest Hemingway",
-    },
-    // --- Morrison (4) ---
-    {
-        text: "If there's a book that you want to read, but it hasn't been written yet, then you must write it.",
-        author: "Toni Morrison",
-    },
-    {
-        text: "Language alone protects us from the scariness of things with no names.",
-        author: "Toni Morrison",
-    },
-    {
-        text: "Narrative is radical, creating us at the very moment it is being created.",
-        author: "Toni Morrison",
-    },
-    {
-        text: "Make up a story... Tell us what the world has been to you in the dark places and in the light.",
-        author: "Toni Morrison",
-    },
-    // --- Garcia Marquez (2) ---
-    {
-        text: "Then the writing became so fluid that I sometimes felt as if I were writing for the sheer pleasure of telling a story, which may be the human condition that most resembles levitation.",
-        author: "Gabriel Garcia Marquez",
-    },
-    {
-        text: "When I read the line I thought to myself that I didn't know anyone was allowed to write things like that. If I had known, I would have started writing a long time ago.",
-        author: "Gabriel Garcia Marquez",
-    },
-    // --- Le Guin (5) ---
-    {
-        text: "We read books to find out who we are. What other people, real or imaginary, do and think and feel... is an essential guide to our understanding of what we ourselves are and may become.",
-        author: "Ursula K. Le Guin",
-    },
-    {
-        text: "We will need writers who can remember freedom. Poets, visionaries — the realists of a larger reality.",
-        author: "Ursula K. Le Guin",
-    },
-    {
-        text: "Resistance and change often begin in art, and very often in our art, the art of words.",
-        author: "Ursula K. Le Guin",
-    },
-    {
-        text: "A writer is a person who cares what words mean, what they say, how they say it.",
-        author: "Ursula K. Le Guin",
-    },
-    {
-        text: "My imagination makes me human and makes me a fool; it gives me all the world and exiles me from it.",
-        author: "Ursula K. Le Guin",
-    },
-    // --- Baldwin (4) ---
-    {
-        text: "You write in order to change the world... if you alter, even by a millimeter, the way people look at reality, then you can change it.",
-        author: "James Baldwin",
-    },
-    {
-        text: "When you're writing, you're trying to find out something which you don't know.",
-        author: "James Baldwin",
-    },
-    {
-        text: "Talent is insignificant. I know a lot of talented ruins. Beyond talent lie all the usual words: discipline, love, luck, but, most of all, endurance.",
-        author: "James Baldwin",
-    },
-    {
-        text: "An artist is a sort of emotional or spiritual historian. His role is to make you realize the doom and glory of knowing who you are and what you are.",
-        author: "James Baldwin",
-    },
-    // --- Calvino (2) ---
-    {
-        text: "My working method has more often than not involved the subtraction of weight. I have tried to remove weight, sometimes from people, sometimes from heavenly bodies, sometimes from cities; above all I have tried to remove weight from the structure of stories and from language.",
-        author: "Italo Calvino",
-    },
-    {
-        text: "How well I would write if I were not here!",
-        author: "Italo Calvino",
-    },
-    // --- Kafka (4) ---
-    {
-        text: "A book must be the axe for the frozen sea within us.",
-        author: "Franz Kafka",
-    },
-    {
-        text: "Don't bend; don't water it down; don't try to make it logical; don't edit your own soul according to the fashion.",
-        author: "Franz Kafka",
-    },
-    {
-        text: "I am constantly trying to communicate something incommunicable, to explain something inexplicable.",
-        author: "Franz Kafka",
-    },
-    {
-        text: "By believing passionately in something that still does not exist, we create it.",
-        author: "Franz Kafka",
-    },
-    // --- Proust (4) ---
-    {
-        text: "The real voyage of discovery consists not in seeking new landscapes, but in having new eyes.",
-        author: "Marcel Proust",
-    },
-    {
-        text: "Every reader, as he reads, is actually the reader of himself. The writer's work is only a kind of optical instrument he provides the reader so he can discern what he might never have seen in himself without this book.",
-        author: "Marcel Proust",
-    },
-    {
-        text: "Thanks to art, instead of seeing one world only, our own, we see that world multiply itself and we have at our disposal as many worlds as there are original artists.",
-        author: "Marcel Proust",
-    },
-    {
-        text: "Reading is that fruitful miracle of a communication in the midst of solitude.",
-        author: "Marcel Proust",
-    },
-    // --- O'Connor (4) ---
-    {
-        text: "I write to discover what I know.",
-        author: "Flannery O'Connor",
-    },
-    {
-        text: "The writer should never be ashamed of staring. There is nothing that does not require his attention.",
-        author: "Flannery O'Connor",
-    },
-    {
-        text: "A story is a way to say something that can't be said any other way, and it takes every word in the story to say what the meaning is.",
-        author: "Flannery O'Connor",
-    },
-    {
-        text: "People without hope not only don't write novels, but what is more to the point, they don't read them.",
-        author: "Flannery O'Connor",
-    },
-    // --- Bradbury (3) ---
-    {
-        text: "You must stay drunk on writing so reality cannot destroy you.",
-        author: "Ray Bradbury",
-    },
-    {
-        text: "We are cups, constantly and quietly being filled. The trick is knowing how to tip ourselves over and let the beautiful stuff out.",
-        author: "Ray Bradbury",
-    },
-    {
-        text: "The good writers touch life often. The mediocre ones run a quick hand over her.",
-        author: "Ray Bradbury",
-    },
-    // --- Dillard (4) ---
-    {
-        text: "How we spend our days is, of course, how we spend our lives.",
-        author: "Annie Dillard",
-    },
-    {
-        text: "Write as if you were dying. At the same time, assume you write for an audience consisting solely of terminal patients.",
-        author: "Annie Dillard",
-    },
-    {
-        text: "I do not so much write a book as sit up with it, as a dying friend. I hold its hand and hope it will get better.",
-        author: "Annie Dillard",
-    },
-    {
-        text: "The secret is not to write about what you love best, but about what you, alone, love at all.",
-        author: "Annie Dillard",
-    },
-    // --- Didion (3) ---
-    {
-        text: "We tell ourselves stories in order to live.",
-        author: "Joan Didion",
-    },
-    {
-        text: "I write entirely to find out what I'm thinking, what I'm looking at, what I see and what it means.",
-        author: "Joan Didion",
-    },
-    {
-        text: "Grammar is a piano I play by ear.",
-        author: "Joan Didion",
-    },
-    // --- Zadie Smith (3) ---
-    {
-        text: "The very reason I write is so that I might not sleepwalk through my entire life.",
-        author: "Zadie Smith",
-    },
-    {
-        text: "Writing exists (for me) at the intersection of three precarious, uncertain elements: language, the world, the self.",
-        author: "Zadie Smith",
-    },
-    {
-        text: "Tell the truth through whichever veil comes to hand — but tell it. Resign yourself to the lifelong sadness that comes from never being satisfied.",
-        author: "Zadie Smith",
-    },
-    // --- Orwell (1) ---
-    {
-        text: "But if thought corrupts language, language can also corrupt thought.",
-        author: "George Orwell",
-    },
-    // --- Faulkner (3) ---
-    {
-        text: "Read, read, read. Read everything — trash, classics, good and bad, and see how they do it.",
-        author: "William Faulkner",
-    },
-    {
-        text: "The only thing worth writing about is the human heart in conflict with itself.",
-        author: "William Faulkner",
-    },
-    {
-        text: "Don't be 'a writer.' Be writing.",
-        author: "William Faulkner",
-    },
-    // --- Vonnegut (2) ---
-    {
-        text: "Practicing an art, no matter how well or badly, is a way to make your soul grow, for heaven's sake.",
-        author: "Kurt Vonnegut",
-    },
-    {
-        text: "We have to continually be jumping off cliffs and developing our wings on the way down.",
-        author: "Kurt Vonnegut",
-    },
-    // --- Butler (2) ---
-    {
-        text: "First forget inspiration. Habit is more dependable. Habit will sustain you whether you're inspired or not.",
-        author: "Octavia Butler",
-    },
-    {
-        text: "You don't start out writing good stuff. You start out writing crap and thinking it's good stuff, and then gradually you get better at it. That's why I say one of the most valuable traits is persistence.",
-        author: "Octavia Butler",
-    },
-    // --- Murakami (3) ---
-    {
-        text: "If you only read the books that everyone else is reading, you can only think what everyone else is thinking.",
-        author: "Haruki Murakami",
-    },
-    {
-        text: "If writing novels is like planting a forest, then writing short stories is more like planting a garden.",
-        author: "Haruki Murakami",
-    },
-    {
-        text: "I have only one reason to write novels, and that is to bring the dignity of the individual soul to the surface and shine a light upon it.",
-        author: "Haruki Murakami",
-    },
-    // --- Wittgenstein (1) ---
-    {
-        text: "The limits of my language mean the limits of my world.",
-        author: "Ludwig Wittgenstein",
-    },
-    // --- Others (3) ---
-    {
-        text: "A word after a word after a word is power.",
-        author: "Margaret Atwood",
-    },
-    {
-        text: "For last year's words belong to last year's language / And next year's words await another voice.",
-        author: "T.S. Eliot",
-    },
-    {
-        text: "There are three rules for writing a novel. Unfortunately, no one knows what they are.",
-        author: "W. Somerset Maugham",
-    },
-];
+  {
+    text: 'If you add only a little to a little and do this often, soon that little will become great.',
+    author: 'Hesiod', work: 'Works and Days',
+  },
+  {
+    text: 'As the sweet-apple blushes on the end of the bough, the very end of the bough, which the gatherers overlooked, nay overlooked not but could not reach.',
+    author: 'Sappho', work: 'a fragment',
+  },
+  {
+    text: 'Clay is fashioned into vessels; but it is on their empty hollowness, that their use depends.',
+    author: 'Laozi', work: 'Tao Te Ching',
+  },
+  {
+    text: 'Dreary Things. … A coachman who is hated by his ox. … A letter from one’s country home with no news in it.',
+    author: 'Sei Shōnagon', work: 'The Pillow Book',
+  },
+  {
+    text: 'I and my white Pangur / Have each his special art: / His mind is set on hunting mice, / Mine is upon my special craft.',
+    author: 'An Irish monk', work: 'The Monk and His Pet Cat',
+  },
+  {
+    text: 'My hand is weary with writing, / My sharp quill is not steady, / My slender-beaked pen juts forth / A black draught of shining dark-blue ink.',
+    author: 'An Irish poet', work: 'Colum Cille the Scribe',
+  },
+  {
+    text: 'Ther nis no werkman, what-so-ever he be, / That may bothe werke wel and hastily.',
+    author: 'Geoffrey Chaucer', work: 'The Merchant’s Tale',
+  },
+  {
+    text: 'Many runes the cold has told me, / Many lays the rain has brought me, / Other songs the winds have sung me.',
+    author: 'Finnish folk poetry', work: 'The Kalevala',
+  },
+  {
+    text: 'I’ve grown a goitre by dwelling in this den— … My beard turns up to heaven; my nape falls in, / Fixed on my spine.',
+    author: 'Michelangelo', work: 'On the Painting of the Sistine Chapel',
+  },
+  {
+    text: 'When I play with my cat who knows whether I do not make her more sport than she makes me?',
+    author: 'Michel de Montaigne', work: 'Apology for Raimond Sebond',
+  },
+  {
+    text: 'I have, as it were, to steal the time, and that with difficulty, because my writing hinders me from spinning. I am living in a house that is poor, and have many things to do.',
+    author: 'Teresa of Ávila', work: 'The Life of Teresa of Jesus',
+  },
+  {
+    text: 'And now in age I bud again, / After so many deaths I live and write; / I once more smell the dew and rain, / And relish versing.',
+    author: 'George Herbert', work: 'The Flower',
+  },
+  {
+    text: 'The Crow crieth. The Lamb blaiteth. The Grasshopper chirpeth. The Whooppoo saith. The Infant crieth. The Wind bloweth. The Goose gagleth.',
+    author: 'John Amos Comenius', work: 'Orbis Pictus',
+  },
+  {
+    text: 'All letters, methinks, should be free and easy as one’s discourse; not studied as an oration, nor made up of hard words like a charm.',
+    author: 'Dorothy Osborne', work: 'letter to Sir William Temple',
+  },
+  {
+    text: 'I wash’d thy face, but more defects I saw, / And rubbing off a spot, still made a flaw.',
+    author: 'Anne Bradstreet', work: 'The Author to Her Book',
+  },
+  {
+    text: 'Rather than not be Mistress of a World, since Fortune and the Fates would give me none, I have made One of my own.',
+    author: 'Margaret Cavendish', work: 'The Blazing-World',
+  },
+  {
+    text: 'The last thing we decide on in writing a book is what shall be the first we put in it.',
+    author: 'Blaise Pascal', work: 'Thoughts',
+  },
+  {
+    text: 'I begin with writing the first sentence—and trusting to Almighty God for the second.',
+    author: 'Laurence Sterne', work: 'Tristram Shandy',
+  },
+  {
+    text: 'To Nobody, then, will I write my Journal! since to Nobody can I be wholly unreserved—to Nobody can I reveal every thought, every wish of my heart.',
+    author: 'Fanny Burney', work: 'The Early Diary',
+  },
+  {
+    text: 'My musical friend, at whose house I am now visiting, has tried all the owls that are his near neighbours with a pitch-pipe, set at concert-pitch, and finds they all hoot in B flat.',
+    author: 'Gilbert White', work: 'The Natural History of Selborne',
+  },
+  {
+    text: 'I had a great curiosity to talk to the books, as I thought they did … I have often taken up a book, and have talked to it, and then put my ears to it, when alone, in hopes it would answer me.',
+    author: 'Olaudah Equiano', work: 'The Interesting Narrative',
+  },
+  {
+    text: 'William tired himself with seeking an epithet for the cuckoo. I sate a while upon my last summer seat, the mossy stone.',
+    author: 'Dorothy Wordsworth', work: 'Grasmere journal',
+  },
+  {
+    text: 'What dreadful hot weather we have! It keeps one in a continual state of inelegance.',
+    author: 'Jane Austen', work: 'letter to her sister Cassandra',
+  },
+  {
+    text: 'You deserve a longer letter than this; but it is my unhappy fate seldom to treat people so well as they deserve.',
+    author: 'Jane Austen', work: 'letter to her sister Cassandra',
+  },
+  {
+    text: 'Whenever I find myself growing vapourish, I rouse myself, wash, and put on a clean shirt, brush my hair and clothes, tie my shoestrings neatly, and in fact adonise as I were going out. Then, all clean and comfortable, I sit down to write.',
+    author: 'John Keats', work: 'letter to George and Georgiana Keats',
+  },
+  {
+    text: 'If a Sparrow come before my Window, I take part in its existence and pick about the gravel.',
+    author: 'John Keats', work: 'letter to Benjamin Bailey',
+  },
+  {
+    text: 'Nothing puzzles me more than time and space, and yet nothing puzzles me less, for I never think about them.',
+    author: 'Charles Lamb', work: 'letter to Thomas Manning',
+  },
+  {
+    text: 'Have you thought of a story? I was asked each morning, and each morning I was forced to reply with a mortifying negative.',
+    author: 'Mary Shelley', work: 'introduction to Frankenstein',
+  },
+  {
+    text: 'The sound of water escaping from mill-dams, etc., willows, old rotten planks, slimy posts, and brickwork, I love such things.',
+    author: 'John Constable', work: 'letter to John Fisher',
+  },
+  {
+    text: 'If there be a man plagued with the accursed ambition of putting a whole volume into a page, a whole page into a sentence, and that sentence into a word, it is I.',
+    author: 'Joseph Joubert', work: 'Thoughts',
+  },
+  {
+    text: 'In composing, as a general rule, run your pen through every other word you have written; you have no idea what vigour it will give your style.',
+    author: 'Sydney Smith', work: 'in Lady Holland’s Memoir',
+  },
+  {
+    text: 'Never mind. Up the hill again! Walk we must.',
+    author: 'Mary Russell Mitford', work: 'Our Village',
+  },
+  {
+    text: 'What is the price of a day’s labor in Lapland, where the sun never sets for six months?',
+    author: 'Nathaniel Hawthorne', work: 'American Note-Books',
+  },
+  {
+    text: 'Something real, cool, and solid lies before you; something unromantic as Monday morning.',
+    author: 'Charlotte Brontë', work: 'Shirley',
+  },
+  {
+    text: 'Reason always means what someone else has got to say.',
+    author: 'Elizabeth Gaskell', work: 'Cranford',
+  },
+  {
+    text: 'God keep me from ever completing anything. This whole book is but a draught—nay, but the draught of a draught. Oh, Time, Strength, Cash, and Patience!',
+    author: 'Herman Melville', work: 'Moby-Dick',
+  },
+  {
+    text: 'For many years I was self-appointed inspector of snow storms and rain storms, and did my duty faithfully.',
+    author: 'Henry David Thoreau', work: 'Walden',
+  },
+  {
+    text: 'Of writing many books there is no end; / And I who have written much in prose and verse / For others’ uses, will write now for mine.',
+    author: 'Elizabeth Barrett Browning', work: 'Aurora Leigh',
+  },
+  {
+    text: 'Human speech is like a cracked tin kettle, on which we hammer out tunes to make bears dance when we long to move the stars.',
+    author: 'Gustave Flaubert', work: 'Madame Bovary',
+  },
+  {
+    text: 'My copy-book was the board fence, brick wall, and pavement; my pen and ink was a lump of chalk.',
+    author: 'Frederick Douglass', work: 'Narrative of the Life of Frederick Douglass',
+  },
+  {
+    text: 'Since I began this note I have been called off at least a dozen times; once for the fish-man, to buy a codfish … and now I am at it again, for nothing but deadly determination enables me ever to write; it is rowing against wind and tide.',
+    author: 'Harriet Beecher Stowe', work: 'letter to her sister-in-law',
+  },
+  {
+    text: 'It saves time to scribble in a vile hand whole pages as quickly as I possibly can … Sentences thus scribbled down are often better ones than I could have written deliberately.',
+    author: 'Charles Darwin', work: 'Autobiography',
+  },
+  {
+    text: 'A small daily task, if it be really daily, will beat the labours of a spasmodic Hercules.',
+    author: 'Anthony Trollope', work: 'An Autobiography',
+  },
+  {
+    text: 'I was once told that the surest aid to the writing of a book was a piece of cobbler’s wax on my chair. I certainly believe in the cobbler’s wax much more than the inspiration.',
+    author: 'Anthony Trollope', work: 'An Autobiography',
+  },
+  {
+    text: 'The pedigree of honey / Does not concern the bee; / A clover, any time, to him / Is aristocracy.',
+    author: 'Emily Dickinson', work: 'Poems',
+  },
+  {
+    text: 'I am just learning to notice the different colors of the stars, and already begin to have a new enjoyment.',
+    author: 'Maria Mitchell', work: 'diary',
+  },
+  {
+    text: 'I was born in the town of Kingston, in the island of Jamaica, some time in the present century. As a female, and a widow, I may be well excused giving the precise date of this important event.',
+    author: 'Mary Seacole', work: 'Wonderful Adventures of Mrs. Seacole in Many Lands',
+  },
+  {
+    text: 'Began the second part of ‘Little Women.’ I can do a chapter a day, and in a month I mean to be done.',
+    author: 'Louisa May Alcott', work: 'journal',
+  },
+  {
+    text: '‘The horror of that moment,’ the King went on, ‘I shall never, never forget!’ ‘You will, though,’ the Queen said, ‘if you don’t make a memorandum of it.’',
+    author: 'Lewis Carroll', work: 'Through the Looking-Glass',
+  },
+  {
+    text: 'When fishes set umbrellas up / If the rain-drops run, / Lizards will want their parasols / To shade them from the sun.',
+    author: 'Christina Rossetti', work: 'Sing-Song',
+  },
+  {
+    text: 'If you wish to inflict a heartless and malignant punishment upon a young person, pledge him to keep a journal a year.',
+    author: 'Mark Twain', work: 'The Innocents Abroad',
+  },
+  {
+    text: 'Think of and look at your work as though it were done by your enemy. If you look at it to admire it you are lost.',
+    author: 'Samuel Butler', work: 'Note-Books',
+  },
+  {
+    text: '’Tain’t worth while to wear a day all out before it comes.',
+    author: 'Sarah Orne Jewett', work: 'The Country of the Pointed Firs',
+  },
+  {
+    text: 'Should one sit down to paint the scenes among which he has grown, he will find that the facts creep in upon him.',
+    author: 'Olive Schreiner', work: 'The Story of an African Farm',
+  },
+  {
+    text: 'It is at these times you realise the blessing of a good thick skirt.',
+    author: 'Mary Kingsley', work: 'Travels in West Africa',
+  },
+  {
+    text: 'There is always in February some one day, at least, when one smells the yet distant, but surely coming, summer.',
+    author: 'Gertrude Jekyll', work: 'Wood and Garden',
+  },
+  {
+    text: 'To compose was as natural to me as to breathe.',
+    author: 'Queen Liliʻuokalani', work: 'Hawaii’s Story by Hawaii’s Queen',
+  },
+  {
+    text: 'The place to observe nature is where you are; the walk to take to-day is the walk you took yesterday.',
+    author: 'John Burroughs', work: 'Signs and Seasons',
+  },
+  {
+    text: 'It is one of us that tells this story—but I shall not tell you which: only at the very end perhaps I will.',
+    author: 'E. Nesbit', work: 'The Story of the Treasure Seekers',
+  },
+  {
+    text: 'A line will take us hours maybe, / Yet if it does not seem a moment’s thought / Our stitching and unstitching has been naught.',
+    author: 'W. B. Yeats', work: 'Adam’s Curse',
+  },
+  {
+    text: 'It is said that the effect of eating too much lettuce is ‘soporific.’ I have never felt sleepy after eating lettuces; but then I am not a rabbit.',
+    author: 'Beatrix Potter', work: 'The Tale of the Flopsy Bunnies',
+  },
+  {
+    text: 'Lying in bed would be an altogether perfect and supreme experience if only one had a coloured pencil long enough to draw on the ceiling.',
+    author: 'G. K. Chesterton', work: 'On Lying in Bed',
+  },
+  {
+    text: 'Will you choose / Sometimes— / As the winds use / A crack in a wall / Or a drain, / Their joy or their pain / To whistle through— / Choose me, / You English words?',
+    author: 'Edward Thomas', work: 'Words',
+  },
+  {
+    text: 'I do like a road, because you can be always wondering what is at the end of it.',
+    author: 'L. M. Montgomery', work: 'The Story Girl',
+  },
+  {
+    text: 'Looking back, I imagine I was always writing. Twaddle it was, too. But better far write twaddle or anything, anything, than nothing at all.',
+    author: 'Katherine Mansfield', work: 'Journal',
+  },
+  {
+    text: 'No one perhaps has ever felt passionately towards a lead pencil.',
+    author: 'Virginia Woolf', work: 'Street Haunting',
+  },
+  {
+    text: 'Stray birds of summer come to my window to sing and fly away.',
+    author: 'Rabindranath Tagore', work: 'Stray Birds',
+  },
+]

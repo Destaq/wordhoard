@@ -33,7 +33,7 @@ test('library groups use safe, highlighted buttons and retain both filters on re
   assert.ok(browse.hidden)
   assert.equal(root.querySelectorAll('.passages').length, 2)
   assert.equal(root.querySelectorAll('.passage mark').length, 3)
-  assert.equal(root.querySelector('img'), null)
+  assert.ok(!root.querySelector('img'))
   assert.equal(root.querySelector<HTMLButtonElement>('.passage[data-action=date]')?.dataset.pos, '4')
   assert.equal(root.querySelector<HTMLButtonElement>('.passage[data-action=open]')?.dataset.end, '6')
   const scope = field('search-scope'), year = field('search-year')
@@ -49,7 +49,7 @@ test('library groups use safe, highlighted buttons and retain both filters on re
   assert.equal(field('search-year').value, '2024')
   root.querySelector<HTMLButtonElement>('#search-summary button')?.click()
   assert.equal(browse.hidden, false)
-  assert.equal(root.querySelector('.passages'), null)
+  assert.ok(!root.querySelector('.passages'))
   assert.ok(document.activeElement === field('find'))
   stop()
 })
@@ -108,7 +108,19 @@ test('Back restores pagination and scroll after worker results arrive unless the
   input.dispatchEvent(new InputEvent('input'))
   ready()
   assert.equal(search.limit, 30)
-  assert.equal(root.querySelector('.passages'), null)
+  assert.ok(!root.querySelector('.passages'))
   assert.deepEqual(scrolls, [1200])
   close()
+})
+
+test('a chapter with the name of its book is named once', async () => {
+  document.body.innerHTML = '<dialog id="modal"></dialog>'
+  const {mountSearch} = await import('../src/library-search.ts')
+  const root = document.createElement('div'), browse = document.createElement('div')
+  const book: Project = {id:'book', title:'Low water', revision:1, updatedAt:1, archived:false, kind:'story',
+    chapters:[{id:'a', title:'Low water', text:'Fog.'}, {id:'b', title:'Two', text:'More fog.'}]}
+  mountSearch(root, browse, {entries:new Map(), projects:new Map([[book.id, book]]), chapterName:(_, c) => c.title,
+    search:{query:'fog', scope:'', year:'', limit:30}, onSearch() {}})()
+  const names = [...root.querySelectorAll('.passages h2 span')].map(name => name.textContent)
+  assert.deepEqual(names.sort(), ['Low water', 'Low water · Two'])
 })

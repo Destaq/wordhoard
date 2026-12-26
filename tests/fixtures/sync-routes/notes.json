@@ -1,0 +1,12 @@
+{
+  "reply": {
+    "body": {
+      "notes": []
+    },
+    "status": 200
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/sync/notes"
+  }
+}

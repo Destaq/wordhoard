@@ -1,0 +1,27 @@
+{
+  "name": "book.7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e",
+  "about": "Lists keep their order.",
+  "body": {
+    "id": "7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e",
+    "title": "Bus stops",
+    "kind": "book",
+    "archived": false,
+    "order": [
+      "22222222-3333-4444-9555-666666666666",
+      "11111111-2222-4333-8444-555555555555"
+    ],
+    "frozen": 40,
+    "cast": [
+      [
+        "Mara",
+        "character"
+      ],
+      [
+        "Plovdiv",
+        "place"
+      ]
+    ]
+  },
+  "canonical": "{\"archived\":false,\"cast\":[[\"Mara\",\"character\"],[\"Plovdiv\",\"place\"]],\"frozen\":40,\"id\":\"7c1e52aa-3f0b-4a55-9d0e-6f3a2b1c4d5e\",\"kind\":\"book\",\"order\":[\"22222222-3333-4444-9555-666666666666\",\"11111111-2222-4333-8444-555555555555\"],\"title\":\"Bus stops\"}",
+  "hash": "d7df327d2872d22320c1a4a3d93baf48"
+}

@@ -1,0 +1,15 @@
+{
+  "reply": {
+    "body": {},
+    "status": 200
+  },
+  "request": {
+    "body": {
+      "answers": {
+        "wait": "2028-01-10"
+      }
+    },
+    "method": "PUT",
+    "path": "/api/sync/apply"
+  }
+}

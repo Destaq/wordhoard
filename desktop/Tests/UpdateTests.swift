@@ -8,6 +8,13 @@ extension DesktopTests {
         precondition(version("1.0") == version("1.0.0"))
         for text in ["", "1.", "v1", "1.0-beta", "1.0.0.1", "-1", "1.٢"] { precondition(AppVersion(text) == nil) }
 
+        // Every name in About Wordhoard opens something.
+        var opened: [String] = []
+        About.credits.enumerateAttribute(.link, in: NSRange(location: 0, length: About.credits.length)) { value, _, _ in
+            if let url = value as? URL { opened.append(url.absoluteString) }
+        }
+        precondition(opened == About.links.map(\.1))
+
         func release(_ changes: [String: Any] = [:], link: String? = nil) -> Release? {
             var raw: [String: Any] = ["tag_name": "v2.0.1", "draft": false, "prerelease": false, "assets": [[
                 "name": "Wordhoard.dmg", "digest": "sha256:abc",

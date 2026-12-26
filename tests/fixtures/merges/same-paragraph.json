@@ -1,0 +1,8 @@
+{
+  "about": "Example B. Both versions stay.",
+  "base": "The train was late.",
+  "cloud": "The night train was late.",
+  "local": "The train never came.",
+  "result": "The night train was late.\nThe train never came.",
+  "ok": true
+}

@@ -5,6 +5,8 @@ struct Request: Sendable {
     let method: String
     let target: String
     let headers: [(String, String)]
+    // Set by the service. Without sync, its addresses don't exist.
+    var syncs = false
 
     var path: String { String(target.prefix { $0 != "?" && $0 != "#" }) }
 
@@ -22,14 +24,14 @@ struct Request: Sendable {
         return site == "same-origin" || site == "none"
     }
 
-    enum Write {
-        case settings, badges, entry(String), close(String), project(String), batch
+    enum Write: Sendable {
+        case settings, badges, entry(String), close(String), project(String), batch, merge, note(String)
         var limit: Int {
             switch self {
-            case .settings, .close: 4096
+            case .settings, .close, .note: 4096
             case .badges: 32 * 1024
             case .entry: 6 * Journal.textLimit + 256 * 1024
-            case .project, .batch: Journal.importLimit
+            case .project, .batch, .merge: Journal.importLimit
             }
         }
     }
@@ -42,6 +44,8 @@ struct Request: Sendable {
         if let day = key(in: "entries", matching: Journal.dayPattern) { return .entry(day) }
         if let day = key(in: "entries", matching: Journal.dayPattern, suffix: "/close") { return .close(day) }
         if let id = key(in: "projects", matching: Journal.idPattern) { return .project(id) }
+        if syncs, path == "/api/sync/apply" { return .merge }
+        if syncs, let id = key(in: "sync/notes", matching: Journal.idPattern) { return .note(id) }
         return nil
     }
 
@@ -145,10 +149,20 @@ struct Response: Error, Sendable {
 struct WebService: Sendable {
     private let opened = OSAllocatedUnfairLock<Journal?>(initialState: nil)
     private let home: URL?
+    private let keepsOriginals: Bool
+    private let clock: Clock
     let publicRoot: URL
+    let syncs: Bool
+    private let watcher = OSAllocatedUnfairLock<(@Sendable (Request.Write) -> Void)?>(initialState: nil)
+    /// Hears of everything the page has stored.
+    func watch(_ action: @escaping @Sendable (Request.Write) -> Void) { watcher.withLock { $0 = action } }
 
-    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true) throws {
+    init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true, keepsOriginals: Bool = Journal.keepsOriginalsHere,
+         syncs: Bool = false, clock: Clock = .system) throws {
         self.home = home
+        self.clock = clock
+        self.syncs = syncs
+        self.keepsOriginals = keepsOriginals
         self.publicRoot = publicRoot.resolvingSymlinksInPath()
         if openImmediately { _ = try journal }
     }
@@ -161,7 +175,7 @@ struct WebService: Sendable {
                 if let current { return current }
                 let result: Journal
                 do {
-                    if let home { result = try Journal(home: home, publicRoot: publicRoot) }
+                    if let home { result = try Journal(home: home, publicRoot: publicRoot, clock: clock, keepsOriginals: keepsOriginals) }
                     else { result = try DataFolder.open(publicRoot: publicRoot) }
                 } catch let error as DataFolder.Failure {
                     // Keep recovery advice (such as the newest backup) on the
@@ -213,8 +227,9 @@ struct WebService: Sendable {
         }
     }
 
-    func respond(to request: Request, body: Data = Data(), decoded: Any? = nil) -> Response {
-        var response: Response
+    func respond(to incoming: Request, body: Data = Data(), decoded: Any? = nil) -> Response {
+        var request = incoming, response: Response
+        request.syncs = syncs
         do {
             if let error = checkJournal(request) { throw error }
             if request.method == "GET" || request.method == "HEAD" {
@@ -231,8 +246,14 @@ struct WebService: Sendable {
                 case .close(let day): result = (200, try journal.closeDay(day, raw))
                 case .project(let id): result = try journal.saveProject(id, raw)
                 case .batch: result = (200, try journal.importEntries(raw))
+                case .merge:
+                    let reply = try journal.mergeResponse(body.isEmpty ? JSONSerialization.data(withJSONObject: raw) : body)
+                    if reply.status == 200 { watcher.withLock { $0 }?(write) }
+                    throw reply
+                case .note(let id): result = (200, try journal.closeNote(id, raw))
                 }
                 response = try .json(result.0, result.1)
+                if result.0 == 200 { watcher.withLock { $0 }?(write) }
             } else {
                 response = .missing
             }
@@ -295,6 +316,7 @@ struct WebService: Sendable {
         if !request.path.hasPrefix("/api/") {
             return try asset(request.path, range: request.values("Range").first)
         }
+        if request.syncs, request.path.hasPrefix("/api/sync/") { return try journal.syncResponse(request) }
         if let day = request.key(in: "entries", matching: Journal.dayPattern, suffix: "/chapters") {
             return try .json(200, journal.dayDrafts(day))
         }

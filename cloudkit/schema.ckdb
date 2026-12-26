@@ -1,0 +1,21 @@
+// What Wordhoard keeps in the writer's private iCloud: one record type, in the
+// zone "Writing". The container was made on 24 Dec 2026 and can never be deleted.
+// The first try (tests/icloud-trial.ts) created this type in Development on 25
+// Dec 2026. It has been in Production since the same day.
+//
+// The names of the records say what they are, such as day.2027-01-10. Nothing
+// is ever searched, so there are no indexes. Development has some for kind and
+// format, because Apple adds them to a type that a save creates. It also calls
+// format NUMBER_INT64, the type it gives to a number it met in a save.
+// In Production, types and fields can be added but never removed.
+
+DEFINE SCHEMA
+
+    RECORD TYPE Item (
+        kind STRING,
+        format INT64,
+        data ENCRYPTED BYTES,
+        file ASSET,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud"
+    );

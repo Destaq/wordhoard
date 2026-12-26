@@ -16,7 +16,7 @@ editedChapters keeps end-of-day copies independent of word totals.
 import argparse
 from bisect import bisect_left
 from contextlib import closing, contextmanager, suppress
-from datetime import date
+from datetime import date, timedelta
 import errno
 import fcntl
 from functools import lru_cache
@@ -389,12 +389,50 @@ OPEN_DAY = """(json_type(body,'$.tokens')='text' OR CASE WHEN json_type(body,'$.
               AND json_type(body,'$.survivors') IS NULL"""
 
 
-def close_days(db, active, before=None):
-    # A delayed save for an earlier date must leave today's page open.
+def local_date():
+    return date.today().isoformat()
+
+
+def next_day(local):
+    return (date.fromisoformat(local) + timedelta(days=1)).isoformat() if local < "9999-12-31" else local
+
+
+def writing_day(db, incoming=None):
+    """The day being written, which can be tomorrow's date after flying west.
+
+    Only tomorrow's page counts, so a stray page from a wrong clock can't hold
+    the date. A damaged page can't either, or block the save that asks. The page
+    being saved counts too, so its first save banks the day before.
+    """
+    local = local_date()
+    following = next_day(local)
+    row = db.execute("SELECT CAST(body AS BLOB) FROM entries WHERE day=? AND typeof(body)='text'", (following,)).fetchone()
+    pages = (row and retained_document("entries", following, row[0]), incoming)
+    used = any(page and page["date"] == following and
+               (page["text"] or page.get("title") or page["projectWords"] or page.get("manuscripts")) for page in pages)
+    return following if used else local
+
+
+def written_days(projects):
+    return {run[3] for p in projects for c in p["chapters"] for i, run in enumerate(c.get("origins", ()))
+            if len(run) == 4 and str(i) in c.get("ids", {})}
+
+
+def close_days(db, active, before=None, incoming=None, projects=()):
+    """Close the days before the one being written, except the day being saved.
+
+    A manuscript keeps an earlier day's words only once that day is closed. So a
+    day past the writing day, left by a wrong clock, also closes when a
+    manuscript holding its words is about to be settled. Otherwise it stays open.
+    """
+    today = writing_day(db, incoming)
     rows = db.execute(f"""
         SELECT day,CAST(body AS BLOB) FROM entries INDEXED BY open_credit_days
         WHERE day NOT IN (?,?) AND typeof(body)='text' AND {OPEN_DAY} AND readable('entries',rowid)
-    """, (active, max(active, date.today().isoformat())))
+    """, (today, active)).fetchall()
+    if any(day > today for day, _ in rows):
+        ahead = written_days(projects)
+        rows = [row for row in rows if row[0] < today or row[0] in ahead]
     pages = [page for day, body in rows if (page := retained_document("entries", day, body))]
     if pages:
         if before:
@@ -574,11 +612,11 @@ def settle_save(db, entry, previous, project=None, current=None, repaired=False)
     if not (entry and ("tokens" in entry or previous and "survivors" in previous) or
             project and (project.get("settled") or any("tokens" in c for c in project["chapters"]))):
         return False
-    day = entry["date"] if entry else date.today().isoformat()
+    day = entry["date"] if entry else writing_day(db)
     closed = (previous and "survivors" in previous) if entry else db.execute(
         "SELECT 1 FROM entries WHERE day=? AND json_type(body,'$.survivors')='object'", (day,)).fetchone()
-    # An old tab finishing a sealed date is not itself a clock change.
-    close_days(db, date.today().isoformat() if closed else day)
+    # Words cut from the saved copy may be on their way to another book.
+    close_days(db, day, incoming=entry, projects=[p for p in (project, current) if p])
     active = None if closed else day
     owner = Ownership(db, {day} if entry else set(), {project["id"]} if project else set(), active)
     changed = bool(entry and owner.page(entry))
@@ -1545,7 +1583,7 @@ class Journal:
 
     def changed_goal(self, db, raw, entry, current):
         # A blank day has no revision to invalidate when another window sets a goal.
-        if raw.get("checkGoal") is True and entry and not current and entry["date"] == date.today().isoformat():
+        if raw.get("checkGoal") is True and entry and not current and entry["date"] == writing_day(db):
             goal = self.configured_goal(db) or 750
             if goal != entry["goal"]:
                 return goal
@@ -1557,10 +1595,10 @@ class Journal:
         goal = integer(raw.get("goal"), 100000, 1)
         notice = {}
         dated = "date" in raw or "revision" in raw
-        day = checked_day(raw.get("date")) if dated else date.today().isoformat()
+        day = checked_day(raw.get("date")) if dated else None
         revision = integer(raw.get("revision"), MAX_REVISION) if dated else 0
         with self.writer() as db:
-            entry = self.current_entry(db, day)
+            entry = self.current_entry(db, day or writing_day(db))
             if revision != (entry["revision"] if entry else 0):
                 return 409, {"entry": entry}
             if entry and "survivors" not in entry and entry["goal"] != goal:
@@ -1873,7 +1911,7 @@ class Journal:
     def daily_copy(self, db):
         """Only the first change of the day needs to read the entire journal."""
         folder = self.home / "backups"
-        target = folder / (date.today().isoformat() + ".json")
+        target = folder / (local_date() + ".json")
         info = file_info(target)
         if folder.is_symlink() or info and stat.S_ISLNK(info.st_mode):
             raise PermissionError("Journal backups cannot be symbolic links")
@@ -2060,11 +2098,11 @@ class Journal:
         return []
 
     @staticmethod
-    def write_entry(db, entry, current):
+    def write_entry(db, entry, current, keep=False):
         day = entry["date"]
         if current and any(current.get(key) != entry.get(key) for key in ("text", "title", "origins", "ids")):
             Journal.archive(db, day, current["revision"], dumps(current),
-                            keep=large_cut(current["text"], entry["text"], 19))
+                            keep=keep or large_cut(current["text"], entry["text"], 19))
         db.execute("INSERT OR REPLACE INTO entries (day,body) VALUES (?,?)", (day, saved_version(entry)))
 
     def close_day(self, day, raw):
@@ -2091,7 +2129,7 @@ class Journal:
                 return 412, {"goal": goal}
             notice = self.snapshot(db)
             changed = settle_save(db, entry, current, repaired=repaired)
-            self.write_entry(db, entry, current)
+            self.write_entry(db, entry, current, raw.get("keepPrevious") is True)
             remember_save(db, day, raw)
             if changed:
                 entry["settled"] = True
@@ -2145,11 +2183,11 @@ class Journal:
             updated = current["updatedAt"] if current and not activity and only_look(current, project) else None
             if current:
                 texts = {c["id"]: c["text"] for c in project["chapters"]}
-                keep = replace or any(large_cut(c["text"], texts.get(c["id"], ""), 999) for c in current["chapters"])
+                keep = replace or raw.get("keepPrevious") is True or any(large_cut(c["text"], texts.get(c["id"], ""), 999) for c in current["chapters"])
                 self.archive(db, project_id, current["revision"], row[0], project=True, keep=keep)
             db.execute("INSERT OR REPLACE INTO projects (id,body) VALUES (?,?)", (project_id, saved_version(project, updated)))
             if activity:
-                self.write_entry(db, activity, previous)
+                self.write_entry(db, activity, previous, raw.get("keepPrevious") is True)
                 if not previous or "survivors" not in previous:
                     self.write_drafts(db, activity["date"], project, current, selected, size, replace, joined)
                 project["activity"] = activity  # Response only. Never copy journal text into a manuscript.
@@ -2157,7 +2195,7 @@ class Journal:
             order = [c["id"] for c in project["chapters"]]
             reordered = current and order != [c["id"] for c in current["chapters"]]
             if (activity or reordered) and (not previous or "survivors" not in previous):
-                day = activity["date"] if activity else date.today().isoformat()
+                day = activity["date"] if activity else writing_day(db)
                 db.execute("""
                     UPDATE day_drafts SET body=json_patch(body,?)
                     WHERE rowid=(SELECT rowid FROM day_drafts WHERE day=? AND projectId=? AND chapterId<>''
@@ -2346,8 +2384,11 @@ class Journal:
             db.execute("BEGIN IMMEDIATE")
             check_journal_schema(db, self.path, opening=False)
             self.check_identity(db)
-            today = date.today().isoformat()
-            close_days(db, today, snapshot)
+            # Close local days first, so an incoming book can't add words to them.
+            arriving = [json.loads(body) for body, in db.execute("""
+                SELECT body FROM incoming_projects WHERE id NOT IN (SELECT id FROM projects)
+            """)]
+            close_days(db, writing_day(db), snapshot, projects=arriving)
             if version == 2:
                 # A local document owns its whole history, including gaps left
                 # by retention. Never mix in versions from a different copy.
@@ -2377,7 +2418,7 @@ class Journal:
                 publish("revisions", "day,revision")
                 publish("project_revisions", "id,revision")
             if accepted or days or drafts:
-                ignored = self.reconcile_import(db, today, accepted, days)
+                ignored = self.reconcile_import(db, accepted, days)
             if drafts:
                 # An incoming branch cannot set the order of a retained day.
                 db.execute("""
@@ -2395,8 +2436,11 @@ class Journal:
                     self.earned(db)  # The merged record must fit in a backup.
             return {**report, **(notice or {})}
 
-    def reconcile_import(self, db, today, accepted, days):
-        close_days(db, today)
+    def reconcile_import(self, db, accepted, days):
+        # The import may have just brought in the page being written.
+        today = writing_day(db)
+        books = {key: json.loads(db.execute("SELECT body FROM projects WHERE id=?", (key,)).fetchone()[0]) for key in accepted}
+        close_days(db, today, projects=books.values())
         current = self.current_entry(db, today)
         incoming = dict(current) if current else None
         active = None if current and "survivors" in current else today
@@ -2412,7 +2456,7 @@ class Journal:
         # An intact book's earlier drafts keep their running totals.
         intact = set(accepted)
         for key in accepted:
-            book = json.loads(db.execute("SELECT body FROM projects WHERE id=?", (key,)).fetchone()[0])
+            book = books[key]
             if owner.book(book):
                 intact.remove(key)
                 db.execute("UPDATE projects SET body=? WHERE id=?", (dumps(book), key))
@@ -2480,7 +2524,7 @@ class Journal:
               AND i.rowid IN (SELECT min(rowid) FROM incoming_entries GROUP BY day)
         """)
         replacements = []
-        today = date.today().isoformat()
+        today = writing_day(db)
         for (body,) in rows:
             incoming = json.loads(body)
             day = incoming["date"]

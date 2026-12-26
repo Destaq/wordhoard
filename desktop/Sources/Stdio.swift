@@ -29,19 +29,21 @@ extension WebService {
         return respond(to: request, body: bytes, decoded: raw == nil ? body : nil)
     }
 
+    func replyLine(to line: String) -> Data {
+        let reply = requestLine(line)
+        var output = Data("{\"status\":\(reply.status),\"body\":".utf8)
+        if reply.headers["Content-Type"]?.hasPrefix("application/json") == true, !reply.body.isEmpty {
+            output.append(reply.body)
+        } else {
+            output.append(contentsOf: "null".utf8)
+        }
+        output.append(contentsOf: "}\n".utf8)
+        return output
+    }
+
     func serveStdio() throws {
         while let line = readLine() {
-            try autoreleasepool {
-                let reply = requestLine(line)
-                var output = Data("{\"status\":\(reply.status),\"body\":".utf8)
-                if reply.headers["Content-Type"]?.hasPrefix("application/json") == true, !reply.body.isEmpty {
-                    output.append(reply.body)
-                } else {
-                    output.append(contentsOf: "null".utf8)
-                }
-                output.append(contentsOf: "}\n".utf8)
-                try FileHandle.standardOutput.write(contentsOf: output)
-            }
+            try autoreleasepool { try FileHandle.standardOutput.write(contentsOf: replyLine(to: line)) }
         }
     }
 }

@@ -1,6 +1,8 @@
 import { isRecord, isList } from './types.ts'
 import { $, btn, dismiss, escape, ib, icon, modal, popup, read, recovery, remember, showRecovery, tell } from './ui.ts'
-import { iso, plural } from './journal.ts'
+import { iso, plural, writingToday } from './journal.ts'
+import { entries } from './store.ts'
+import { device, host } from './host.ts'
 import { CATEGORIES, PROMPTS, createPromptDeck, type PromptFilter } from './prompts.ts'
 import { EPIGRAPHS, type Epigraph } from './flow/epigraphs.ts'
 import { createBrownNoise } from './flow/ambient-sounds.ts'
@@ -90,7 +92,7 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
       }
     }
     $('#tool-reading').innerHTML = typeof current !== 'string'
-      ? '<blockquote>“' + escape(current.text) + '”</blockquote><figcaption>' + escape(current.author) + '</figcaption>'
+      ? '<blockquote>“' + escape(current.text) + '”</blockquote><figcaption>' + escape(current.author + ', ' + current.work) + '</figcaption>'
       : '<p>' + escape(current) + '</p>' + caption
     $('#tool-pin').textContent = mode === 'quote' ? 'Pin epigraph' : 'Pin prompt'
   }
@@ -163,7 +165,7 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
         <div id="tool-prompt-editor" hidden>
           <label for="tool-prompt-list">Paste one prompt per line</label>
           <textarea id="tool-prompt-list" rows="6" aria-describedby="tool-prompt-help" dir="auto"></textarea>
-          <p id="tool-prompt-help">Starting today, you’ll see one prompt a day. The list repeats and stays in this browser.</p>
+          <p id="tool-prompt-help">Starting today, you’ll see one prompt a day. The list repeats and stays ${host.platform === 'ios' ? 'on ' + device() : 'in this browser'}.</p>
           <div class="tool-actions">
             ${btn('tool-cancelList', 'Cancel')}
             ${btn('tool-saveList', 'Save prompts', '', 'btn primary')}
@@ -214,7 +216,7 @@ function warmups(setPrompt: ToolOptions['setPrompt']) {
       draw(index + 1 + Math.floor(Math.random() * (series.lines.length - 1)))
     },
     pin() {
-      setPrompt(typeof current !== 'string' ? '“' + current.text + '” — ' + current.author : current)
+      setPrompt(typeof current !== 'string' ? '“' + current.text + '” — ' + current.author + ', ' + current.work : current)
       dismiss()
     },
   }
@@ -234,6 +236,10 @@ interface Sprint {
   day: string
 }
 
+let running: () => boolean = () => false
+/** A sprint is counting words, so nothing else may change the total. */
+export const sprinting = () => running()
+
 function sprints(getTotal: ToolOptions['getTotal']) {
   const presets = [5, 15, 25, 45]
   const validMinutes = (n: number) => Number.isInteger(n) && n >= 1 && n <= 180
@@ -247,14 +253,16 @@ function sprints(getTotal: ToolOptions['getTotal']) {
     return {minutes, end, left, base, words, day}
   }
   let sprint = restored()
+  running = () => !!sprint?.end && sprint.end > Date.now()
   let timeout: number | undefined
   let recap = ''
   const remaining = (sprint: Sprint) => sprint.end ? Math.max(0, sprint.end - Date.now()) : sprint.left
   function wordCount(sprint: Sprint) {
     if (!sprint.end) return sprint.words
+    // After flying west the local date can be behind the page being written.
     const through = iso(new Date(Math.min(Date.now(), sprint.end)))
     const firstDay = Math.max(0, getTotal(sprint.day) - sprint.base)
-    return sprint.words + firstDay + (sprint.day === through ? 0 : getTotal(through))
+    return sprint.words + firstDay + (through <= sprint.day ? 0 : getTotal(through))
   }
   const isOpen = () => modal.open && modal.querySelector('#tool-sprint')
 
@@ -280,7 +288,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
   }
 
   function save() {
-    if (!remember('sprint', sprint)) tell('The timer only runs in this tab.')
+    if (!remember('sprint', sprint)) tell(host.platform === 'ios' ? 'The timer stops if you close Wordhoard.' : 'The timer only runs in this tab.')
     update()
   }
 
@@ -339,7 +347,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
       if (!validMinutes(minutes)) return
       remember('sprint-minutes', minutes)
       const left = minutes * 60000
-      const day = iso()
+      const day = writingToday(entries)
       sprint = { minutes, left, end: Date.now() + left, words: 0, base: getTotal(day), day }
       save()
       dismiss()
@@ -370,7 +378,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
         sprint.left = remaining(sprint)
         sprint.end = 0
       } else {
-        sprint.day = iso()
+        sprint.day = writingToday(entries)
         sprint.base = getTotal(sprint.day)
         sprint.end = Date.now() + sprint.left
       }
@@ -500,7 +508,7 @@ export function setupTools({ getTotal, setPrompt }: ToolOptions) {
   dock.insertAdjacentHTML('beforeend',
     ib('tool-warmup', 'lightbulb', 'Writing warm-up', 'aria-haspopup="dialog"') +
     ib('tool-timer', 'timer', 'Writing sprint', 'aria-haspopup="dialog"') +
-    ib('tool-sounds', 'headphones', 'Ambient sounds', 'aria-haspopup="dialog"'))
+    (host.can.sounds ? ib('tool-sounds', 'headphones', 'Ambient sounds', 'aria-haspopup="dialog"') : ''))
   $('[data-action="tool-timer"]', dock).insertAdjacentHTML('beforeend', '<span class="tool-countdown"></span>')
   const handlers: Record<string, (button: HTMLButtonElement) => void> = { ...warmups(setPrompt), ...sprints(getTotal), ...ambience() }
   return (action: string, button: HTMLButtonElement) => handlers[action.slice(5)]?.(button)

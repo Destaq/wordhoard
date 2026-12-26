@@ -1,0 +1,8 @@
+{
+  "about": "One letter is different.",
+  "base": "One.",
+  "cloud": "One.\nTwo.",
+  "local": "One.\nThree.",
+  "result": "One.\nTwo.\nThre.",
+  "ok": false
+}

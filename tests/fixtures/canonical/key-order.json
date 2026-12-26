@@ -1,0 +1,15 @@
+{
+  "about": "Object keys are sorted by their UTF-8 bytes. An emoji comes after a rare letter, though its UTF-16 units are lower.",
+  "value": {
+    "b": 1,
+    "a": [
+      true
+    ],
+    "\uff5a": 1,
+    "\ud83c\udf27": 2,
+    "aa": 3,
+    "B": 4,
+    "\u00e9": 5
+  },
+  "canonical": "{\"B\":4,\"a\":[true],\"aa\":3,\"b\":1,\"\u00e9\":5,\"\uff5a\":1,\"\ud83c\udf27\":2}"
+}

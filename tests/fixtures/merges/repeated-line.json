@@ -1,0 +1,8 @@
+{
+  "about": "The same line twice counts twice.",
+  "base": "No.\nNo.",
+  "cloud": "No.\nNo.\nYes.",
+  "local": "No.\nNo.\nMaybe.",
+  "result": "No.\nNo.\nYes.\nMaybe.",
+  "ok": true
+}

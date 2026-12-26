@@ -1,0 +1,16 @@
+{
+  "reply": {
+    "body": {
+      "error": "The writing changed while it was being combined.",
+      "stale": true
+    },
+    "status": 409
+  },
+  "request": {
+    "body": {
+      "id": 5
+    },
+    "method": "PUT",
+    "path": "/api/sync/apply"
+  }
+}

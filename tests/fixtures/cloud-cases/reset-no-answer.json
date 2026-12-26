@@ -1,0 +1,81 @@
+{
+  "about": "A deletion without an answer. One was never made, one was, and one comes late.",
+  "cloud": {
+    "format": 1,
+    "seq": 0,
+    "account": "a1",
+    "zone": null,
+    "records": {},
+    "loss": "keychainReset"
+  },
+  "faults": [
+    {
+      "device": "mac",
+      "call": "delete",
+      "kind": "never"
+    },
+    {
+      "device": "mac",
+      "call": "delete",
+      "kind": "late"
+    },
+    {
+      "device": "mac",
+      "call": "delete",
+      "kind": "lost"
+    }
+  ],
+  "steps": [
+    {
+      "call": "remove",
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": true
+      }
+    },
+    {
+      "call": "remove",
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": true
+      }
+    },
+    {
+      "call": "remove",
+      "answer": {
+        "error": "noReply"
+      }
+    },
+    {
+      "call": "unreadable",
+      "answer": {
+        "unreadable": false
+      }
+    },
+    {
+      "call": "prepare",
+      "answer": {}
+    },
+    {
+      "call": "deliver",
+      "answer": {}
+    },
+    {
+      "call": "changes",
+      "answer": {
+        "error": "zoneMissing",
+        "loss": "notFound"
+      }
+    }
+  ]
+}

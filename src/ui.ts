@@ -1,4 +1,7 @@
-import { laterDrawings } from './icon-names.ts'
+import { asTheWriterTypes, leaveWriting, returnToWriting } from './glass.ts';
+import { host } from './host.ts';
+import { laterDrawings } from './icon-names.ts';
+import { isRecord } from './types.ts';
 export function $<T extends Element = HTMLElement>(selector: string, root: ParentNode = document): T {
   const element = root.querySelector<T>(selector);
   if (!element) throw new Error('Missing element: '+selector);
@@ -9,6 +12,7 @@ export const icon = (name: string) => '<svg class="icon" aria-hidden="true"><use
 export const ib = (action: string, name: string, label: string, attrs='') => '<button type="button" class="ib" data-action="'+action+'" aria-label="'+escape(label)+'" title="'+escape(label)+'" '+attrs+'>'+icon(name)+'</button>';
 export const btn = (action: string,label: string,name='',style='btn',attrs='') => '<button type="button" class="'+style+'" data-action="'+action+'" '+attrs+'>'+(name?icon(name):'')+escape(label)+'</button>';
 export const modal = $<HTMLDialogElement>('#modal');
+const ios = host.platform==='ios';
 export function recovery(title: string,reason: string,retry: string,detail: string,options=''){
   const heading=retry==='reopen'||retry==='retry-badges'?'h1':'h2';
   return `<div class="recovery">
@@ -31,25 +35,29 @@ export function popup(title: string,body: string,wide=false) {
   dialogId++;
   modal.className=wide?'wide':'';
   modal.innerHTML='<header><h2 id="modal-heading" tabindex="-1">'+escape(title)+'</h2>'+ib('close','x','Close')+'</header><div id="change-status" role="status"></div><div class="modal-body">'+body+'</div>';
+  asTheWriterTypes(modal);
   // Only the initial showModal() moves focus into the dialog automatically.
   const focus=modal.querySelector<HTMLElement>('[autofocus]') ??
     (modal.open ? modal.querySelector<HTMLElement>('#modal-heading') : null);
-  if (!modal.open) modal.showModal();
+  if (!modal.open) {leaveWriting(); modal.showModal();}
   modal.scrollTop=0;
   focus?.focus();
 }
 // A dialog opened by a toolbar button returns focus to that button.
 // Restore the editor synchronously so even the first keystroke reaches it.
+// On a phone, do so only for a writer who had the keyboard up.
 export function dismiss(){
   if(modal.dataset.saving)return;
   modal.close();
   // A preview opened from Find goes back there, not into the chapter.
   if(document.activeElement?.closest('#document-find'))return;
-  document.querySelector<HTMLElement>('#editor')?.focus({preventScroll:true});
+  returnToWriting();
 }
 modal.addEventListener('cancel',e=>{e.preventDefault();dismiss();});
+// A thumb easily lands beside a dialog. It mustn't take a filled form with it.
+const edited=()=>[...modal.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('form :is(input,textarea)')].some(field=>field.value!==field.defaultValue);
 modal.addEventListener('click',e=>{
-  if(e.target!==modal || modal.dataset.saving) return;
+  if(e.target!==modal || modal.dataset.saving || ios && edited()) return;
   const r=modal.getBoundingClientRect();
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dismiss();
 });
@@ -78,6 +86,17 @@ export function download(name: string,content: string | Blob) {
   link.download=name.replace(/[\\/:*?"<>|]+/g,'-');
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+// On an iPhone or iPad a file goes to the share sheet, which can be closed
+// without saving it anywhere. Record an export only once the file has gone.
+export function whenSaved(record: () => void) {
+  if(!ios)return record();
+  window.addEventListener('wordhoard-native',function shared(event){
+    const detail: unknown=event instanceof CustomEvent?event.detail:null;
+    if(!isRecord(detail) || detail.kind!=='shared')return;
+    window.removeEventListener('wordhoard-native',shared);
+    if(detail.done==='yes')record();
+  });
 }
 export const art = (index: number) => '<span aria-hidden="true" class="art '+(['','second','third','fourth','fifth'][Math.floor(index/16)]||'')+'" style="background-position:'+((index%4)*100/3)+'% '+(Math.floor(index%16/4)*100/3)+'%"></span>';
 export function read(key: string): unknown;

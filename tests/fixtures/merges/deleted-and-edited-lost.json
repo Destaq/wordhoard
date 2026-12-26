@@ -1,0 +1,8 @@
+{
+  "about": "A deletion took the edit with it.",
+  "base": "P\nQ",
+  "cloud": "",
+  "local": "P two\nQ",
+  "result": "",
+  "ok": false
+}

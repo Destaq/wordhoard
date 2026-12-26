@@ -1,0 +1,15 @@
+{
+  "reply": {
+    "body": {
+      "error": "Not found."
+    },
+    "status": 404
+  },
+  "request": {
+    "body": {
+      "closed": true
+    },
+    "method": "PUT",
+    "path": "/api/sync/notes/undefined"
+  }
+}

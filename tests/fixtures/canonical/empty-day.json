@@ -1,0 +1,13 @@
+{
+  "name": "day.2027-01-05",
+  "about": "A page that was only opened.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "",
+    "origins": []
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"origins\":[],\"text\":\"\"}",
+  "hash": "2f9558b7431e804b72a3118abedaa8bc",
+  "textHash": "e3b0c44298fc1c149afbf4c8996fb924"
+}

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy | Wordhoard</title>
+  <meta name="description" content="What Wordhoard keeps on your device, when it goes online and how to delete your writing.">
+  <link rel="canonical" href="https://wordhoard.simonilincev.com/privacy">
+  <meta name="theme-color" content="#fffefa">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://wordhoard.simonilincev.com/privacy">
+  <meta property="og:title" content="Wordhoard privacy">
+  <meta property="og:description" content="What Wordhoard keeps on your device, when it goes online and how to delete your writing.">
+  <meta property="og:image" content="https://wordhoard.simonilincev.com/og.png">
+  <link rel="icon" href="favicon.ico" sizes="48x48">
+  <link rel="icon" href="favicon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="mast">
+    <div class="wrap">
+      <a class="logo" href="./"><span class="emblem" aria-hidden="true"></span>Wordhoard</a>
+      <nav aria-label="Main">
+        <a href="guide">Guide</a>
+        <a href="https://github.com/Destaq/wordhoard">Source</a>
+        <a class="button" href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="manual" tabindex="-1">
+    <h1>Privacy</h1>
+    <p class="changed">Last changed <time datetime="2026-12-26">26 December 2026</time></p>
+    <p>I’m Simon Ilincev, and I make Wordhoard. The app doesn’t send me your writing or anything else. It has no accounts of its own, no analytics and no advertising.</p>
+    <p>This page covers the Mac app and the iPhone and iPad app.</p>
+
+    <section id="writing">
+      <h2>Your writing</h2>
+      <p>Wordhoard keeps your journal, manuscripts, earlier versions and settings on your device. On an iPhone or iPad it also keeps a copy of any writing you import, just as it came in. If you fill in submission details for a manuscript, such as your name and address, those stay on the device too. None of this leaves your device unless you save or send a file, back up the device or turn on <a href="#sync">iCloud sync</a>, which copies some of it.</p>
+      <p>Wordhoard doesn’t encrypt the journal or the backups it keeps on your device. Anyone who can unlock your iPhone or iPad, or log in to your Mac account, can read them. On a Mac, turn on FileVault to protect the disk.</p>
+      <p>If you back up your Mac with Time Machine, or your iPhone or iPad with iCloud or a computer, your writing can be part of that backup.</p>
+    </section>
+
+    <section id="sync">
+      <h2>iCloud sync</h2>
+      <p>Wordhoard can sync through iCloud. It’s off until you turn it on in Settings. On a Mac you need version 1.1.0 or later.</p>
+      <p>When it’s on, Wordhoard puts a copy of your journal, manuscripts, badges and daily goal in your own iCloud account. Your other Macs, iPhones and iPads get it from there if they use the same account and have sync on too. The copy takes up some of your iCloud storage. It goes from your device to Apple, in the part of your account that’s private to you. I don’t run a server, and I can’t see your writing or whether you sync.</p>
+      <p>Before a Mac sends anything, Wordhoard saves a full copy of the journal in its folder on that Mac. Settings shows where. The copy stays there until you delete it.</p>
+      <p>Version history, daily backups, unsaved drafts, submission details and the look of the page aren’t synced.</p>
+      <h3>What Apple can see</h3>
+      <p>Apple encrypts what’s in iCloud. With its usual settings, Apple also keeps the keys to most of it, so that it can help you if you’re locked out. If you turn on <strong>Advanced Data Protection</strong>, Apple says that only your own trusted devices can read the encrypted parts of what an app keeps there. <a href="https://support.apple.com/102651">Apple’s page about iCloud security</a> explains both.</p>
+      <p>Wordhoard puts your writing in those encrypted parts, with the titles, word counts, badges and daily goal. The label on each piece isn’t encrypted that way. It says what the piece is, such as a chapter or a journal page, with a random number or the date of the page. So Apple could see which days have a page, how big each piece is and when it was last changed. Its <a href="https://www.apple.com/legal/privacy/">privacy policy</a> applies to that copy.</p>
+      <p>When sync replaces or removes text on a device, Wordhoard keeps the earlier text on that device for 30 days.</p>
+      <p>If you turn sync off, your writing stays on the device, and the copy in iCloud stays there too. <a href="#delete">Deleting your writing</a> says how to delete it.</p>
+    </section>
+
+    <section id="files">
+      <h2>Files you save or send</h2>
+      <p>You can put an exported manuscript or a backup wherever you like. If you save it in another app or online service, that company’s privacy policy applies. A full backup includes earlier versions, which can contain text you’ve since deleted.</p>
+    </section>
+
+    <section id="microphone">
+      <h2>Dictation, lock and reminders</h2>
+      <p>The Mac app can take dictation on supported Macs with macOS 26 or later. Your Mac turns your speech into text, and Wordhoard doesn’t keep the recording. The first time, macOS may download speech files for your language from Apple. On an iPhone or iPad, the microphone button on the keyboard starts Apple’s dictation, not Wordhoard’s.</p>
+      <p>If you lock Wordhoard, Apple’s software checks your face, fingerprint, passcode or Mac password. Wordhoard only learns whether it worked. The lock hides the app. It doesn’t encrypt your files.</p>
+      <p>Reminders are set up on your device and don’t go through a server.</p>
+    </section>
+
+    <section id="online">
+      <h2>When Wordhoard goes online</h2>
+      <p>The Mac app you download from this website asks GitHub once a day whether there’s a new version, and downloads it from there. GitHub sees your IP address, as any website does. It shows me how many times each file was downloaded, but not by whom. You can turn the daily check off in Settings.</p>
+      <p>If you turn on iCloud sync, Wordhoard also connects to iCloud. The iPhone and iPad app doesn’t go online for anything else.</p>
+      <p>Links open in your browser.</p>
+    </section>
+
+    <section id="app-store">
+      <h2>The App Store</h2>
+      <p>If you get Wordhoard from the App Store, Apple handles the download under its own privacy policy. If you’ve agreed to share information with app developers, Apple may send me crash reports and usage figures. You can change that in your device’s privacy settings, under Analytics &amp; Improvements.</p>
+    </section>
+
+    <section id="website">
+      <h2>This website</h2>
+      <p>This website has no tracking scripts and sets no cookies. What you type in the demo stays in your browser tab. Cloudflare delivers the pages, so it sees your IP address and other technical details. Downloads come from GitHub.</p>
+    </section>
+
+    <section id="email">
+      <h2>If you write to me</h2>
+      <p>I’ll have your email address and what you wrote, and I’ll use them only to answer you. Ask me to delete the messages and I will.</p>
+    </section>
+
+    <section id="delete">
+      <h2>Deleting your writing</h2>
+      <p>On an iPhone or iPad, deleting Wordhoard deletes the journal and the backups inside the app. Copies you saved elsewhere stay until you delete them, and so does the copy in iCloud if you’ve used sync.</p>
+      <p>To delete that one, first turn off sync in Wordhoard on every device. Check that the writing you want to keep is still on one of them, or in a backup, because you can’t get the copy in iCloud back afterward. Then open the Settings app on your iPhone or iPad, tap your name, then <strong>iCloud</strong> and <strong>Storage</strong>. Choose <strong>Wordhoard</strong> and delete its data. If you only have a Mac, open System Settings, click your name, then <strong>iCloud</strong> and <strong>Manage</strong>, and do the same there.</p>
+      <p>On a Mac, moving the app to the Trash leaves your writing in place. The journal and its daily backups are in your home folder, at</p>
+      <pre>Library/<wbr>Application Support/Wordhoard</pre>
+      <p>Unsaved drafts, submission details and the look of the page are at</p>
+      <pre>Library/WebKit/<wbr>local.wordhoard.desktop</pre>
+      <p>Delete these folders only if you want the writing in them gone for good.</p>
+    </section>
+
+    <section id="questions">
+      <h2>Questions</h2>
+      <p>Write to <a class="address" href="mailto:{{support}}">{{support}}</a>. If this page changes, the new version will be here with a new date.</p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <span>Made by <a href="https://simonilincev.com">Simon Ilincev</a></span> ·
+    <a href="guide">Guide</a> ·
+    <a href="support">Support</a> ·
+    <a href="privacy" aria-current="page">Privacy</a> ·
+    <a href="https://github.com/Destaq/wordhoard">Source</a> ·
+    <a href="https://github.com/Destaq/wordhoard/blob/main/CREDITS.md">Credits</a>
+  </footer>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import type { Editor } from './editor.ts'
-import { dailyCount, done, iso, pad, shift } from './journal.ts'
+import { host, journalDevice, lockHelp, lockName, wording } from './host.ts'
+import { dailyCount, done, pad, shift, writingToday } from './journal.ts'
 import { installQuotes, useQuotes } from './quotes.ts'
 import { entries, flush, goal, projects } from './store.ts'
 import { isRecord } from './types.ts'
@@ -15,10 +16,13 @@ declare global {
 }
 
 const handler = window.webkit?.messageHandlers?.wordhoard
-const bridge = typeof handler?.postMessage === 'function' ? handler : undefined
+// Without the reminders and the lock, the iPhone app only takes drafts.
+const bridge = host.can.settings && typeof handler?.postMessage === 'function' ? handler : undefined
 const shortcut = '⌘ ⇧ D'
 let lastProgress = ''
-export const macHost = bridge && ((message: Record<string, unknown>) => bridge.postMessage(message))
+// Only the Mac app marks misspelled words for the page. iOS does it by itself.
+export const macHost = host.platform !== 'ios' && bridge ? (message: Record<string, unknown>) => bridge.postMessage(message) : undefined
+
 /** How close in meaning each word is to what was typed, from -1 to 1. Null if the app can't tell. */
 export const closeness = bridge && (async (text: string, words: string[]) => {
   const answer = await bridge.postMessage({action:'closeness', text, words}).catch(() => null)
@@ -27,7 +31,7 @@ export const closeness = bridge && (async (text: string, words: string[]) => {
 
 // Never send the writing or titles. Three completed days through yesterday
 // are enough to decide both today's and tomorrow's streak reminder.
-export function nativeProgress(day = iso(), dailyCredit?: number) {
+export function nativeProgress(day = writingToday(entries), dailyCredit?: number) {
   if (!bridge) return
   const entry = entries.get(day), words = dailyCredit ?? dailyCount(entry)
   let streak = 0
@@ -55,6 +59,7 @@ interface Settings {
   nudge: boolean
   denied: boolean
   lock: boolean
+  lockName?: string
   delay: number
   dictation: boolean
   quotes?: unknown
@@ -74,14 +79,14 @@ function validUpdate(value: unknown): value is Update {
 function validSettings(value: unknown): value is Settings {
   return isRecord(value) && typeof value.reminder === 'boolean' && typeof value.nudge === 'boolean' &&
     (value.reminderError === undefined || typeof value.reminderError === 'boolean') &&
-    typeof value.lock === 'boolean' && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
+    typeof value.lock === 'boolean' && (value.lockName === undefined || typeof value.lockName === 'string') && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
     typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 0 && value.minutes < 1440 &&
     typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay) &&
     (value.update === undefined || validUpdate(value.update))
 }
 async function settings(message: Record<string, unknown> = {action: 'settings'}) {
   const result = await bridge?.postMessage(message)
-  if (!validSettings(result)) throw Error('Couldn’t read Mac settings.')
+  if (!validSettings(result)) throw Error(`Couldn’t read ${wording.settings}.`)
   useQuotes(result.quotes)
   return result
 }
@@ -90,7 +95,7 @@ let refreshSettings: (() => void) | undefined
 export function showNativeSettings(main: HTMLElement) {
   if (!bridge) return
   const section = document.createElement('section')
-  section.innerHTML = `<h2>On this Mac</h2>
+  section.innerHTML = `<h2>On ${journalDevice()}</h2>
     <label class="pref"><span>Daily reminder<small>Only on days you haven’t reached your goal.</small></span>
       <input type="checkbox" id="reminder"></label>
     <div id="reminder-options" hidden>
@@ -98,11 +103,11 @@ export function showNativeSettings(main: HTMLElement) {
       <label class="pref"><span>Streak reminder at 9:30 pm<small>Only if you haven’t written today and your streak is at least three days.</small></span>
         <input type="checkbox" id="streak-reminder"></label>
     </div>
-    <p id="permission" role="status" hidden>Allow notifications in System Settings → Notifications → Wordhoard.</p>
+    <p id="permission" role="status" hidden>Allow notifications in ${wording.notifications}.</p>
     <p id="reminder-error" role="status" hidden>Wordhoard couldn’t schedule all your reminders.
       <button type="button" class="text-btn" id="retry-reminders">Try again</button></p>
     <p id="reminder-change-error" role="status" hidden>Couldn’t save your reminder settings. Try again.</p>
-    <label class="pref"><span>Lock Wordhoard with Touch ID<small>You can also unlock with your Mac password. Files and backups stay unencrypted.</small></span>
+    <label class="pref"><span>Lock Wordhoard with <span id="lock-name">${lockName()}</span><small id="lock-help">${lockHelp()}</small></span>
       <input type="checkbox" id="lock"></label>
     <label class="pref" id="lock-options" hidden><span>Lock after</span><select id="lock-delay">
       <option value="0">Immediately</option><option value="1">1 minute</option>
@@ -121,6 +126,8 @@ export function showNativeSettings(main: HTMLElement) {
   const scheduleError = $('#reminder-error', section), changeError = $('#reminder-change-error', section)
   const lock = input('#lock'), delay = $<HTMLSelectElement>('#lock-delay', section)
   const automatic = input('#automatic-updates'), updateButton = $<HTMLButtonElement>('#update-button', section)
+  const updates = $('#updates', section), appVersion = $('#app-version', section), updateStatus = $('#update-status', section)
+  if (host.platform === 'ios') updates.remove() // The App Store updates it.
   const controls = [reminder, time, nudge, retry, lock, delay, automatic]
   let last: Settings | undefined, busy = false, pending = false
   function render(prefs: Settings) {
@@ -131,21 +138,23 @@ export function showNativeSettings(main: HTMLElement) {
     $('#permission', section).hidden = !prefs.denied
     scheduleError.hidden = !prefs.reminder || prefs.denied || !prefs.reminderError
     lock.checked = prefs.lock
+    $('#lock-name', section).textContent = lockName(prefs.lockName)
+    $('#lock-help', section).textContent = lockHelp(lockName(prefs.lockName))
     delay.value = String(prefs.delay)
     $('#lock-options', section).hidden = !prefs.lock
     const {update} = prefs
-    $('#updates', section).hidden = !update
+    updates.hidden = !update
     if (update) {
       const {status, next = ''} = update
       automatic.checked = update.automatic
-      $('#app-version', section).textContent = 'Wordhoard ' + update.version
-      $('#update-status', section).textContent = status === 'checking' ? 'Checking…' : status === 'downloading' ? `Downloading ${next}…` :
+      appVersion.textContent = 'Wordhoard ' + update.version
+      updateStatus.textContent = status === 'checking' ? 'Checking…' : status === 'downloading' ? `Downloading ${next}…` :
         status === 'ready' ? next + ' is ready to install.' : status === 'current' ? 'You’re up to date.' :
         status === 'failed' ? 'Couldn’t check for updates. Try again later.' : ''
       updateButton.textContent = status === 'ready' ? 'Restart to update' : 'Check now'
       updateButton.disabled = status === 'checking' || status === 'downloading'
     }
-    if (!last && prefs.dictation) {
+    if (!last && prefs.dictation && host.can.dictation) {
       $('section:last-child', main).insertAdjacentHTML('beforeend',
         `<p class="pref">Start or stop dictation<kbd>${shortcut}</kbd></p>`)
     }
@@ -164,7 +173,7 @@ export function showNativeSettings(main: HTMLElement) {
       if (!section.isConnected) return
       if (last) render(last)
       if (message?.action === 'reminders') changeError.hidden = retrying
-      else tell(error instanceof Error ? error.message : 'Couldn’t save Mac settings.', 6000)
+      else tell(error instanceof Error ? error.message : `Couldn’t save ${wording.settings}.`, 6000)
     } finally {
       busy = false
       for (const control of controls) control.disabled = !last
@@ -224,11 +233,12 @@ interface Session {
 }
 let current: Session | undefined
 
+export const dictating = () => !!current
 export function stopDictation() {
   return current?.stop()
 }
 
-function installDictation(host: Bridge, getTarget: GetTarget) {
+function installDictation(app: Bridge, getTarget: GetTarget) {
   const mic = document.createElement('button')
   mic.type = 'button'
   mic.className = 'ib'
@@ -302,7 +312,7 @@ function installDictation(host: Bridge, getTarget: GetTarget) {
       stop() {
         if (!session.ended && timeout === undefined) {
           session.stopping()
-          host.postMessage({action: 'stop', session: id}).catch(() =>
+          app.postMessage({action: 'stop', session: id}).catch(() =>
             session.finish('Couldn’t finish dictation. Check the last phrase.'))
         }
         return finished
@@ -326,7 +336,7 @@ function installDictation(host: Bridge, getTarget: GetTarget) {
     editor.setReadOnly(true)
     button(true)
     status.textContent = 'Preparing dictation…'
-    host.postMessage({action: 'start', session: id}).catch(error => {
+    app.postMessage({action: 'start', session: id}).catch(error => {
       session.finish(error instanceof Error ? error.message : 'Couldn’t start dictation.')
     })
   }
@@ -363,7 +373,7 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
   // An iPhone or iPad keyboard has its own setting for smart quotes.
   if (!handler) useQuotes({on: true})
   if (!bridge) return
-  const host = bridge
+  const app = bridge
   window.addEventListener('focus', () => refreshSettings?.())
   window.addEventListener('wordhoard-native', event => {
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
@@ -373,6 +383,6 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
     if (isRecord(detail) && detail.kind === 'quotes') settings().catch(() => {})
     if (isRecord(detail) && (detail.kind === 'reminders' || detail.kind === 'updates')) refreshSettings?.()
   })
-  settings().then(prefs => { if (prefs.dictation) installDictation(host, getTarget) })
-    .catch(() => tell('Couldn’t load Mac settings.'))
+  settings().then(prefs => { if (prefs.dictation && host.can.dictation) installDictation(app, getTarget) })
+    .catch(() => tell(`Couldn’t load ${wording.settings}.`))
 }

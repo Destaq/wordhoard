@@ -11,6 +11,21 @@ struct Backups: Sendable {
         var message: String { "The \(item) is damaged. Wordhoard could not make a backup." }
     }
 
+    // No room for today's copy. The save itself may still fit, so go on with it.
+    struct Full: Error {
+        let warning = "There isn't enough space for today's automatic backup. Your writing is still saved. Free up some space on this device."
+    }
+
+    static func outOfSpace(_ error: any Error) -> Bool {
+        var next: NSError? = error as NSError
+        while let error = next {
+            if error.domain == NSPOSIXErrorDomain, [ENOSPC, EDQUOT, EFBIG].contains(Int32(error.code)) { return true }
+            if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteOutOfSpaceError { return true }
+            next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     static func checked<T>(_ item: String, _ read: () throws -> T) throws -> T {
         do { return try read() }
         catch { throw Damage(item: item) }
@@ -194,11 +209,8 @@ struct Backups: Sendable {
         guard renamex_np(url.path, aside.path, UInt32(RENAME_EXCL)) == 0 else { throw JournalError.database }
     }
 
-    // The calendar can run backwards. Protect today's snapshot independently
-    // and retain at least one verified older copy, even among damaged files.
-    private func rotate(_ folder: URL, keeping: Set<String>) throws -> String? {
-        let names = try DataFolder.backupFiles(folder).filter { !keeping.contains($0) }
-        guard names.count > 13 else { return nil }
+    // Oldest first.
+    private func copies(_ folder: URL, _ names: [String]) throws -> [(url: URL, info: stat, sequence: Int)] {
         var copies: [(url: URL, info: stat, sequence: Int)] = []
         for name in names {
             let url = folder.appending(component: name)
@@ -213,6 +225,33 @@ struct Backups: Sendable {
             let a = $0.info.st_mtimespec, b = $1.info.st_mtimespec
             return (a.tv_sec, a.tv_nsec, $0.url.path) < (b.tv_sec, b.tv_nsec, $1.url.path)
         }
+        return copies
+    }
+
+    private static func available(_ folder: URL) -> Int? {
+        var volume = statfs()
+        guard statfs(folder.path, &volume) == 0 else { return nil }
+        return Int(clamping: volume.f_bavail) * Int(volume.f_bsize)
+    }
+
+    // Make room for today's copy with the oldest ones, but keep a week of them
+    // and never delete the last that can be read. Today's copy will be about as
+    // large as the newest, so delete nothing when that still wouldn't fit.
+    private func removeOldest(_ folder: URL, keeping: Set<String>) throws -> Bool {
+        let all = try copies(folder, DataFolder.backupFiles(folder).filter { !keeping.contains($0) })
+        let room = all.dropLast(7).prefix(2).reduce(Self.available(folder) ?? 0) { $0 + Int($1.info.st_size) }
+        guard let newest = all.last, room >= Self.reserve + Int(newest.info.st_size),
+              let oldest = try all.dropLast(7).first(where: { try valid($0.url, $0.info) }),
+              try all.suffix(7).contains(where: { try valid($0.url, $0.info) }) else { return false }
+        return unlink(oldest.url.path) == 0
+    }
+
+    // The calendar can run backwards. Protect today's snapshot independently
+    // and retain at least one verified older copy, even among damaged files.
+    private func rotate(_ folder: URL, keeping: Set<String>) throws -> String? {
+        let names = try DataFolder.backupFiles(folder).filter { !keeping.contains($0) }
+        guard names.count > 13 else { return nil }
+        var copies = try copies(folder, names)
         var warning: String?
         func usable(_ url: URL, _ file: stat) throws -> Bool {
             if try valid(url, file) { return true }
@@ -268,10 +307,36 @@ struct Backups: Sendable {
         if !again, let last = failed.withLock({ $0 }), last.day == day, last.retry > .now { throw last.error }
         guard try db.scalar("SELECT 1 FROM entries UNION ALL SELECT 1 FROM projects UNION ALL SELECT 1 FROM day_drafts LIMIT 1") != nil
         else { return nil }
-        guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { throw JournalError.database }
+        var removed = 0
+        while true {
+            do {
+                return try copy(db, to: target, prior, protected.union([name]), day, settings)
+            } catch where Self.outOfSpace(error) {
+                if removed < 2, try removeOldest(folder, keeping: protected.union([name])) {
+                    removed += 1
+                    continue
+                }
+                failed.withLock { $0 = (day, .now + .seconds(60), Full()) }
+                throw Full()
+            }
+        }
+    }
+
+    // A copy that takes the last of the space would leave none for the save.
+    private static let reserve = 32 * 1024 * 1024
+
+    private static func systemError() -> any Error {
+        let error = POSIXError(.init(rawValue: errno) ?? .EIO)
+        return outOfSpace(error) ? error : JournalError.database
+    }
+
+    private func copy(_ db: SQLite, to target: URL, _ prior: stat?, _ keeping: Set<String>, _ day: String,
+                      _ settings: () throws -> String) throws -> String? {
+        let folder = target.deletingLastPathComponent()
+        guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { throw Self.systemError() }
         let temporary = folder.appending(component: UUID().uuidString)
         let fd = open(temporary.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { throw JournalError.database }
+        guard fd >= 0 else { throw Self.systemError() }
         defer { unlink(temporary.path) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         let expected: SHA256.Digest
@@ -289,12 +354,13 @@ struct Backups: Sendable {
         var actual = SHA256()
         while let block = try file.read(upToCount: 1024 * 1024), !block.isEmpty { actual.update(data: block) }
         guard actual.finalize() == expected else { throw Damage(item: "automatic backup") }
+        if let left = Self.available(folder), left < Self.reserve { throw POSIXError(.ENOSPC) }
         try file.close()
         if prior != nil { try setAside(target) }
         guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0,
               let info = try DataFolder.info(target) else { throw JournalError.database }
         remember(info)
-        let warning = try rotate(folder, keeping: protected.union([name]))
+        let warning = try rotate(folder, keeping: keeping)
         return prior == nil ? warning : "Wordhoard found a problem with today's automatic backup. It kept the damaged file and made a new copy."
     }
 }

@@ -1,3 +1,4 @@
+import { asTyped } from './glass.ts'
 import { hasEntry, plural } from './journal.ts'
 import { libraryIndex, searchYear, type SearchDocument, type SearchResult, type Snippet } from './search.ts'
 import { projectIcon } from './project-look.ts'
@@ -23,8 +24,9 @@ function documents({entries, projects, chapterName}: Library) {
   }
   for (const project of projects.values()) for (const chapter of project.chapters) {
     const {id, archived, updatedAt} = project
+    const name = chapterName(project, chapter)
     docs.push({id, archived, updatedAt, chapter:chapter.id, text:chapter.text,
-      title:project.title + ' · ' + chapterName(project, chapter)})
+      title:name === project.title ? name : project.title + ' · ' + name})
   }
   return docs
 }
@@ -59,7 +61,7 @@ export function mountSearch(root: HTMLElement, browse: HTMLElement, library: Lib
   if (library.search?.year) years.add(library.search.year)
   root.innerHTML = `<div class="find-row">
     <label class="search">${icon('search')}<input id="find" type="search" aria-label="Search library"
-      aria-describedby="search-help" autocomplete="off" maxlength="4096" placeholder="Search all writing"></label>
+      aria-describedby="search-help" autocomplete="off" maxlength="4096" placeholder="Search all writing"${asTyped}></label>
     <div class="library-filters">
       <select id="search-scope" aria-label="Search in"><option value="">All writing</option>
         <option value="journal">Journal</option><option value="manuscripts">Manuscripts</option></select>

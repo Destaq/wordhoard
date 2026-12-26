@@ -209,6 +209,24 @@ test('the caret is still followed when the whole window loses focus', t => {
   assert.equal(editor.selectionStart, 3)
 })
 
+test('chapters are not filled in under a finger, or while the page still glides', async t => {
+  const {page, show} = setup(t, ['One.', 'Two.', 'Three.', 'Four.', 'Five.', 'Six.', 'Seven.'])
+  const touch = (type: string, touches: number) =>
+    window.dispatchEvent(Object.assign(new window.Event(type), {touches:{length:touches}}))
+  const filled = () => copies(page.root).filter(text => text?.trim()).length
+  touch('touchstart', 1)
+  show(0)
+  const before = filled()
+  assert.ok(before < 6)
+  await wait()
+  assert.equal(filled(), before)
+  touch('touchend', 0)
+  await wait()
+  assert.equal(filled(), before)
+  await new Promise(resolve => setTimeout(resolve, 400))
+  assert.equal(filled(), 6)
+})
+
 test('the mark for scene breaks belongs to the page, and a script has none', t => {
   const {page, project, show} = setup(t, ['One.\n\n***\n\nTwo.', '---'])
   show(0)

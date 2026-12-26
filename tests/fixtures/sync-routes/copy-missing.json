@@ -1,0 +1,12 @@
+{
+  "reply": {
+    "body": {
+      "error": "Not found."
+    },
+    "status": 404
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/sync/copies/4a7b315f-70de-4b87-912d-000000000099"
+  }
+}

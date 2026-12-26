@@ -78,7 +78,7 @@ test('a common word counts every match, draws rows as needed and reopens where i
   await wait()
   assert.equal(node('#all-count').textContent, '800 matches in 20 scenes')
   assert.equal(document.querySelectorAll('[data-hit]').length, 60)
-  assert.equal(document.querySelector('#all-results b'), null)
+  assert.ok(!document.querySelector('#all-results b'))
   for (let i = 0; i < 9; i++) press('PageDown')
   assert.equal(node('#all-results [aria-selected=true]').id, 'hit-90')
   assert.equal(field.getAttribute('aria-activedescendant'), 'hit-90')

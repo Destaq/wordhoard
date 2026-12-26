@@ -29,12 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         Quotes.shared.takeOver()
         native.reminders.launch()
-        forgetSpotify()
+        if SyncBuild.trial == nil { forgetSpotify() }
         startup = Task {
             do {
                 let service = try await Task.detached {
                     let root = try WebService.assets()
-                    return try WebService(publicRoot: root, openImmediately: false)
+                    return try WebService(publicRoot: root, openImmediately: false, syncs: SyncBuild.place != nil)
                 }.value
                 try Task.checkCancellation()
                 appURL = try await loopback.selectTransport(for: service, selfTest: false).url
@@ -42,6 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 updater.backup = { try service.journal.copy(before: $0.description) }
                 native.updater = updater
                 webView = makeWebView(service: service, url: appURL, offscreen: false)
+                if service.syncs {
+                    webView.configuration.userContentController.addUserScript(
+                        WKUserScript(source: SyncBuild.macDescription, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                    native.sync = SyncRunner(service, page: .init(merge: { [native] in await native.merge() }, send: { [native] in native.send($0) }))
+                }
                 installMenus()
                 configureWindow()
                 let lock = PrivacyLock(window: window, webView: webView,
@@ -57,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 loopback.stop()
                 guard !Task.isCancelled else { return }
                 let alert = NSAlert()
-                alert.messageText = "Wordhoard couldn’t start"
+                alert.messageText = "\(SyncBuild.name) couldn’t start"
                 alert.informativeText = error.localizedDescription
                 alert.addButton(withTitle: "Quit")
                 alert.runModal()
@@ -77,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func configureWindow() {
         window.delegate = self
-        window.title = "Wordhoard"
+        window.title = SyncBuild.name
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.collectionBehavior = .fullScreenPrimary
@@ -160,7 +165,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if quitting {
             quitting = false
             if !saved { updater.quitCancelled() }
-            NSApp.reply(toApplicationShouldTerminate: saved)
+            Task {
+                // The save is safe. This only sends it to the other devices.
+                // Nothing can be typed any more once the window is gone.
+                if saved, let sync = native.sync {
+                    window.orderOut(nil)
+                    await sync.finish()
+                }
+                NSApp.reply(toApplicationShouldTerminate: saved)
+            }
         } else if saved, privacy?.isCovered != true {
             webView.reload()
         } else if !saved {
@@ -170,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             alert.beginSheetModal(for: window)
         }
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) { native.sync?.returned() }
+    func applicationDidResignActive(_ notification: Notification) { if let sync = native.sync { Task { await sync.left() } } }
 
     private static func confirmQuit() -> Bool {
         let alert = NSAlert()

@@ -37,7 +37,7 @@ test('journal months, totals and streaks include manuscript days and retained go
   assert.match(progress(entries,today,true), /<strong>2-day streak<\/strong> · Day 4/)
   entries.set(today, day(today))
   assert.match(progress(entries,today,true), /<strong>Day 4<\/strong> · 1-day streak/)
-  assert.match(progress(entries,'2026-03-04',true), /<strong>Day 4<\/strong> · 0-day streak/)
+  assert.match(progress(entries,'2026-03-04',true), /<strong>Day 4<\/strong> · 2 days this month/)
 })
 
 test('startup reuses historical counts and keeps live edits and newly imported days current', async () => {

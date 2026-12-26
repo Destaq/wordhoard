@@ -2,189 +2,59 @@
 // ---------------------------------------------------------------------------
 // nlp-wordlists.ts — Static word-lists used by the NLP analysis engine
 // ---------------------------------------------------------------------------
-/** NLTK English stop-words (179 words). */
+// Words that hold a sentence together and say little about its subject. This
+// list was written for Wordhoard from the closed word classes of English
+// grammar, one class at a time. It isn't copied from a published stop list.
+// The tokenizer lowercases words and folds curly apostrophes to straight ones.
+const list = (text: string) => text.trim().split(/\s+/);
 export const STOPWORDS = new Set([
-    "i",
-    "me",
-    "my",
-    "myself",
-    "we",
-    "our",
-    "ours",
-    "ourselves",
-    "you",
-    "you're",
-    "you've",
-    "you'll",
-    "you'd",
-    "your",
-    "yours",
-    "yourself",
-    "yourselves",
-    "he",
-    "him",
-    "his",
-    "himself",
-    "she",
-    "she's",
-    "her",
-    "hers",
-    "herself",
-    "it",
-    "it's",
-    "its",
-    "itself",
-    "they",
-    "them",
-    "their",
-    "theirs",
-    "themselves",
-    "what",
-    "which",
-    "who",
-    "whom",
-    "this",
-    "that",
-    "that'll",
-    "these",
-    "those",
-    "am",
-    "is",
-    "are",
-    "was",
-    "were",
-    "be",
-    "been",
-    "being",
-    "have",
-    "has",
-    "had",
-    "having",
-    "do",
-    "does",
-    "did",
-    "doing",
-    "a",
-    "an",
-    "the",
-    "and",
-    "but",
-    "if",
-    "or",
-    "because",
-    "as",
-    "until",
-    "while",
-    "of",
-    "at",
-    "by",
-    "for",
-    "with",
-    "about",
-    "against",
-    "between",
-    "into",
-    "through",
-    "during",
-    "before",
-    "after",
-    "above",
-    "below",
-    "to",
-    "from",
-    "up",
-    "down",
-    "in",
-    "out",
-    "on",
-    "off",
-    "over",
-    "under",
-    "again",
-    "further",
-    "then",
-    "once",
-    "here",
-    "there",
-    "when",
-    "where",
-    "why",
-    "how",
-    "all",
-    "any",
-    "both",
-    "each",
-    "few",
-    "more",
-    "most",
-    "other",
-    "some",
-    "such",
-    "no",
-    "nor",
-    "not",
-    "only",
-    "own",
-    "same",
-    "so",
-    "than",
-    "too",
-    "very",
-    "s",
-    "t",
-    "can",
-    "will",
-    "just",
-    "don",
-    "don't",
-    "should",
-    "should've",
-    "now",
-    // NLTK contracted / negation forms (52 additional words to reach 179)
-    "d",
-    "ll",
-    "m",
-    "o",
-    "re",
-    "ve",
-    "y",
-    "ain",
-    "aren",
-    "aren't",
-    "couldn",
-    "couldn't",
-    "didn",
-    "didn't",
-    "doesn",
-    "doesn't",
-    "don't",
-    "hadn",
-    "hadn't",
-    "hasn",
-    "hasn't",
-    "haven",
-    "haven't",
-    "isn",
-    "isn't",
-    "ma",
-    "mightn",
-    "mightn't",
-    "mustn",
-    "mustn't",
-    "needn",
-    "needn't",
-    "shan",
-    "shan't",
-    "shouldn",
-    "shouldn't",
-    "wasn",
-    "wasn't",
-    "weren",
-    "weren't",
-    "won",
-    "won't",
-    "wouldn",
-    "wouldn't",
+    // Articles, demonstratives and other determiners
+    ...list(`
+        a an the this that these those
+        all any both each either every few less many more most much neither no
+        other another own same several some such
+    `),
+    // Personal, possessive and reflexive pronouns
+    ...list(`
+        i me my mine myself
+        we us our ours ourselves
+        you your yours yourself yourselves
+        he him his himself she her hers herself
+        it its itself they them their theirs themselves
+    `),
+    // Question words and relative pronouns
+    ...list("who whom whose which what when where why how"),
+    // Prepositions, and the adverbs that share their form
+    ...list(`
+        about above across after against along among around at before behind below
+        between by down during for from in into near of off on onto out over since
+        through to toward towards under until up upon with within without
+    `),
+    // Conjunctions
+    ...list("and but or nor so yet if because although though unless while whereas whether than as"),
+    // Auxiliary and modal verbs
+    ...list(`
+        am is are was were be been being
+        have has had having do does did doing done
+        can cannot could may might must shall should will would
+    `),
+    // Adverbs of place, time and degree that act like grammar words
+    ...list("not only very too just also here there then now again once"),
+    // Auxiliaries joined to not
+    ...list(`
+        aren't isn't wasn't weren't ain't haven't hasn't hadn't don't doesn't didn't
+        can't couldn't mayn't mightn't mustn't needn't shan't shouldn't won't wouldn't
+    `),
+    // Auxiliaries joined to the word before them
+    ...list(`
+        i'm i've i'll i'd we're we've we'll we'd you're you've you'll you'd
+        he's he'll he'd she's she'll she'd it's it'll it'd they're they've they'll they'd
+        that's that'll that'd there's there'll there'd here's
+        who's who'll who'd what's what'll where's when's how's let's
+        could've should've would've might've must've
+    `),
+    // What is left of a contraction when a tokenizer splits at the apostrophe
+    ...list("s t d m ll re ve"),
 ]);
 // ---------------------------------------------------------------------------
 // Sensory word lists

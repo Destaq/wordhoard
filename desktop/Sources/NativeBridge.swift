@@ -1,71 +1,6 @@
 import AppKit
 import WebKit
 
-// WKScriptMessage numbers are NSNumbers, including booleans and integral doubles.
-enum NativeRequest: Equatable {
-    case settings, print, checkUpdates, installUpdate
-    case updates(Bool)
-    case reminders(Bool, Int, Bool)
-    case lock(Bool, Int)
-    case progress(String, Int, Int, Int, Bool, Bool)
-    case start(String), stop(String)
-    case spelling([String])
-    case misspelling(String, NSRange)
-    case closeness(String, [String])
-
-    init?(_ body: Any) {
-        guard let data = body as? [String: Any], let action = data["action"] as? String else { return nil }
-        func flag(_ name: String) -> Bool? {
-            guard let n = data[name] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
-            return n.boolValue
-        }
-        func integer(_ name: String, _ range: ClosedRange<Int>) -> Int? {
-            guard let n = data[name] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
-                  let i = n as? Int, range.contains(i) else { return nil }
-            return i
-        }
-        switch action {
-        case "settings": self = .settings
-        case "print": self = .print
-        case "check-updates": self = .checkUpdates
-        case "install-update": self = .installUpdate
-        case "updates":
-            guard let on = flag("automatic") else { return nil }
-            self = .updates(on)
-        case "reminders":
-            guard let on = flag("reminder"), let minutes = integer("minutes", 0...1439),
-                  let nudge = flag("nudge") else { return nil }
-            self = .reminders(on, minutes, nudge)
-        case "lock":
-            guard let on = flag("lock"), let delay = integer("delay", 0...60),
-                  LockSession.delays.contains(delay) else { return nil }
-            self = .lock(on, delay)
-        case "progress":
-            guard let day = try? Journal.day(data["day"]), let words = integer("words", 0...20_000_000),
-                  let goal = integer("goal", 1...100_000), let streak = integer("streak", 0...3),
-                  let met = flag("met"), let wrote = flag("wrote") else { return nil }
-            self = .progress(day, words, goal, streak, met, wrote)
-        case "start", "stop":
-            guard let id = data["session"] as? String, UUID(uuidString: id) != nil else { return nil }
-            self = action == "start" ? .start(id) : .stop(id)
-        case "spelling":
-            guard let texts = data["texts"] as? [String], texts.count <= 200,
-                  texts.allSatisfy({ $0.utf16.count <= 4000 }) else { return nil }
-            self = .spelling(texts)
-        case "misspelling":
-            guard let text = data["text"] as? String, let at = integer("at", 0...4000),
-                  let length = integer("length", 0...4000) else { return nil }
-            self = .misspelling(text, NSRange(location: at, length: length))
-        case "closeness":
-            guard let text = data["text"] as? String, text.utf16.count <= 100,
-                  let words = data["words"] as? [String], words.count <= 20_000,
-                  words.allSatisfy({ $0.utf16.count <= 100 }) else { return nil }
-            self = .closeness(text, words)
-        default: return nil
-        }
-    }
-}
-
 @MainActor
 final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private weak var view: WKWebView?
@@ -78,6 +13,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     var updater: Updater? {
         didSet { updater?.changed = { [weak self] in self?.send(["kind": "updates"]) } }
     }
+    // Only in a build with iCloud.
+    var sync: SyncRunner?
     private var pendingToday = false
     lazy var reminders = Reminders(scheduleChanged: { [weak self] in
         self?.send(["kind": "reminders"])
@@ -96,7 +33,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         view.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "wordhoard")
     }
 
-    private func send(_ detail: [String: String]) {
+    // One try. "busy" if the page has to finish something first.
+    func merge() async -> String? {
+        guard editorReady, let view else { return nil }
+        return try? await view.callAsyncJavaScript("return await window.wordhoard?.merge?.() ?? null", arguments: [:], in: nil, contentWorld: .page) as? String
+    }
+
+    func send(_ detail: [String: String]) {
         view?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('wordhoard-native', {detail}))",
                                   arguments: ["detail": detail], in: nil, in: .page, completionHandler: nil)
     }
@@ -213,7 +156,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
 
         switch request {
-        case .lock, .reminders, .start, .print, .updates, .checkUpdates, .installUpdate:
+        case .lock, .reminders, .start, .print, .updates, .checkUpdates, .installUpdate, .sync:
             guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
         default: break
         }
@@ -225,7 +168,14 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             // setupNative asks for settings after installing flush and
             // before the first document becomes editable.
             editorReady = true
+            sync?.pageOpened()
             Task { settings(await reminders.settings()) }
+        case .sync(let action, let choice):
+            guard let sync else { return replyHandler(nil, "Not available on this Mac.") }
+            Task {
+                if action == "showCopy", let copy = await sync.copy() { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+                replyHandler(await sync.perform(action, choice), nil)
+            }
         case .updates(let on):
             updater?.automatic = on
             Task { settings(await reminders.settings()) }

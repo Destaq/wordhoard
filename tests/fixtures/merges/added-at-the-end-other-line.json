@@ -1,0 +1,8 @@
+{
+  "about": "The added end went to a line that has nothing to do with it.",
+  "base": "She waited at the station until dark.\nThe lamp went out.",
+  "cloud": "Mara waited at the station until dark.\nThe lamp went out.",
+  "local": "She waited at the station until dark. Nobody came.\nThe lamp went out.",
+  "result": "Mara waited at the station until dark.\nThe lamp went out. Nobody came.",
+  "ok": false
+}

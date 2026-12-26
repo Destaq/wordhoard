@@ -148,6 +148,64 @@ export function combined(docs:Document[]){
   return out.finish(docs.map(c=>c.text).join(''))
 }
 
+/** Part of a document with the origin of every letter in it. */
+export function sliceDocument(doc:Document,start:number,end:number){
+  const out=new Builder()
+  out.copy(tracked(doc),start,end)
+  return out.finish(doc.text.slice(start,end))
+}
+
+/** How many letters in this range still have an address of their own. */
+export function addressedLetters(doc:Document,start:number,end:number){
+  if(!doc.ids || !Array.isArray(doc.origins))return 0
+  let total=0
+  for(let i=indexAt(doc.origins,start);i<doc.origins.length;i++){
+    const run=doc.origins[i]
+    if(!run || run[0]>=end)break
+    if(run[3] && doc.ids[i])total+=Math.min(run[1],end)-Math.max(run[0],start)
+  }
+  return total
+}
+
+// Two devices can each keep a passage in a different place. The first copy,
+// in the order given, keeps its addresses, also within one document. Only the
+// insertions named are looked at. Returns what changed, by position.
+export function firstOwners(docs:readonly Document[],only?:ReadonlySet<string>){
+  const taken=new Map<string,[number,number][]>(),changed=new Map<number,Tracked>()
+  for(const [at,doc] of docs.entries()){
+    if(!doc.ids || !Array.isArray(doc.origins))continue
+    const source=tracked(doc)
+    let out:Builder|undefined
+    for(const [i,run] of source.origins.entries()){
+      const pair=source.ids?.[i]
+      const add=(from:number,to:number,free:boolean)=>{
+        if(from>=to)return
+        if(free)out?.copy(source,run[0]+from,run[0]+to)
+        else{
+          if(!out){out=new Builder();out.copy(source,0,run[0]+from)}
+          out.add(to-from,'pasted')
+        }
+      }
+      const length=run[1]-run[0]
+      if(!pair || only && !only.has(pair[0])){add(0,length,true);continue}
+      const [id,first]=pair,ranges=taken.get(id)??[]
+      let cursor=0
+      for(const [a,b] of ranges){
+        const from=Math.max(cursor,a-first),to=Math.min(length,b-first)
+        if(from>=to)continue
+        add(cursor,from,true)
+        add(from,to,false)
+        cursor=to
+      }
+      add(cursor,length,true)
+      ranges.push([first,first+length])
+      taken.set(id,ranges.sort(([a],[b])=>a-b))
+    }
+    if(out)changed.set(at,out.finish(doc.text))
+  }
+  return changed
+}
+
 // On oversized copies only, undated paste, import and legacy runs all
 // describe uncredited text. Builder also joins contiguous addresses and
 // reindexes both maps without moving any of the writer's characters.

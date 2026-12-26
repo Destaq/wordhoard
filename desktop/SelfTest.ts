@@ -28,6 +28,12 @@ async function runSelfTest(quick: boolean) {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
   }
 
+  // The iPhone and iPad app leaves out sounds and dictation, and says so. The
+  // Mac app sets no such value and runs every check.
+  const host: unknown = Reflect.get(window, 'wordhoardHost')
+  const can = isRecord(host) && isRecord(host.can) ? host.can : {}
+  const sounds = can.sounds !== false, dictation = can.dictation !== false
+
   async function worker(path: string, payload: unknown, verify: (data: Record<string, unknown>) => boolean, query?: string) {
     const task = new Worker(path, {type: 'module'})
     try {
@@ -158,20 +164,20 @@ async function runSelfTest(quick: boolean) {
         editor.dispatchEvent(new Event('input', {bubbles: true}))
         return await window.wordhoard.flush() && (await entries()).some(e => e.text === text)
       }),
-      check('media range', async () => {
+      !sounds || check('media range', async () => {
         const response = await fetch(piano, {headers: {Range: 'bytes=7-16'}})
         return response.status === 206 && !!response.headers.get('Content-Range')?.startsWith('bytes 7-16/') &&
           (await response.arrayBuffer()).byteLength === 10
       }),
       // Playback depends on the page being in a window, not on the transport, so
       // only the full self-test (which shows one) plays audio; launch never does.
-      quick || check('audio canplaythrough', async () => {
+      quick || !sounds || check('audio canplaythrough', async () => {
         const ready = once(audio, 'canplaythrough')
         audio.src = piano
         await Promise.all([ready, audio.play()])
         return audio.duration > 300
       }),
-      check('decodeAudioData', async () => {
+      !sounds || check('decodeAudioData', async () => {
         const ctx = new AudioContext()
         try {
           const response = await fetch('/sounds/rain-1.mp3')
@@ -215,7 +221,7 @@ async function runSelfTest(quick: boolean) {
       editor.undo()
       return editor.value === before && await window.wordhoard?.flush() === true
     })
-    if (!quick) await check('zoomed dictation preview', async () => {
+    if (!quick && dictation) await check('zoomed dictation preview', async () => {
       const editor = document.querySelector<HTMLElement & {value: string, setSelectionRange(a: number, b: number): void}>('#editor')
       const mic = document.querySelector<HTMLButtonElement>('#dictate')
       const preview = document.querySelector<HTMLElement>('#dictation-preview'), dock = document.querySelector('#dock')
@@ -294,7 +300,7 @@ async function runSelfTest(quick: boolean) {
         editor.value = original
       }
     })
-    if (!quick) await check('audio seek 300s', async () => {
+    if (!quick && sounds) await check('audio seek 300s', async () => {
       if (!(audio.duration > 300)) return 'No playable six-minute track'
       audio.pause()
       const sought = once(audio, 'seeked')

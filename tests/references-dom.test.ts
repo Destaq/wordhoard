@@ -315,7 +315,7 @@ test('removing a definition from a bullet keeps the nested list out of code', ()
   const excerpt = roundTrip('* [^unused]: Secret.\n    3. First')
   const article = read(excerpt)
   assert.doesNotMatch(excerpt, /Secret|unused/)
-  assert.equal(article.querySelector('hr, code'), null)
+  assert.ok(!article.querySelector('hr, code'))
   assert.equal(article.querySelector('ul ol li')?.textContent.trim(), 'First')
 })
 
@@ -334,7 +334,7 @@ test('an emptied list marker after prose keeps the paragraph and the following l
   }
   const tight = read(roundTrip('- Our plan\n- [^unused]: Secret.\n    [Map](https://example.org/road)'))
   assert.equal(tight.querySelectorAll('ul > li').length, 2)
-  assert.equal(tight.querySelector('li p'), null)
+  assert.ok(!tight.querySelector('li p'))
   const quote = '> Our plan\n- [^unused]: Secret.\n    Map'
   assert.equal(roundTrip(quote), '> Our plan\n- \n    Map')
   const notes = roundTrip('Our plan[^a]\n[^a]: Kept.\n- [^unused]: Secret.\n    Map')
@@ -344,7 +344,7 @@ test('an emptied list marker after prose keeps the paragraph and the following l
 test('removing a note keeps tight parent and sibling bullets in the same lists', () => {
   const map = '[Map](https://example.org/road)'
   const nested = read(roundTrip('- Plan\n  * [^unused]: Secret.\n      ' + map))
-  assert.equal(nested.querySelector('li p'), null)
+  assert.ok(!nested.querySelector('li p'))
   assert.equal(nested.querySelector('li > ul > li > a')?.textContent, 'Map')
   const siblings = read(roundTrip('Our plan\n* Start\n* [^unused]: Secret.\n    ' + map + '\n* End'))
   assert.deepEqual(Array.from(siblings.children, el => el.localName), ['p', 'ul'])
@@ -357,7 +357,7 @@ test('removing consecutive definitions keeps the following link inside the bulle
     const excerpt = roundTrip(text)
     assert.doesNotMatch(excerpt, /Secret|Draft/)
     const article = read(excerpt)
-    assert.equal(article.querySelector('code'), null)
+    assert.ok(!article.querySelector('code'))
     assert.equal(article.querySelector<HTMLAnchorElement>('ul > li > a')?.href, 'https://example.org/road')
   }
 })
@@ -382,7 +382,7 @@ test('an ordered continuation keeps literal checkbox text and its spacing after 
   for (const line of ['[x] Map', '  Map']) {
     const excerpt = roundTrip('01) [^unused]: Secret.\n' + line + '\n02) End')
     const article = read(excerpt)
-    assert.equal(article.querySelector('input'), null)
+    assert.ok(!article.querySelector('input'))
     assert.equal(article.querySelector('li')?.textContent, '01) ' + line)
   }
 })

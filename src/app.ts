@@ -1,11 +1,17 @@
 import { loading as loadingScreen } from './loading.ts';
 import { isRecord,projectLook } from './types.ts';
 import type { Chapter, DatedChapter, EditSelection, EntriesResponse, Entry, ImportRequest, ImportResponse, Project, ProjectsResponse, Version } from './types.ts';
-import type { Pending } from './store.ts';
+import type { Pending,Recovery } from './store.ts';
 import type { Editor, EchoSelection } from './editor.ts';
-import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,dismiss,recovery as recoveryScreen,showRecovery,say,tell,download,remember,read,weekdays,startOfWeek } from './ui.ts';
-import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,chapterSize,projectSize,prepareManuscript,plural,number,recordEdit,recordManuscriptEdit,replaceChapters,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,done,hasEntry,placeholder,closeDay,beginEdit,holdingProgress,settleProgress } from './journal.ts';
-import { api,journalHeaders,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,earned,goal,entryFor,setGoal,finishDay,endWritingDay,canMark,mark,stage,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,drafts,unsaved,badgeDrafts } from './store.ts';
+import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,dismiss,recovery as recoveryScreen,showRecovery,say,tell,download,remember,read,whenSaved,weekdays,startOfWeek } from './ui.ts';
+import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,chapterSize,projectSize,prepareManuscript,plural,number,recordEdit,recordManuscriptEdit,replaceChapters,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,done,hasEntry,placeholder,closeDay,beginEdit,holdingProgress,settleProgress,writingToday,calendarLabel,shift } from './journal.ts';
+import { journalDevice,readHost,saves,tellHost,wording } from './host.ts';
+import { asTyped,glass,setCorrections,typing } from './glass.ts';
+import { heldText } from './held-text.ts';
+import { isCommand,reportState,runCommand,watchKeyboard } from './commands.ts';
+import { differences,draftView } from './unsaved.ts';
+import { unreadable } from './recovery-files.ts';
+import { api,journalHeaders,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,earned,goal,entryFor,setGoal,finishDay,endWritingDay,canMark,mark,stage,keepPrevious,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,usedPart,drafts,findDraftFiles,keepDraftNow,keepComposed,keepHeld,keepLoose,unsaved,badgeDrafts,mergeUnderWay,pairsOf,choosePairs } from './store.ts';
 import { datedTexts } from './drafts.ts';
 import { chapterError,exportBackup,exportRecovery,exportText,previewImport,readWritingFile,recoveryError } from './transfer.ts';
 import { bookSource,chapterName,chapterTexts } from './manuscript.ts';
@@ -15,6 +21,7 @@ import { mountSearch,type SearchState } from './library-search.ts';
 import { searchText } from './search-text.ts';
 import { readerRange,paintMatch } from './highlight.ts';
 import { setupFocusRings } from './focus-ring.ts';
+import { acknowledgments } from './acknowledgments.ts';
 import { setupSelectionRows,splitRows } from './selection-rows.ts';
 import { canHighlight,setupSpelling } from './spelling.ts';
 import { setupOutline } from './outline.ts';
@@ -27,19 +34,23 @@ import { breakForm,projectIcon,readBreakForm } from './project-look.ts';
 import { quickSwitch,rememberDocument } from './switcher.ts';
 import { appleKeyboard,shortcutModifier } from './shortcuts.ts';
 import { browseJournal,cacheHistory,entryRows,onThisDay,progress } from './browse.ts';
-import { openFind,openPastFind,refreshPastFind,closeFind,findQuery,previewQuotes,previewReplacement,selectedProse,type Actions,type ReaderDraft } from './find.ts';
+import { openFind,openPastFind,refreshPastFind,closeFind,findEdge,findQuery,previewQuotes,previewReplacement,selectedProse,type Actions,type ReaderDraft } from './find.ts';
 import { openSearch } from './search-all.ts';
 import { collectionStats,renderBadges } from './badges.ts';
 import { watchBadges } from './celebrate.ts';
-import { earlierBadges,claimBadges } from './badge-records.ts';
-import { promptsPending,setupTools } from './tools.ts';
-import { macHost,nativeProgress,printPage,setupNative,showNativeSettings,stopDictation } from './native.ts';
+import { earlierBadges,claimBadges,knowBadges } from './badge-records.ts';
+import { promptsPending,setupTools,sprinting } from './tools.ts';
+import { dictating,macHost,nativeProgress,printPage,setupNative,showNativeSettings,stopDictation } from './native.ts';
 import { createEditor,installClipboard,selectEcho,sourceRange,speechEdit,splitMarkdown,formattingHelp,type History } from './editor.ts';
 import { markdown,readingPage,safeLink,headingTitle } from './markdown.ts';
 import {normalizeTyping,setOrigins} from './origins.ts';
 import { blocks,splitPoint } from './blocks.ts';
 import { bookPage } from './book-page.ts';
 import { bookDefinitions,chapterMarkdown } from './references.ts';
+import { afterMerge,merge,startSync,type PageSide } from './sync.ts';
+import { chosenText,samePlace,type Choice } from './sync-work.ts';
+import { chosen,drawLine,openWasDeleted,showSyncSettings,startSyncUI,syncAction,syncKeeps,syncSection,type Kept } from './sync-ui.ts';
+import type { Pair } from './records.ts';
 
 type Page = 'write' | 'library' | 'stats' | 'badges' | 'settings';
 type Destination = Page | 'today' | 'day' | 'project';
@@ -60,19 +71,20 @@ interface Options {
   rowLimit?: number
   scroll?: number
 }
+// replacement keeps the version from before in history and labels it there.
 // With still, the Library stays as it is after a save: same scroll position, same focus.
-interface Route { where: Destination, options: Options, replacement?: boolean, still?: boolean }
+interface Route { where: Destination, options: Options, replacement?: boolean, keepPrevious?: boolean, still?: boolean }
 interface Manuscript { readonly project: Project, readonly chapter: Chapter }
 interface Writer { editor: Editor, manuscript: Manuscript | null, entry: Entry }
 
-const desktop=location.protocol==='wordhoard:' || navigator.userAgent.endsWith(' Wordhoard');
+const host=readHost(), inApp=host.platform!=='web', ios=host.platform==='ios', phone=host.idiom==='phone';
 const main=$('#main'), dock=$('#dock'), root=document.documentElement;
 let initialized=false;
-const prefs={theme:'day',face:'serif',size:21,spacing:1.75,typewriter:true,count:true,spell:false};
+const prefs={theme:'day',face:'serif',size:21,spacing:1.75,typewriter:true,count:true,spell:false,...(ios && {autocorrect:glass.autocorrect})};
 function setPreference(key: string, value: unknown){
   if((key==='theme' || key==='face') && typeof value==='string')prefs[key]=value;
   if((key==='size' || key==='spacing') && typeof value==='number')prefs[key]=value;
-  if((key==='typewriter' || key==='count' || key==='spell') && typeof value==='boolean')prefs[key]=value;
+  if((key==='typewriter' || key==='count' || key==='spell' || ios && key==='autocorrect') && typeof value==='boolean')prefs[key]=value;
 }
 const style=read('style');
 if(isRecord(style))for(const [key,value] of Object.entries(style))setPreference(key,value);
@@ -80,7 +92,7 @@ const theme=read('theme',prefs.theme);
 if(['day','cream','night','auto'].includes(theme))prefs.theme=theme;
 const editor=()=>document.querySelector<Editor>('#editor');
 const input=(selector: string)=>$<HTMLInputElement>(selector);
-let today=iso(), date=today, month=today.slice(0,7), page: Page='write', previousInput=0, pinned='', focusMode=false;
+let today=writingToday(entries), date=today, month=today.slice(0,7), page: Page='write', previousInput=0, pinned='', focusMode=false;
 let active: Manuscript | null=null, managed: Project | undefined;
 let writer: Writer | undefined, finishing: Promise<boolean> | undefined;
 let flushBadges: ReturnType<typeof watchBadges> | undefined;
@@ -155,6 +167,12 @@ window.addEventListener('popstate',ev=>{
     if(route!==id)window.history.pushState({route},'');
   });
 });
+// Off on the Mac, where its own settings correct the writer's typing.
+function typingAids(ed: Editor){
+  ed.spellcheck=browserSpelling();
+  ed.setAttribute('autocorrect',prefs.autocorrect?'on':'off');
+  if(ios)for(const [name,value] of Object.entries(glass.attributes))ed.setAttribute(name,value);
+}
 // The Mac app marks misspelled words itself. Elsewhere the browser does.
 let spelling=macHost && canHighlight?setupSpelling(main,macHost,(range,text,y)=>{correctSpelling(range,text,y).catch(report);},()=>{
   spelling=undefined;
@@ -180,8 +198,10 @@ function applyStyle(){
   root.style.setProperty('--size',(prefs.size/16)+'rem');
   root.style.setProperty('--leading',String(prefs.spacing));
   spelling?.show(prefs.spell);
+  if(ios)setCorrections(!!prefs.autocorrect);
   const ed=editor();
-  if(ed)ed.spellcheck=browserSpelling();
+  if(ed && ios)typingAids(ed);
+  else if(ed)ed.spellcheck=browserSpelling();
   $('#wordcount').hidden=!prefs.count;
 }
 // Autosave runs at least every 2.8 seconds. Mention it only when a save is
@@ -199,14 +219,14 @@ let saveFailed=false;
 function saveAlert(failed: boolean){
   if(failed===saveFailed)return;
   saveFailed=failed;
-  $('#save-alert').textContent=failed?'Save failed. Press '+(appleKeyboard()?'Command':'Control')+' S to review.':'';
+  $('#save-alert').textContent=!failed?'':ios?'Save failed. Tap Save failed to review.':'Save failed. Press '+(appleKeyboard()?'Command':'Control')+' S to review.';
 }
 function status(){
   const issue=problem(),pending=dirty();
   if(issue || !pending)saveAlert(!!issue);
   if(!pending || issue)settled();
   else slowTimer??=setTimeout(()=>{slow=true;status();},slowSave);
-  const shown=issue?icon('history')+'Save failed · Review':slow?icon('clock-3')+'Saving…':icon('lock-keyhole')+(active?.project.revision||entries.get(date)?.revision?'Saved locally':'Private');
+  const shown=issue?icon('history')+'Save failed · Review':slow?icon('clock-3')+'Saving…':icon(ios?'check':'lock-keyhole')+(active?.project.revision||entries.get(date)?.revision?'Saved locally':'Private');
   if(shown===statusShown)return;
   statusShown=shown;
   $('#save').classList.toggle('error',!!issue);
@@ -248,12 +268,15 @@ window.addEventListener('savedrevision',()=>{
 window.addEventListener('backupwarning',event=>{
   if(!(event instanceof CustomEvent) || typeof event.detail!=='string')return;
   // Let the save finish its normal confirmation before showing the warning.
-  const message=event.detail, warn=()=>tell(message,10000);
-  setTimeout(()=>{
-    if(modal.open)modal.addEventListener('close',warn,{once:true});
-    else warn();
-  },0);
+  const message=event.detail;
+  setTimeout(()=>tellOutside(message,10000),0);
 });
+function whenClosed(run:()=>void){
+  if(modal.open)modal.addEventListener('close',run,{once:true});
+  else run();
+}
+// An open window covers the message at the foot of the page, so wait for it to close.
+const tellOutside=(message:string,delay?:number)=>whenClosed(()=>tell(message,delay));
 window.addEventListener('creditsettled',()=>{
   if(writing()){calendar();updateDays();updateCount();}
 });
@@ -262,15 +285,15 @@ window.addEventListener('goalupdated',()=>{
 });
 const changeStatus=()=>$('#change-status');
 const freshLink='Double-click Open Wordhoard.command for a fresh link.';
-const otherVersion=desktop?'A different version was saved on this Mac.':'Another tab saved a different version.';
+const otherVersion=inApp?'A different version was saved on '+journalDevice()+'.':'Another tab saved a different version.';
 function journalRecovery(retry:string,options=''){
   return recoveryScreen('This is a different journal',
-    dirty()?'Your draft is still here. Wordhoard won’t save it to the other journal.':'This tab belongs to another journal.',
+    dirty()?'Your draft is still here. Wordhoard won’t save it to the other journal.':ios?'This isn’t the journal you were writing in.':'This tab belongs to another journal.',
     retry,'Reopen the original journal and try again.',options);
 }
 function recovery(title:string,reason:string,retry:string,detail:string,options=''){
   if(differentJournal)return journalRecovery(retry,options);
-  return recoveryScreen(title,reason,retry,!desktop && expired?freshLink:detail,options);
+  return recoveryScreen(title,reason,retry,!inApp && expired?freshLink:detail,options);
 }
 let reviewId: number | undefined;
 function speechIssue(){
@@ -301,21 +324,28 @@ function saveIssue(){
     reviewId=dialogId;
   }
   const reason=conflict?otherVersion:!issue?'Your latest edits are still unsaved.':
-    desktop?'Wordhoard couldn’t write your latest changes to this Mac.':'This tab couldn’t send your latest edits to Wordhoard.';
+    inApp?'Wordhoard couldn’t write your latest changes to '+journalDevice()+'.':'This tab couldn’t send your latest edits to Wordhoard.';
   const detail=canReopen()?'If you open the saved version, your draft will stay in Settings until you discard it.':
     !issue?'After saving, try this change again.':
-    !desktop && issue instanceof SaveError && issue.status===403?freshLink:
-    rejected() || issue instanceof SaveError && issue.readOnly?issue.message:'Keep this '+(desktop?'window':'tab')+' open until your writing is saved.';
+    !inApp && issue instanceof SaveError && issue.status===403?freshLink:
+    rejected() || issue instanceof SaveError && issue.readOnly?issue.message:'Keep '+(ios?'Wordhoard':inApp?'this window':'this tab')+' open until your writing is saved.';
   const {hint,buttons}=draftDownloads();
   const held=unsaved()?.staged && heldWords().trim();
   showRecovery(recovery(issue?'Couldn’t save your writing':'Save your writing first',reason,'retry',
     detail+hint+(held?' The draft leaves out what you typed last: “'+held+'”':''),
     buttons+(canReopen()?btn('reload-version','Open saved version','','text-btn'):'')));
 }
-async function go(where: Destination,options: Options={},pop?: string){
+async function go(where: Destination,options: Options={},pop?: string,held=false){
   if(!initialized)return;
+  const original=writer;
+  if(!held){
+    // Words typed for a chapter that is still opening reach it before the page
+    // goes anywhere else. Only the writer's last choice goes ahead.
+    const wish=++choice, owner=dialogId;
+    while(settling)await settling;
+    if(wish!==choice || owner!==dialogId || (pop && pendingPop!==pop))return;
+  }
   if(pop){
-    const original=writer;
     while(operation){
       if(!await operation || pendingPop!==pop || modal.open)return;
     }
@@ -410,8 +440,9 @@ function typeHeld(now=false){
     else if(part)ed.insertText(part.replace(/\v/g,'\n'));
   }
 }
-const moveTo=(place: Options)=>holdKeys(()=>go('project',place));
+const moveTo=(place: Options)=>holdKeys(()=>go('project',place,undefined,true));
 async function holdKeys(run: ()=>Promise<unknown> | undefined){
+  if(glass.holdTyping)return holdTyping(run);
   // Someone already on the way out does not want another chapter.
   if(leaving)return editor()?.focus({preventScroll:true});
   moving++;
@@ -432,12 +463,86 @@ async function holdKeys(run: ()=>Promise<unknown> | undefined){
     }
   }
 }
-function updateDay(day=iso()){
+// A phone keyboard sends no useful keydown and closes when nothing has focus.
+const held=heldText(text=>keepHeld(text,date,active?chapterName(active.project,active.chapter):''));
+let holding=0, choice=0;
+// Every chapter change under way, until its words have been placed.
+let settling: Promise<unknown> | undefined;
+function holdTyping(run: ()=>Promise<unknown> | undefined){
+  // Words typed for the chapter chosen before this one have to reach it first.
+  const divided=holding>0 && (held.waiting || held.divided), before=divided?settling:undefined;
+  if(divided)held.cut();
+  holding++;
+  choice++;
+  held.hold();
+  async function move(){
+    if(before)await before;
+    try{await run();}
+    finally{
+      holding--;
+      // Someone else's move is still running and will place the words.
+      if(!holding || held.divided)await placeHeld(!holding);
+    }
+  }
+  const job=move();
+  const all=Promise.allSettled([settling,job]).then(()=>{if(settling===all)settling=undefined;});
+  settling=all;
+  return job;
+}
+// The words on their way belong to no editor yet, and the one in the page is
+// about to close.
+const changingChapter=()=>holding>0 || !held.empty;
+// After a failed save this is still the old chapter, which keeps the words.
+async function placeHeld(focus: boolean){
+  const text=await held.take(), source=writer, ed=source?.editor;
+  // More may have been chosen while the last word was being finished.
+  if(focus && !holding && ed && !modal.open)ed.focus({preventScroll:true});
+  let left=text;
+  for(const part of text.split(/(\n)/)){
+    if(!part)continue;
+    if(!source || !ed || ed.readOnly || locked() || !currentWriter(source) || !canEdit(source))break;
+    const before=ed.value;
+    if(part==='\n')ed.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertParagraph',bubbles:true,cancelable:true}));
+    else ed.insertText(part);
+    if(ed.value===before)break;
+    left=left.slice(part.length);
+  }
+  // Only let go of a word once another draft holds it.
+  if(text.length>left.length)keepDraftNow();
+  if(left.trim()){
+    keepLoose(left,date,active?chapterName(active.project,active.chapter):'');
+    showUnsaved();
+  }
+  held.placed();
+  // With no editor to go to, a focused hidden field would swallow typing.
+  const field=document.activeElement;
+  if(!holding && field instanceof HTMLElement && field.id==='held-text')field.blur();
+}
+// Clearing a page mid-draft can't send the writer to another day. Keep the
+// open page after flying west even while it has no words.
+function currentDay(){
+  if(today===shift(iso(),1) && entries.get(today)?.startedAt!=null)return today;
+  return writingToday(entries);
+}
+function updateDay(day=currentDay()){
   if(day===today)return;
-  const previous=entries.get(today);
-  if(previous)void finishDay(previous).catch(report);
-  for(const project of projects.values())closeDay(project,day);
+  // Only earlier days close here. A page from a clock set ahead stays open
+  // until a manuscript holding its words is edited. Then closeDay() and the
+  // store both close it, so the book keeps those words.
+  if(today<day){
+    const previous=entries.get(today);
+    if(previous)void finishDay(previous).then(()=>{if(host.can.sync && page==='write'){calendar();updateDays();}}).catch(report);
+    for(const project of projects.values())closeDay(project,day);
+  }
   today=day;
+}
+const monthName=calendarLabel('en-US',{month:'long'});
+const weekday=calendarLabel('en-US',{weekday:'long'}), dayMonth=calendarLabel('en-GB',{day:'numeric',month:'long'});
+function showHeldDay(){
+  document.querySelector('#held-day')?.remove();
+  if(active || page!=='write' || date!==today || today<=iso())return;
+  document.querySelector('.day-top h1')?.insertAdjacentHTML('afterend',
+    `<p id="held-day" class="hint">Still ${weekday(today)} ${dayMonth(today)} here. ${weekday(shift(today,1))} starts at midnight.</p>`);
 }
 function showPage(where: Destination,options: Options={},pop?: string){
   const current=currentRoute();
@@ -530,11 +635,20 @@ function showPage(where: Destination,options: Options={},pop?: string){
   if(page==='settings')settings();
   if(page!=='write')main.focus({preventScroll:true});
   if(!stay)window.scrollTo(0,options.scroll||0);
+  if(ios){
+    // Only places, never titles or searches.
+    remember('last-page',active && page==='write'?{where:'project',id:active.project.id,chapter:active.chapter.id}:
+      page==='write'?date===today?{where:'today'}:{where:'day',date}:{where:page});
+    showUnsaved();
+    showBackupNotice();
+    updateState();
+  }
+  drawLine(true);
 }
 function manuscriptHeading({project}: Manuscript){
   return `<div class="project-top"><div class="trail"><button class="back" data-go="library" aria-label="Back to Library">${icon('chevron-left')}Library</button><button class="text-btn" data-go="today">Today</button>
     <button class="text-btn" data-action="chapters"></button><span id="chapterTotal" ${prefs.count?'':'hidden'}></span></div>
-    <div>${btn('outline','Outline','panel-left','text-btn','aria-expanded="false" title="Outline ('+(appleKeyboard()?'⌘':'Ctrl')+' O)"')}${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
+    <div>${btn('outline','Outline','panel-left','text-btn','aria-expanded="false" title="Outline'+(ios?'':' ('+(appleKeyboard()?'⌘':'Ctrl')+' O)')+'"')}${ib('craft','chart-no-axes-column','Manuscript stats')}${ib('versions','history','Version history')}${ib('project-menu','ellipsis','Manuscript options')}</div></div>
     <div class="heading-wrap"><h1><button data-action="rename" title="Rename manuscript">${esc(project.title)}</button></h1></div>`;
 }
 let historyReady=false;
@@ -566,9 +680,9 @@ function showWriter(cursor?:number,end?:number,echo?: EchoSelection,hold: Pick<O
     const name=active?active.project.title+' - '+(active.chapter.title||'Draft'):date;
     const text=target().text;
     main.innerHTML=recoveryScreen('Couldn’t display this '+(active?'chapter':'page'),
-      'Your writing is unchanged. You can download the original text or open another document.',
+      saves('Your writing is unchanged. You can download the original text or open another document.'),
       'retry-document','The rest of your writing is available in the Library.',
-      btn('download-source','Download original text','download'));
+      btn('download-source',saves('Download original text'),'download'));
     $('[data-action="download-source"]',main).onclick=()=>download(name+'.md',text);
     main.focus();
   }
@@ -580,8 +694,8 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
     `<div class="day-top">
       <h1>${date===today?`<button data-action="name-day" title="Edit entry title">${esc(e.title||fullDate(date))}</button>`:esc(e.title||fullDate(date))}</h1>
       <div class="month-nav"></div>
-    </div><div class="days" role="group" aria-label="Days of the month"></div>`;
-  if(!active)calendar();
+    </div>${phone?'':'<div class="days" role="group" aria-label="Days of the month"></div>'}`;
+  if(!active){calendar();showHeldDay();}
   rememberDocument(active?active.project.id+'/'+active.chapter.id:date);
   if(writing()){
     beginEdit(e,entries);
@@ -602,9 +716,9 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
     const source={editor:ed,manuscript:active,entry:e};
     writer=source;
     ed.id='editor';ed.setAttribute('aria-label',active?chapterName(active.project,active.chapter)+' manuscript':'Daily writing');
-    ed.setAttribute('aria-description','Press Escape, then Tab, to leave the text.');
-    ed.placeholder='Write something here…';ed.spellcheck=browserSpelling();
-    ed.setAttribute('autocorrect','off');
+    // A phone has neither key, and VoiceOver would read this every time.
+    if(!ios)ed.setAttribute('aria-description','Press Escape, then Tab, to leave the text.');
+    ed.placeholder='Write something here…';typingAids(ed);
     ed.value=target().text;
     if(active){
       ed.dataset.project=active.project.id;
@@ -624,6 +738,7 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
     ed.addEventListener('input',ev=>{
       echo=undefined;
       if(!currentWriter(source) || locked())return;
+      document.querySelector('#backup-notice')?.remove();
       onInput(source,ed.value,ev.inputType,ev.data,ed.selectionBeforeInput);
       if(ev.inputType==='insertParagraph' && active?.project.kind==='story' && breakAt(ed.value,ed.selectionStart,ed.definitions))
         holdKeys(()=>sceneChange('start')).catch(report);
@@ -654,7 +769,7 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
     if(echo){
       if(!selectEcho(ed,echo))tell('Couldn’t select the word. Check the passage before editing.');
     }else{
-      if(matchMedia('(pointer:fine)').matches)ed.focus({preventScroll:true});
+      if(!ios && matchMedia('(pointer:fine)').matches)ed.focus({preventScroll:true});
       ed.setSelectionRange(pos);
     }
     if(active){
@@ -776,7 +891,7 @@ async function loadPastChapters(e: Entry,box: HTMLElement,article: HTMLElement){
     const details=document.createElement('details');
     details.innerHTML=`<summary>${esc(c.projectTitle)} <span>· ${esc(label)}</span></summary>
     <div class="actions">${live?btn('open','Open current version','pen-line','text-btn',`data-id="${c.projectId}" data-chapter="${c.chapterId}"`):''}
-    ${btn('copy-day','Download dated copy','download','text-btn')}</div><article class="prose"></article>`;
+    ${btn('copy-day',saves('Download dated copy'),'download','text-btn')}</div><article class="prose"></article>`;
     $('[data-action="copy-day"]',details).onclick=()=>downloadMarkdown(`${e.date} - ${c.projectTitle} - ${label}`,text);
     details.addEventListener('toggle',()=>{
       if(!details.isConnected)return;
@@ -793,7 +908,7 @@ async function loadPastChapters(e: Entry,box: HTMLElement,article: HTMLElement){
   });
 }
 function askLink(accept: (url: string)=>void,linked: boolean){
-  popup('Add link',`<form id="link-form"><label>Address<input id="address" inputmode="url" autocomplete="off" required autofocus placeholder="https://"></label>
+  popup('Add link',`<form id="link-form"><label>Address<input id="address" inputmode="url" autocomplete="off" required autofocus placeholder="https://"${asTyped}></label>
     <p class="hint">Use an address beginning with https:// or http://.</p>
     <div class="actions"><button type="submit" class="btn primary">Add link</button>${linked?btn('unlink','Remove link'):''}</div></form>`);
   if(linked)$('[data-action="unlink"]',modal).onclick=()=>{modal.close();accept('');};
@@ -809,13 +924,13 @@ function askLink(accept: (url: string)=>void,linked: boolean){
 function readingView(title: string,source: Project|Entry,only?: number){
   const text='chapters' in source?chapterTexts(source):source.text;
   const page=readingPage(title,text,only,'kind' in source && source.kind==='script'?scriptPage(source,only):undefined,'chapters' in source?source:{});
-  popup(page.name,`<div class="actions">${btn('html','Download HTML','download')}${btn('print','Print','printer')}</div>
+  popup(page.name,`<div class="actions">${btn('html',saves('Download HTML'),'download')}${host.can.print?btn('print','Print','printer'):''}</div>
     <article class="prose ${'kind' in source && source.kind==='script'?'script':''}">${page.body||'<p class="muted">Nothing written yet.</p>'}</article>`,true);
   splitRows(modal);
   $('#modal-heading',modal).innerHTML=page.heading;
   $('#modal-heading',modal).dir='auto';
   $('[data-action="html"]',modal).onclick=()=>download(page.name+'.html',page.html());
-  $('[data-action="print"]',modal).onclick=printPage;
+  if(host.can.print)$('[data-action="print"]',modal).onclick=printPage;
 }
 const scriptPage=(project: Project,only?: number)=>(only===undefined?project.chapters:project.chapters.slice(only,only+1)).map((c,i)=>
   (only===undefined && project.chapters.length>1?`<h2>${esc(chapterName(project,c))}</h2>`:i?'<hr>':'')+scriptHtml(c.text)).join('\n');
@@ -834,6 +949,7 @@ function dayTitle(day:string,words:number,complete:boolean){
 function calendar(){
   const nav=document.querySelector('.month-nav');
   if(!nav)return;
+  if(phone)return monthLine(nav);
   let top=`${ib('prev','chevron-left','Previous month')}<button data-action="month" class="month-title" title="View month and export">${monthTitle(month)}</button>${ib('next','chevron-right','Next month',month>=today.slice(0,7)?'disabled':'')}${date!==today||month!==today.slice(0,7)?btn('today','Today','','text-btn today-link'):''}${ib('daily','chart-no-axes-column','Daily stats')}`;
 
   const resume=projects.get(read('last-book',''));
@@ -860,6 +976,18 @@ function calendar(){
     strip.innerHTML=days.map(d=>`<button ${d.state} aria-label="${d.title}" title="${d.title}">${d.label}</button>`).join('');
   }
 }
+// A phone has no room for a row of days. One line opens the month instead.
+function monthLine(nav: Element){
+  const days=monthKeys().filter(key=>key<=today), written=days.filter(key=>hasEntry(entries.get(key))).length;
+  const name=month.slice(0,4)===today.slice(0,4)?monthName(month+'-01'):monthTitle(month);
+  const label=`${name}, ${written} of ${plural(days.length,'day')}`;
+  let top=`<button data-action="month" class="month-title" title="Open the month" aria-label="${label} written. Open the month">${label}</button>`+
+    (date!==today||month!==today.slice(0,7)?btn('today','Today','','text-btn today-link'):'');
+  const resume=projects.get(read('last-book',''));
+  if(resume && !resume.archived && date===today && month===today.slice(0,7))
+    top+=`<button class="resume" data-action="open" data-id="${resume.id}" title="${esc(resume.title)}">${icon('bookmark')}<span>Continue ${esc(resume.title)}</span></button>`;
+  draw(nav,top);
+}
 function drawPrompt(){
   const box=document.querySelector('#pinned');
   if(box)box.innerHTML=pinned&&writing()?`<aside class="pin">${icon('lightbulb')}<span>${esc(pinned)}</span>${ib('unpin','x','Dismiss prompt')}</aside>`:'';
@@ -876,7 +1004,7 @@ function centerCursor(force=false){
   const ed=editor(), among=!!active && active.project.chapters.length>1;
   if(!ed || !ed.value && !among)return;
   if(!force && (!prefs.typewriter || ed.selectionEnd<ed.value.length-20))return;
-  const mid=innerHeight*.49;
+  const mid=innerHeight*(ios && focusMode?glass.focusLine:.49);
   const caret=ed.caretRect(),y=(caret.top+caret.bottom)/2;
   if(y>innerHeight-dock.offsetHeight-30 || (prefs.typewriter&&y>mid+30)|| (force && y<(active?80:20))){
     scrollBy(0,y-(prefs.typewriter?mid:innerHeight*.72));
@@ -936,8 +1064,9 @@ function speechTarget(){
 // The clock check may be waiting for yesterday's save. Switch before the
 // editor takes its selection and undo snapshot, keeping the first keystroke.
 function startWriting(ed: Editor){
-  const day=iso();
-  if(day===today || ed.composition || !writer || writer.editor!==ed || !currentWriter(writer) || locked())return;
+  const day=currentDay();
+  // A merge still belongs to the day it started on. The next key turns the page.
+  if(day===today || ed.composition || !writer || writer.editor!==ed || !currentWriter(writer) || locked() || mergeUnderWay())return;
   finishBlock();
   updateDay(day);
   endWritingDay();
@@ -952,7 +1081,7 @@ function startWriting(ed: Editor){
     ed.setSelectionRange(ed.value.length);
     $('.day-top h1 button').textContent=entry.title||fullDate(day);
     document.title=fullDate(day)+' · Wordhoard';
-    calendar();
+    calendar();showHeldDay();
   }
   updateDays();updateCount();
   tell('It’s a new day.');
@@ -963,6 +1092,7 @@ function finishBlock(caret?:number){
   if(!settleProgress(entry,caret))return;
   mark(manuscript?.project??null,entry,manuscript?.chapter.id);
   if(!complete && done(entry)){
+    if(ios)goalReached(entry.goal);
     calendar();updateDays();updateCount();
   }
 }
@@ -986,7 +1116,7 @@ function onInput(source: Writer,text: string,inputType: string,data: string | nu
   if(source!==writer)return;
   previousInput=now;
   // Dictation inserts text while the keyboard is locked.
-  if(reachedGoal)tell('Daily goal reached. '+plural(e.goal,'word')+'.',4000);
+  if(reachedGoal)goalReached(e.goal);
   const count=dailyCount(e);
   if(complete!==done(e)||!!before!==!!count){calendar();updateDays();}
   else if(!manuscript && before!==count){
@@ -996,7 +1126,25 @@ function onInput(source: Writer,text: string,inputType: string,data: string | nu
       day.setAttribute('aria-label',day.title);
     }
   }
-  updateCount(); fitEditor(); centerCursor();
+  updateCount(); fitEditor(); centerCursor(); clearCaret();
+}
+// The keyboard bar turns green. Save anything louder for when it closes.
+function goalReached(words: number){
+  tellHost({action:'haptic',kind:'goal'})?.catch(()=>{});
+  if(!root.dataset.keyboard)tell('Daily goal reached. '+plural(words,'word')+'.',4000);
+}
+// Keep the line being written clear of the keyboard, which can open or
+// grow under it, and of the find bar above that. `turned` also brings it back
+// from above the page.
+function clearCaret(turned=false){
+  const ed=editor();
+  if(!ios || !ed || document.activeElement!==ed)return;
+  const caret=ed.caretRect(), line=parseFloat(getComputedStyle(ed).lineHeight) || 30;
+  const over=caret.bottom+glass.caretLines*line-Math.min(innerHeight-dock.offsetHeight,findEdge());
+  // On a phone's side there may not be room for the lines below as well.
+  const room=caret.top-(document.querySelector('.project-top')?.getBoundingClientRect().bottom??0);
+  if(over>0 && room>0)scrollBy(0,Math.min(over,room));
+  else if(turned && room<0)scrollBy(0,room-line);
 }
 function setFocus(value: boolean,refocus=true){
   if(value)outline?.close();
@@ -1005,11 +1153,11 @@ function setFocus(value: boolean,refocus=true){
   if(book)book.steady(change);else change();
   const control=document.querySelector<HTMLElement>('[data-action="focus"]');
   if(control){
-    control.title=focusMode?'Exit focus mode (Esc)':'Focus mode (F11)';
+    control.title=focusMode?'Exit focus mode (Esc)':wording.focus;
     control.setAttribute('aria-label',control.title);
     control.innerHTML=icon(focusMode?'minimize':'maximize');
   }
-  if(refocus){editor()?.focus({preventScroll:true});fitEditor();centerCursor(true);}
+  if(refocus){if(typing())editor()?.focus({preventScroll:true});fitEditor();centerCursor(true);}
 }
 
 function showLibrary(scroll?: number){
@@ -1039,10 +1187,10 @@ function showResults(){
 }
 function newProject(){
   popup('New project',`<form id="create">
-    <label>Title<input id="title" required maxlength="250" placeholder="Untitled" autofocus></label>
+    <label>Title<input id="title" required maxlength="250" placeholder="Untitled" ${ios?'':'autofocus'}></label>
     <fieldset class="choose"><legend>Format</legend><label><input type="radio" name="kind" value="story" checked>${icon('file-text')}Short story</label><label><input type="radio" name="kind" value="book">${icon('book')}Book</label><label><input type="radio" name="kind" value="script">${icon('clapperboard')}Script</label></fieldset>
     <label class="load-draft">Start with a draft (optional)<input type="file" id="source" accept="${draftFiles}"></label>
-    <p class="hint" id="draft-status" role="status">Choose a Word, Markdown, Fountain or text file. In Google Docs, choose File > Download > Microsoft Word first. Imported words don’t count toward your daily goal.</p>
+    <p class="hint" id="draft-status" role="status">Choose a Word, Markdown, Fountain or text file. ${esc(wording.googleDocs)} first. Imported words don’t count toward your daily goal.</p>
     <button class="btn primary" type="submit">Create project</button></form>`);
   const source=input('#source'), title=input('#title'), status=$('#draft-status'), kinds=[...modal.querySelectorAll<HTMLInputElement>('[name=kind]')];
   const kind=()=>kinds.find(k=>k.checked)?.value;
@@ -1128,11 +1276,11 @@ async function createProject(kind: FormDataEntryValue | null){
   const p: Project={id:crypto.randomUUID(),title,kind,chapters,revision:0,updatedAt:Date.now(),archived:false};
   // Each scene of an imported story gets its place in the list. Odd Markdown
   // around a break is no reason to refuse the file.
-  if(kind==='story' && only)try{splitScenes(p,only,structuredClone(entryFor()));}catch{p.chapters=[newChapter(only.title,only.text)];}
+  if(kind==='story' && only)try{splitScenes(p,only,structuredClone(entryFor(currentDay())));}catch{p.chapters=[newChapter(only.title,only.text)];}
   return saveNewProject(p);
 }
 function saveNewProject(p: Project){
-  const e=structuredClone(entryFor());
+  const e=structuredClone(entryFor(currentDay()));
   const activity=importProject(e,p)?e:undefined;
   return saveChange(p,{where:'project',options:{id:p.id,pos:0}},activity,activity?p.chapters.map(c=>c.id):undefined);
 }
@@ -1203,11 +1351,13 @@ modal.onclose=()=>{
   failedGoalDialog=undefined;
 };
 const locked=()=>!!operation || !!retryRoute || !!refreshNeeded || !!checkingGoal;
+let dialogChanges=0;
 function saveDialogChange(run: ()=>Promise<void>,retry=false){
   if(operation)return;
   navigation++;
   if(!retry && (dirty() || problem()))return saveIssue();
   if(!retry)retryChange=run;
+  dialogChanges++;
   if(page==='write')rememberPlace();
   const ed=editor(), owner=dialogId;
   if(ed)ed.readOnly=true;
@@ -1219,7 +1369,7 @@ function saveDialogChange(run: ()=>Promise<void>,retry=false){
   if(button){button.disabled=true;button.textContent='Trying again…';}
   else status.textContent=saving;
   modal.scrollTop=0;
-  operation=Promise.resolve().then(run).then(()=>true,error=>{
+  operation=Promise.resolve().then(()=>afterMerge(run)).then(()=>true,error=>{
     if(checkingGoal){
       showRecovery(recovery('Couldn’t check your goal','Wordhoard couldn’t read the saved goal and today’s entry.',
         'check-goal','Check the saved goal before you continue writing.'));
@@ -1256,13 +1406,13 @@ function saveChange(document: Project | Entry,next: Route,activity?: Entry,edite
     const error=chapterError(document.chapters);
     if(error)throw Error(error);
   }
-  stage(document,activity,editedChapters);
+  stage(document,activity,editedChapters,undefined,next.replacement || next.keepPrevious);
   return finishChange(next);
 }
 async function finishChange(next: Route){
-  const change=unsaved(), book=change?.project;
+  const change=unsaved(), book=change?.project, replacing=next.replacement?book??change?.entry:undefined;
   const incoming=book?.revision===0?projectSize(book):0;
-  const replaced=book && next.replacement?saveStamp(book):undefined;
+  const replaced=replacing && saveStamp(replacing);
   if(!await flush(true)){
     const error=problem();
     if(rejected()){
@@ -1273,14 +1423,14 @@ async function finishChange(next: Route){
     throw error;
   }
   retryRoute=undefined;
-  if(book && replaced)rememberReplacement(book,replaced);
+  if(replacing && replaced)rememberReplacement(replacing,replaced);
   if(next.still && book){
     modal.close();
     const shown=main.querySelector(`.book-icon[data-id="${book.id}"]`);
     if(shown)shown.innerHTML=icon(projectIcon(book));
   }else showPage(next.where,next.options);
   if(next.where==='library' && active && projects.get(active.project.id)?.archived)active=null;
-  tell(incoming?'Imported one manuscript · '+plural(incoming,'word')+'.':'Saved on this Mac.');
+  tell(incoming?'Imported one manuscript · '+plural(incoming,'word')+'.':'Saved on '+journalDevice()+'.');
 }
 async function retrySave(){
   if(retryRoute)return finishChange(retryRoute);
@@ -1299,7 +1449,7 @@ async function openSavedVersion(discard=false){
   if(!canReopen())return;
   if(!discard)exportPending();
   if(!await reopenSaved(discard)){
-    showRecovery(recovery('Download your draft first','Wordhoard couldn’t save a full copy on this device.',
+    showRecovery(recovery(saves('Download your draft first'),'Wordhoard couldn’t save a full copy on this device.',
       'reload-version','Make sure you have a copy before you discard this draft.',
       draftDownloads().buttons+btn('discard-version','Discard and open saved version','','text-btn')));
     return;
@@ -1335,7 +1485,7 @@ async function saveName(kind: string,day: string){
     return saveChapters(project,()=>showPage('project',{id:project.id,chapter:chapter.id}));
   }
   if(kind==='split'){
-    const next=newChapter(name), activity=structuredClone(entryFor());
+    const next=newChapter(name), activity=structuredClone(entryFor(currentDay()));
     // The caret is a UTF-16 offset in the editor's LF-normalized text.
     const normalized=normalizeTyping(chapter);
     chapter.text=normalized.text;
@@ -1402,7 +1552,7 @@ async function savedWriter(source: Writer){
   if(locked() || start!==navigation || dialogId!==owner || dialog!==modal.open || !currentWriter(source))return false;
   if(unplaced){speechIssue();return false;}
   if(!ready || dirty()){saveIssue();return false;}
-  if(text!==source.editor.value || date!==iso()){
+  if(text!==source.editor.value || date!==currentDay()){
     tell('This document changed. Try again.');
     return false;
   }
@@ -1446,6 +1596,7 @@ function replacing(source: Writer): Actions{
       ed.applyReplacement(text,caret,plan);
       if(!dirty())return;
       trackReplacement(manuscript?.project??source.entry);
+      if((plan?.matches?.length??0)>1)keepPrevious();
       if(!await flush() && currentWriter(source))saveIssue();
     },
     async replaceBook(changes,current,plan){
@@ -1549,7 +1700,10 @@ async function sceneChange(action: 'start'|'join'){
 }
 async function chapterChange(action: 'add-chapter'|'split-scenes'|'join',atEnd=false){
   const source=writer;
-  if(!source?.manuscript || !await savedWriter(source))return;
+  if(!source?.manuscript)return;
+  // The save waits for a merge under way. None can start before this is done:
+  // holdKeys or the open dialog keeps the page busy.
+  if(!await savedWriter(source))return;
   const {project,chapter}=source.manuscript;
   const index=project.chapters.indexOf(chapter);
   if(action==='add-chapter'){
@@ -1591,7 +1745,7 @@ function deleteChapter(confirmed: boolean){
   }
   return saveDialogChange(async()=>{
     // Stage the deletion without changing the saved chapter history.
-    const book=structuredClone(project), activity=structuredClone(entryFor());
+    const book=structuredClone(project), activity=structuredClone(entryFor(currentDay()));
     list.splice(i,1);
     restoreChapters(activity,book,list);
     return saveChapters(book,()=>showPage('project',{id:book.id,chapter:dest.id}),activity);
@@ -1641,7 +1795,7 @@ async function versions(){
     }
     rows+=`<button class="row" data-action="version" data-i="${revision}"><strong>${esc(time.toLocaleTimeString())}</strong><span class="meta">${replaced.has(saveStamp({revision,updatedAt}))?'Before replacement · ':''}Version ${revision}</span>${icon('chevron-right')}</button>`;
   }
-  popup('Version history',`<p class="hint">Wordhoard keeps the last five versions and a copy from before today’s edits. It also keeps one version every ten minutes today and one per day for the past 30 days.</p>${rows||'<p>No earlier versions yet.</p>'}`);
+  popup('Version history',`<p class="hint">Wordhoard keeps the last five versions and a copy from before today’s edits. It also keeps one version every ten minutes today and one per day for the past 30 days. A version you replaced or restored over stays for 30 days.</p>${rows||'<p>No earlier versions yet.</p>'}`);
 }
 async function viewVersion(revision: number){
   const result=await dialogRead<ProjectsResponse | EntriesResponse>(active?api(`projects/${active.project.id}/revisions/${revision}`):
@@ -1649,11 +1803,11 @@ async function viewVersion(revision: number){
   if(!result)return;
   const old='projects' in result?result.projects[0]:result.entries[0];
   if(!old || old.revision!==revision)return showRecovery(recovery('Couldn’t open this version',
-    'This draft is no longer in version history.','versions','Try again to see the versions still on this Mac.'));
+    'This draft is no longer in version history.','versions','Try again to see the versions still on '+journalDevice()+'.'));
   preview=old;
   const source='chapters' in old?['# '+headingTitle(old.title),...chapterTexts(old)]:old.text;
   popup('Version '+old.revision,`<p class="hint">${esc(new Date(old.updatedAt).toLocaleString())} · ${plural('chapters' in old?projectSize(old):countWords(old.text),'word')}</p>
-    <div class="actions">${btn('versions','All versions','arrow-left')}${writing()?btn('restore','Restore this version','history','btn primary'):btn('old-download','Download version','download')}</div>
+    <div class="actions">${btn('versions','All versions','arrow-left')}${writing()?btn('restore','Restore this version','history','btn primary'):btn('old-download',saves('Download version'),'download')}</div>
     <article class="prose">${markdown(source,{...active?.project,...('chapters' in old && projectLook(old))})}</article>`,true);
   splitRows(modal);
 }
@@ -1664,7 +1818,7 @@ async function restore(){
     if(!active || old.id!==active.project.id)return;
     if(!old.chapters.length)throw Error('This version has no chapters to restore.');
     const {project,chapter}=active;
-    const restored={...structuredClone(project),...projectLook(old),title:old.title}, activity=structuredClone(entryFor());
+    const restored={...structuredClone(project),...projectLook(old),title:old.title}, activity=structuredClone(entryFor(currentDay()));
     const live=new Map(project.chapters.map(c=>[c.id,c]));
     const edited=old.chapters.filter(c=>{
       const current=live.get(c.id);
@@ -1678,23 +1832,28 @@ async function restore(){
     if(!edited.length && old.chapters.length<project.chapters.length)edited.push(...old.chapters.map(c=>c.id));
     beginEdit(activity,entries);
     restoreChapters(activity,restored,old.chapters);
-    return saveChange(restored,{where:'project',options:{id:project.id,chapter:chapter.id}},activity,edited.length?edited:undefined);
+    return saveChange(restored,{where:'project',options:{id:project.id,chapter:chapter.id},keepPrevious:true},activity,edited.length?edited:undefined);
   }
   if(active || old.date!==date)return;
-  if(date!==iso())throw Error('It’s a new day. Close this window to start today’s entry.');
+  if(date!==currentDay())throw Error('It’s a new day. Close this window to start today’s entry.');
   const restored={...structuredClone(entryFor(date)),title:old.title||''};
   beginEdit(restored,entries);
   restoreEntry(restored,old.text,Date.now(),old.origins,old.ids);
-  return saveChange(restored,{where:'day',options:{date}});
+  return saveChange(restored,{where:'day',options:{date},keepPrevious:true});
 }
 
+const site='wordhoard.simonilincev.com/';
+// Support and Privacy aren't on the website yet, which shows its home page in
+// their place. The iPhone and iPad app goes out before them. Take the filter
+// away once both are there: an App Store build needs them.
+const webPages=([['guide','Read the Wordhoard guide'],['support','Get help'],['privacy','Privacy policy']] as const).filter(([page])=>!ios || page==='guide');
 function settings(){
   const apple=appleKeyboard(), mod=apple?'⌘':'Ctrl';
   const choice=(key: keyof typeof prefs,label: string,values: [string | number,string][])=>`<label class="pref"><span>${label}</span><select data-opt="${key}">${values.map(([k,l])=>`<option value="${k}" ${prefs[key]==k?'selected':''}>${l}</option>`).join('')}</select></label>`;
   const toggle=(key: keyof typeof prefs,label: string)=>`<label class="pref"><span>${label}</span><input type="checkbox" data-opt="${key}" ${prefs[key]?'checked':''}></label>`;
   const recovery=drafts();
   const weekStart=startOfWeek();
-  main.innerHTML=`<h1>Settings</h1>
+  main.innerHTML=`<h1>Settings</h1>${backupDue()?`<p id="backup-due" role="status">${backupAdvice} ${btn('backup','Full backup','download','text-btn')}</p>`:''}
     <section><h2>Daily writing</h2>
       <form class="pref" id="goal-form"><label for="goal">Daily word goal<small>Your new goal starts today. Past goals stay the same.</small></label><div class="actions"><input id="goal" type="number" value="${goal}" min="1" max="100000" required><button class="btn primary">Save</button></div></form>
       <p class="hint">${scoringHelp}</p>
@@ -1703,19 +1862,21 @@ function settings(){
         `<option value="${i}" ${weekStart===i?'selected':''}>${name}</option>`).join('')}</select></label>
       ${toggle('count','Show the word count while writing')}
       ${toggle('typewriter','Keep the current line near the middle')}
-      ${toggle('spell','Underline misspelled words')}
+      ${ios?toggle('autocorrect','Autocorrect and suggestions'):''}
+      ${toggle('spell',wording.spelling)}
     </section>
     <section><h2>Appearance</h2>
       ${choice('theme','Paper',[['day','White'],['cream','Parchment'],['night','Night'],['auto','Use system theme']])}
-      ${choice('face','Typeface',[['serif','Source Serif'],['lora','Lora'],['sans','DM Sans'],['mono','Monospace']])}
-      ${choice('size','Text size',[16,18,19,20,21,22,24,26,28,32].map(n=>[n,n+' px']))}
+      ${choice('face','Typeface',[['serif','Serif'],['lora','Soft serif'],['sans','Sans serif'],['mono','Monospace']])}
+      ${choice('size','Text size',[16,18,19,20,21,22,24,26,28,32].map(n=>[n,ios?String(n):n+' px']))}
       ${choice('spacing','Line spacing',[[1.45,'Compact'],[1.75,'Regular'],[2,'Open']])}
     </section>
     <section><h2>Manuscript exports</h2><p>Choose a paper size and font for Word exports. Add your contact details and byline for submissions.</p>
       ${btn('submission-details','Submission details','file-text')}</section>
-    <section><h2>Your writing</h2><p>Wordhoard saves your writing on this Mac. Anyone signed in to your account can read it. A full backup includes earlier versions and your daily goal. Your files and backups are unencrypted.</p>
+    ${syncSection()}
+    <section><h2>Your writing</h2><p>Wordhoard saves your writing on ${journalDevice()}. ${wording.privacy}</p>
     <div class="actions">${btn('backup','Full backup','download')}${btn('import','Import','upload')}${btn('all-text','Export journal','file-down')}
-      ${earlierBadges(today).length?btn('earlier-badges','Review earlier badges','','text-btn'):''}</div>
+      ${earlierBadges(today).length?btn('earlier-badges','Review earlier badges','','text-btn'):''}</div>${backupLine()}
     ${recovery.length?`<h3>Unsaved drafts</h3>${recovery.map(d=>{
       const key=`data-key="${esc(d.key)}"`, label=new Date(d.when).toLocaleString();
       const error=d.project && recoveryError(d.project);
@@ -1723,17 +1884,29 @@ function settings(){
         <div class="actions">${btn('recover',label,'download','btn',key)}
         ${error?btn('recover-text','Plain text','download','text-btn',key):''}
         ${btn('discard-draft','Discard','','text-btn',key+` aria-label="Discard draft from ${esc(label)}"`)}</div>`;
-    }).join('')}`:''}</section>
-    <section><h2>Help</h2><p class="pref"><a href="https://wordhoard.simonilincev.com/guide" target="_blank" rel="noopener noreferrer">Read the Wordhoard guide</a></p></section>
-    <section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
+    }).join('')}`:''}
+    ${unreadable.length?`<p class="hint">Wordhoard couldn’t read a draft of words that weren’t saved. A copy of the file may still show some of them.</p>
+      <div class="actions">${btn('save-unreadable',saves('Download'),'download')}</div>`:''}</section>
+    <section><h2>Help</h2>${webPages.map(([page,label])=>`<p class="pref"><a href="https://${site+page}" target="_blank" rel="noopener noreferrer">${label}</a></p>`).join('')}
+      <p class="hint">${webPages.length===1?'The guide is':'These three pages are'} on the web, so you need a connection to read ${webPages.length===1?'it':'them'}.</p>
+      <div class="pref">${btn('acknowledgments','Acknowledgments','','text-btn')}</div>
+      ${host.version?`<p class="pref" id="version"><span>Version</span> <span>${esc(host.version)}</span></p>`:''}</section>
+    ${ios?'':`<section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','Formatting','','text-btn')}<kbd>?</kbd></div><p class="pref">Jump to a document<kbd>${mod} + P</kbd></p>
     <p class="pref">Outline<kbd>${mod} + O</kbd></p>
     <p class="pref">Previous / next scene<kbd>${mod} + [ / ]</kbd></p>
     <p class="pref">New scene<kbd>---, then Return</kbd></p>
     <p class="pref">Previous / next chapter or act<kbd>${mod} + Shift + [ / ]</kbd></p>
     <p class="pref">New chapter or act<kbd>${mod} + Enter</kbd></p>
     <p class="pref">Find<kbd>${mod} + F</kbd></p><p class="pref">Search manuscript or journal<kbd>${mod} + Shift + F</kbd></p><p class="pref">Replace<kbd>${apple?'⌘ + Option + F':'Ctrl + H'}</kbd></p>
-    <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p><p class="pref">Go from the editor to the tools<kbd>Esc, then Tab</kbd></p>${desktop?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`;
+    <p class="pref">Save<kbd>${mod} + S</kbd></p><p class="pref">Focus mode<kbd>F11 or ${mod} + Shift + Enter</kbd></p><p class="pref">Exit focus mode<kbd>Esc</kbd></p><p class="pref">Leave editor<kbd>Shift + Tab</kbd></p><p class="pref">Go from the editor to the tools<kbd>Esc, then Tab</kbd></p>${inApp?`<p class="pref">Settings<kbd>${mod} + ,</kbd></p>`:''}</section>`}`;
   showNativeSettings(main);
+  showSyncSettings();
+  // The browser would only show an error page.
+  main.querySelectorAll<HTMLAnchorElement>('a[target]').forEach(link=>link.onclick=ev=>{
+    if(navigator.onLine!==false)return;
+    ev.preventDefault();
+    tell('You’re offline. This page is at '+link.href.replace('https://','')+'.',6000);
+  });
   const start=$<HTMLSelectElement>('#week-start');
   start.onchange=()=>{
     if(remember('weekStart',Number(start.value)))window.dispatchEvent(new Event('weekstartchange'));
@@ -1749,7 +1922,71 @@ function settings(){
     remember('style',style);applyStyle();
   });
 }
-function prepareImport(name: string,data: string,day=iso(),confirmed=false){
+// Until writing syncs, a lost phone can take everything with it. It doesn't
+// have to, since iCloud or a computer may back up the whole phone, and Wordhoard
+// can't tell. Settings always says so. Today says it on one day a week at most.
+const lossWarning=`If you lose ${journalDevice()}, you could lose your writing too.`;
+const backupAdvice=lossWarning+' Export a backup each week.';
+const lastBackup=()=>{const at=read('last-backup');return typeof at==='number'?at:undefined;};
+function backupLine(){
+  if(!ios)return '';
+  const at=lastBackup();
+  return `<p class="hint" id="last-backup">${at?'Last backup: '+esc(fullDate(iso(new Date(at))))+'.':'No backup exported yet.'} ${syncKeeps()?'A backup also keeps your earlier versions.':backupAdvice}</p>`;
+}
+function backupDue(){
+  if(!ios || syncKeeps())return false;
+  const week=shift(today,-7), at=lastBackup();
+  return at?iso(new Date(at))<=week:[...entries.values()].some(e=>e.date<=week && hasEntry(e));
+}
+// Only when Today opens without words, and only if there is writing that the
+// last backup doesn't have. The first change to the text takes it away, so it
+// never comes between a writer and the text.
+function showBackupNotice(){
+  if(page!=='write' || active || date!==today || editor()?.value || root.dataset.keyboard || document.querySelector('#unsaved') || !backupDue())return;
+  const at=lastBackup()??0, note=read('backup-notice'), shown=isRecord(note) && typeof note.day==='string'?note.day:'';
+  if(shown===today?isRecord(note) && note.closed===true:shown<today && shown>shift(today,-7))return;
+  if(![...entries.values()].some(e=>e.updatedAt>=at && e.text.trim()) &&
+    ![...projects.values()].some(p=>p.updatedAt>=at && p.chapters.some(c=>c.text.trim())))return;
+  remember('backup-notice',{day:today,closed:false});
+  main.insertAdjacentHTML('afterbegin',`<div id="backup-notice" role="status"><p>${lossWarning}</p>
+    <span>${btn('backup','Full backup','','text-btn')}${ib('close-backup-notice','x','Not now')}</span></div>`);
+}
+// Whoever was on something that has just gone would lose their place, so give
+// them another. A pressed button counts: it is off during a backup, and that
+// alone can take the focus from it. Safari gives a tapped button's focus to the page.
+const stranded=(within:Element)=>{
+  const at=document.activeElement;
+  return !modal.open && (!at || at===document.body || at===main || within.contains(at));
+};
+function removeBackupNotice(){
+  const notice=document.querySelector('#backup-notice');
+  if(!notice)return;
+  const lost=stranded(notice);
+  notice.remove();
+  if(lost)main.focus({preventScroll:true}); // The editor would open the keyboard.
+}
+function closeBackupNotice(){
+  remember('backup-notice',{day:today,closed:true});
+  removeBackupNotice();
+}
+// Change only these two lines. Drawing Settings again would lose a goal that
+// is still being typed.
+function updateBackupLines(){
+  const line=document.querySelector('#last-backup'), due=document.querySelector('#backup-due');
+  if(line)line.outerHTML=backupLine();
+  if(!due || backupDue())return;
+  const lost=stranded(due);
+  due.remove();
+  if(lost)main.querySelector<HTMLElement>('.actions [data-action=backup]')?.focus({preventScroll:true});
+}
+// Date it from the start, so words saved after that still ask for a backup.
+function recordBackup(started:number){
+  whenSaved(()=>{
+    remember('last-backup',started);
+    whenClosed(()=>{removeBackupNotice();updateBackupLines();});
+  });
+}
+function prepareImport(name: string,data: string,day=currentDay(),confirmed=false){
   const result=previewImport(name,data,day,goal,entries);
   result.entries.sort((a,b)=>a.date.localeCompare(b.date));
   const future=result.entries.some(e=>e.date>day) || result.dayDrafts.some(d=>d.date>day) ||
@@ -1792,41 +2029,59 @@ function importPanel(){
       }
       const awards=Object.keys(upload.earned??{}).length;
       const versions=history?history.revisions.length+history.projectRevisions.length:0;
-      const skip=incoming.filter(e=>{
+      const skip=[...books.filter(p=>projects.has(p.id)),...incoming.filter(e=>{
         const saved=entries.get(e.date);
         return saved?.revision && (history || !placeholder(saved) || placeholder(e));
-      }).length+books.filter(p=>projects.has(p.id)).length;
+      })];
       // One file with no date could be today's page or a whole book.
       const only=incoming[0];
       if(only && incoming.length===1 && !/\.json$/i.test(name) && !name.includes(only.date) && !/^=== DATE:/m.test(data)){
-        result.innerHTML=`<p>This file has ${plural(countWords(only.text),'word')} and no date in its name. ${skip?'Today already has a journal entry, so you can only add it as a manuscript.':'Add it as a manuscript or as today’s journal entry?'}</p>
-          <div class="actions">${btn('import-draft','New manuscript','book-open','btn primary')}${skip?'':btn('do-import','Today’s journal entry','notebook-text')}</div>`;
+        result.innerHTML=`<p>This file has ${plural(countWords(only.text),'word')} and no date in its name. ${skip.length?'Today already has a journal entry, so you can only add it as a manuscript.':'Add it as a manuscript or as today’s journal entry?'}</p>
+          <div class="actions">${btn('import-draft','New manuscript','book-open','btn primary')}${skip.length?'':btn('do-import','Today’s journal entry','notebook-text')}</div>`;
         return;
       }
-      result.innerHTML=`<p>${plural(incoming.length,'journal day')}${incoming.length?` (${incoming[0]?.date}${incoming.length>1?' – '+incoming.at(-1)?.date:''})`:''} and ${plural(books.length,'project')}. Already in your Library · ${skip}.${dayDrafts.length?' Includes '+plural(dayDrafts.length,'dated draft')+'.':''}${awards?' Includes '+plural(awards,'earned badge')+'.':''}</p>`+
+      const first=incoming[0]?.date, last=incoming.at(-1)?.date;
+      const found=ios?`${plural(incoming.length,'journal day')}${first && last?` (${fullDate(first)}${last===first?'':' – '+fullDate(last)})`:''} and ${plural(books.length,'project')}.`:
+        `${plural(incoming.length,'journal day')}${incoming.length?` (${first}${incoming.length>1?' – '+last:''})`:''} and ${plural(books.length,'project')}.`;
+      result.innerHTML=`<p>${found}${dayDrafts.length?' Includes '+plural(dayDrafts.length,'dated draft')+'.':''}${awards?' Includes '+plural(awards,'earned badge')+'.':''}</p>`+skippedList(skip)+
         (versions?`<p>${plural(versions,'earlier version')} included. Wordhoard restores version history only for new entries and manuscripts.</p>`:'')+
         (history?.goal?`<p>The daily goal of ${number(history.goal)} words applies only if you haven’t set one.</p>`:'')+
         btn('do-import',history?'Restore backup':'Import new writing','import','btn primary',incoming.length+books.length+dayDrafts.length+awards || history?.goal?'':'disabled');
+      // Below the instructions, a small screen would hide it.
+      if(skip.length)result.scrollIntoView?.({block:'nearest'});
     }catch(err){if(file.files?.[0]===f)result.textContent=message(err);}
   };
+}
+// Import never changes writing that is already here. Name it, and say when the
+// file has other words, since those are the ones the writer may be after. This
+// compares only titles and text, so it can't promise that the rest is the same.
+function skippedList(list: (Project | Entry)[]){
+  if(!list.length)return '';
+  const days=list.filter(item=>'date' in item).length, books=list.length-days;
+  const parts=(item?: Project | Entry)=>!item?'':JSON.stringify('chapters' in item?[item.title,item.chapters.map(c=>[c.title,c.text])]:[item.title||'',item.text]);
+  const rows=list.map(item=>`<li>${esc('date' in item?fullDate(item.date)+(item.title?' · '+item.title:''):item.title||'Untitled')}${
+    parts(item)===parts('date' in item?entries.get(item.date):projects.get(item.id))?'':' <small>different title or text in this file</small>'}</li>`);
+  const what=[books?plural(books,'manuscript'):'',days?plural(days,'journal day'):''].filter(Boolean).join(' and ');
+  return `<p>${what} ${list.length>1?'are':'is'} already on ${journalDevice()}, so ${list.length>1?'they’ll':'it’ll'} be skipped. The ${list.length>1?'versions here stay as they are':'version here stays as it is'}.</p>
+    <details class="rules" ${list.length>8?'':'open'}><summary>What’s skipped</summary><ul>${rows.join('')}</ul></details>`;
 }
 function entryOptions(){
   popup('Writing options',`<div class="menu-list">
     ${btn('switch','Jump to a document','book-marked','menu-btn')}
-    ${btn(writing()?'replace':'find',writing()?'Find and replace':'Find in entry','search','menu-btn')}
+    ${btn(writing() && !ios?'replace':'find',writing()?'Find and replace':'Find in entry','search','menu-btn')}
     ${writing()?btn('quotes','Make quotes consistent…','check-check','menu-btn'):''}
     ${btn('search-all','Search '+(active?'manuscript':'journal'),active?'book-open-text':'notebook-text','menu-btn')}
     ${btn('daily','Daily stats','chart-no-axes-column','menu-btn')}
     ${btn('preview','Reading view','book-open','menu-btn')}
     ${btn('formatting','Formatting','type','menu-btn')}
     ${btn('versions','Version history','history','menu-btn')}
-    ${btn('export-one',active?'Export current '+unitOf(active.project)+'…':'Download Markdown','download','menu-btn')}
+    ${btn('export-one',active?'Export current '+unitOf(active.project)+'…':saves('Download Markdown'),'download','menu-btn')}
     ${!active?btn('journal','All journal entries','notebook-text','menu-btn'):''}
     ${btn('settings','Writing settings','settings','menu-btn')}</div>`);
 }
 function draftDownloads(){
   const list=pendingDrafts();
-  const buttons=btn('draft',list.length>1?'Download my drafts':'Download my draft','download','text-btn');
+  const buttons=btn('draft',saves(list.length>1?'Download my drafts':'Download my draft'),'download','text-btn');
   const project=unsaved()?.project;
   if(!project)return {buttons,hint:''};
   const errors=list.map(d=>d.project && recoveryError(d.project));
@@ -1840,7 +2095,7 @@ function draftDownloads(){
     }).join('');
     return {buttons:choices,hint:' '+error+' Keep the plain text for manual recovery. The JSON keeps the manuscript details.'};
   }
-  const target=project.target?' The JSON download includes your word target.':'';
+  const target=project.target?` The JSON ${ios?'file':'download'} includes your word target.`:'';
   const hint=list.length>1?' Import the JSON from the Library and choose which day to recover.':
     ' Import the JSON from the Library to recover a separate copy.';
   return {buttons,hint:target+hint};
@@ -1860,6 +2115,83 @@ function exportDraft(d?: Pending | null,plain=false){
     if(plain)download(name+'.txt','# '+p.title+'\n\n'+chapterTexts(p).join('\n\n'));
     else download(name+'.json',exportRecovery([{project:p,date:day}]));
   }else if(d?.entry)downloadMarkdown(d.entry.date+'-draft',titled(d.entry));
+}
+// Words a closed or killed app didn't save. The line stays until they are
+// used or discarded.
+const savedCopy=({project,entry}: Recovery)=>({project:project?projects.get(project.id):undefined,entry:entry?entries.get(entry.date):undefined});
+const passagesOf=(draft: Recovery)=>differences(draft,savedCopy(draft),!lostSave(draft));
+const unsavedWords=()=>drafts().map(draft=>({draft,passages:passagesOf(draft)})).filter(d=>d.passages.length)
+  .sort((a,b)=>b.draft.when-a.draft.when);
+function showUnsaved(){
+  if(!ios)return;
+  const line=document.querySelector('#unsaved');
+  if(page!=='write' || !unsavedWords().length)return line?.remove();
+  if(!line)main.insertAdjacentHTML('afterbegin',`<p id="unsaved" role="status">Some words weren’t saved last time. ${btn('show-drafts','Show','','text-btn')}</p>`);
+}
+// The very save that was lost can still go through if nothing changed since.
+function lostSave(draft: Recovery){
+  const {project,entry,editedChapter}=draft, saved=savedCopy(draft);
+  return (!entry || Array.isArray(entry.origins) && entry.revision===(saved.entry?.revision??0)) &&
+    (!project || project.revision===saved.project?.revision && !!entry===!!editedChapter && project.chapters.every(c=>Array.isArray(c.origins)));
+}
+async function showDrafts(){
+  if(dirty() && !await flush())return saveIssue();
+  const list=unsavedWords();
+  if(!list.length)return showUnsaved();
+  popup('Unsaved words',list.map(({draft,passages})=>draftView(draft,passages,
+    draft.loose || draft.project && !projects.has(draft.project.id)?'none':lostSave(draft)?'finish':'replace')).join(''),true);
+}
+async function useDraft(draft: Recovery,part?: string){
+  const {project,entry,editedChapter}=draft, saved=savedCopy(draft);
+  if(lostSave(draft)){
+    const document=project??entry;
+    if(!document)return;
+    await saveChange(structuredClone(document),draftRoute(draft),project && entry?structuredClone(entry):undefined,editedChapter?[editedChapter]:undefined);
+  }else{
+    // The journal has moved on. Bring back only the passage that was chosen.
+    if(!part)return;
+    if(part==='page')await usePage(draft,saved.entry);
+    else await useChapter(draft,part,saved.project);
+    const rest={...draft,used:[...draft.used??[],part]};
+    if(passagesOf(rest).length){
+      usedPart(draft.key,part);
+      return showUnsaved();
+    }
+  }
+  await discardDraft(draft.key);
+  showUnsaved();
+}
+// A name given since the draft stays, unless the name is what was lost.
+const keptTitle=(old: {text: string, title?: string},now?: {text: string, title?: string})=>
+  now?.title && now.text!==old.text?now.title:old.title||'';
+function usePage(draft: Recovery,saved?: Entry){
+  const {entry}=draft;
+  if(!entry)return;
+  const restored={...structuredClone(entryFor(entry.date)),title:keptTitle(entry,saved)};
+  beginEdit(restored,entries);
+  restoreEntry(restored,entry.text,Date.now(),entry.origins,entry.ids);
+  return saveChange(restored,draftRoute({...draft,project:null}));
+}
+function useChapter({project}: Recovery,id: string,book?: Project){
+  const at=project?.chapters.findIndex(c=>c.id===id)??-1, old=project?.chapters[at];
+  if(!project || !old || !book)return;
+  const list=structuredClone(book.chapters), i=list.findIndex(c=>c.id===id);
+  const chapter={...structuredClone(old),title:keptTitle(old,list[i])};
+  if(i>=0)list[i]=chapter;
+  else{
+    // Gone from the manuscript. Put it after the chapter it used to follow.
+    const before=project.chapters.slice(0,at).findLast(c=>list.some(b=>b.id===c.id));
+    list.splice(before?list.findIndex(c=>c.id===before.id)+1:0,0,chapter);
+  }
+  const restored=structuredClone(book), activity=structuredClone(entryFor(currentDay()));
+  beginEdit(activity,entries);
+  restoreChapters(activity,restored,list);
+  return saveChange(restored,{where:'project',options:{id:book.id,chapter:id},replacement:true},activity,[id]);
+}
+function draftRoute({project,entry,editedChapter}: Recovery): Route {
+  const options=project?{id:project.id,...(editedChapter && {chapter:editedChapter})}:{};
+  if(project)return {where:'project',options,replacement:true};
+  return entry && entry.date!==currentDay()?{where:'day',options:{date:entry.date},replacement:true}:{where:'today',options,replacement:true};
 }
 // Another window may have saved since this one opened. Read the disk before
 // anything can be exported, or say that it couldn't be checked.
@@ -1891,9 +2223,12 @@ async function handle(action: string,el: HTMLButtonElement){
     if(action==='reopen' || action==='use-tab')return init();
     return;
   }
+  // A dialog must not open on a list of chapters that is about to change.
+  if(mergeUnderWay())await afterMerge(()=>{});
   if(operation || (checkingGoal && action!=='check-goal') || (refreshNeeded && action!=='refresh') ||
       (retryRoute && !['retry','draft','draft-text','reload-version','discard-version'].includes(action)))return;
   if(action.startsWith('tool-'))return tool(action,el);
+  if(action.startsWith('sync-'))return syncAction(action,el,downloadMarkdown);
   // A dismissed chapter retry still owns the editor. Reopen it before
   // another form can mistake its pending change for a writing autosave.
   if(!modal.open && unsaved()?.staged)return saveIssue();
@@ -1917,14 +2252,14 @@ async function handle(action: string,el: HTMLButtonElement){
     case 'earlier-badges':{
       const names=earlierBadges(today).map(b=>b.name);
       if(!names.length)return settings();
-      return popup('Do these badges belong to this journal?',`<p>Older versions of Wordhoard saved badges on this Mac without recording which journal they belonged to.</p>
+      return popup('Do these badges belong to this journal?',`<p>Older versions of Wordhoard saved badges on ${journalDevice()} without recording which journal they belonged to.</p>
         <p>${esc(names.join(', '))}</p>
         <p class="hint">Wordhoard will permanently add missing badges with today’s date. Existing dates stay the same.</p>
         <div class="actions">${btn('close','Cancel')}${btn('claim-badges','Restore to this journal','','btn primary')}</div>`);
     }
     case 'claim-badges':return saveDialogChange(async()=>{
       await flushBadges?.();
-      await claimBadges(iso());
+      await claimBadges(currentDay());
       modal.close();
       settings();
     });
@@ -1932,7 +2267,7 @@ async function handle(action: string,el: HTMLButtonElement){
       if(problem())return saveIssue();
       const owner=dialogId, ready=await flush();
       if(!locked() && owner===dialogId){
-        if(!ready)saveIssue();else if(!dirty())tell('Saved on this Mac.');
+        if(!ready)saveIssue();else if(!dirty())tell('Saved on '+journalDevice()+'.');
       }
       break;
     }
@@ -1952,8 +2287,17 @@ async function handle(action: string,el: HTMLButtonElement){
       break;
     }
     case 'confirm-discard':
-      if(ds.key && !await discardDraft(ds.key))tell('Couldn’t discard the draft. It may still be open in another tab.');
-      modal.close();settings();break;
+      if(ds.key && !await discardDraft(ds.key))tell(ios?'Couldn’t discard the draft. Try again.':'Couldn’t discard the draft. It may still be open in another tab.');
+      modal.close();
+      if(page==='settings')settings();
+      showUnsaved();break;
+    case 'save-unreadable':download('wordhoard-damaged-draft.txt',unreadable.join('\n\n'));break;
+    case 'show-drafts':return showDrafts();
+    case 'use-draft':{
+      const draft=drafts().find(d=>d.key===ds.key);
+      if(draft)return saveDialogChange(()=>useDraft(draft,ds.part));
+      break;
+    }
     case 'more':entryOptions();break;
     case 'focus':setFocus(!focusMode);break;
     case 'unpin':pinned='';drawPrompt();editor()?.focus({preventScroll:true});break;
@@ -1977,12 +2321,7 @@ async function handle(action: string,el: HTMLButtonElement){
     case 'journal':return go('library',{shelf:'journal'});
     case 'shelf':return go('library',{shelf:ds.shelf});
     case 'more-results':rowLimit+=60;showResults();break;
-    case 'open':{
-      const place={id:ds.id,chapter:ds.chapter,pos:ds.pos!=null?+ds.pos:undefined,end:ds.end!=null?+ds.end:undefined,scene:!!el.closest('.outline-chapters')};
-      if(page!=='write' || leaving || active?.project.id!==ds.id)return go('project',place);
-      if(modal.open)chosenIn=dialogId;
-      return moveTo(place);
-    }
+    case 'open':return openChapter({id:ds.id,chapter:ds.chapter,pos:ds.pos!=null?+ds.pos:undefined,end:ds.end!=null?+ds.end:undefined,scene:!!el.closest('.outline-chapters')});
     case 'new':newProject();break;
     case 'manage':projectOptions(projects.get(ds.id??''));break;
     case 'project-menu':projectOptions(project);break;
@@ -1995,9 +2334,11 @@ async function handle(action: string,el: HTMLButtonElement){
       const asked=ds.id?projects.get(ds.id):managed, owner=dialogId, from=navigation;
       if(!asked)return;
       const {chooseIcon}=await import('./icon-picker.ts');
+      if(mergeUnderWay())await afterMerge(()=>{});
       if(owner!==dialogId || from!==navigation || locked())return;
-      managed=asked;
-      chooseIcon(asked);
+      // A merge may have put a newer version there while the file loaded.
+      managed=projects.get(asked.id);
+      if(managed)chooseIcon(managed);
       break;
     }
     case 'set-icon':return changeLook({icon:ds.icon||undefined});
@@ -2018,9 +2359,11 @@ async function handle(action: string,el: HTMLButtonElement){
       const {project,chapter}=active;
       return latestBook(project,(book,at=0)=>readingView(chapterName(book,book.chapters[at]??chapter),book,at),chapter);
     }
-    case 'formatting':popup('Formatting',formattingHelp,true);break;
+    case 'formatting':popup('Formatting',formattingHelp(ios),true);break;
     case 'chapters':chapters();break;
-    case 'append-chapter':return moving && !leaving?undefined:holdKeys(()=>chapterChange('add-chapter',true));
+    case 'append-chapter':
+      if(glass.holdTyping && modal.open)return chapterChange('add-chapter',true);
+      return moving && !leaving?undefined:holdKeys(()=>chapterChange('add-chapter',true));
     case 'add-chapter':case 'split-scenes':case 'join':return chapterChange(action);
     case 'delete':return deleteChapter(false);
     case 'confirm-delete':return deleteChapter(true);
@@ -2086,22 +2429,44 @@ async function handle(action: string,el: HTMLButtonElement){
       exportJournal(range?'Journal, '+monthTitle(range):'Journal',days,
         ()=>download('wordhoard-'+(range||'journal')+'.txt',exportText(days)),d=>monthTitle(d.slice(0,7)),fullDate);break;
     }
+    case 'acknowledgments':acknowledgments();break;
+    case 'close-backup-notice':closeBackupNotice();break;
     case 'backup':{
-      const owner=dialogId;
+      if(page!=='settings' && dirty() && !await flush())return saveIssue();
+      const owner=dialogId, from=page, text=editor()?.value, changes=dialogChanges, started=Date.now();
+      // Someone who is typing, or on another control, has gone on.
+      const goneOn=()=>{
+        const at=document.activeElement;
+        return owner!==dialogId || page!==from || editor()?.value!==text ||
+          !!at && at!==document.body && at!==main && !modal.contains(at) && !at.closest('[data-action=backup]');
+      };
+      const failed='Couldn’t save your backup. Start it again.';
       el.disabled=true;
       try{
         await flushBadges?.();
         const snapshot=await api('backup');
-        if(locked() || owner!==dialogId || dirty())return tell('Writing changed. Start the backup again.');
-        download('wordhoard-backup-'+today+'.json',exportBackup(snapshot));
-        modal.close();
+        if(dirty())return tellOutside('Writing changed. Start the backup again.');
+        // An import or a restored version since then wouldn't be in it.
+        if(locked() || changes!==dialogChanges)return tellOutside(failed,6000);
+        // Files may refuse a second one with the same name without a word.
+        const now=new Date(), time=ios?'-'+pad(now.getHours())+'.'+pad(now.getMinutes())+'.'+pad(now.getSeconds()):'';
+        download('wordhoard-backup-'+today+time+'.json',exportBackup(snapshot));
+        if(ios)recordBackup(started);
+        if(owner===dialogId && !el.dataset.stay)modal.close(); // Not a window opened since.
       }catch(error){
-        if(locked() || owner!==dialogId || dirty() || page!=='settings')return;
+        // Don't put a window over what they are doing now.
+        if(locked() || dirty() || goneOn())return tellOutside(failed,6000);
         popup('Full backup','');
         showRecovery(recovery('Couldn’t save your backup',error instanceof SaveError && error.status===500?
           error.message:'Wordhoard couldn’t include all your writing in the backup.',
-          'backup','No file was downloaded.'));
-      }finally{el.disabled=false;}
+          'backup',saves('No file was downloaded.')));
+      }finally{
+        el.disabled=false;
+        // Being off can cost the button the focus.
+        if(el.dataset.stay && modal.contains(el))el.focus({preventScroll:true});
+        if(ios && page==='settings' && stranded(el))
+          (modal.contains(el)?main.querySelector<HTMLElement>('.actions [data-action=backup]'):el)?.focus({preventScroll:true});
+      }
       break;
     }
     case 'import':importPanel();break;
@@ -2128,7 +2493,7 @@ async function handle(action: string,el: HTMLButtonElement){
         upload=null;
         return;
       }
-      const day=iso();
+      const day=currentDay();
       let receipt, request;
       try{
         // The goal may have changed since preview.
@@ -2179,7 +2544,7 @@ async function verifyUpload(){
     // that writer. Read back the content again even after a successful reply.
     try{
       // Recheck inferred goals, retaining the original date.
-      refreshNeeded.request=upload.submit({today:iso(),goal,existing:entries});
+      refreshNeeded.request=upload.submit({today:currentDay(),goal,existing:entries});
       await publishImport(refreshNeeded.request);
     }catch(error){
       if(error instanceof UnconfirmedImport)throw error;
@@ -2188,11 +2553,13 @@ async function verifyUpload(){
     }
     check=await checkImport(refreshNeeded.request,priorBadges);
   }
+  // The writer still has the file this came from. Don't ask for another today.
+  if(upload.history)remember('backup-notice',{day:currentDay(),closed:true});
   const {rejection}=refreshNeeded;
   refreshNeeded=undefined;
-  active=null;date=today=iso();month=today.slice(0,7);
+  active=null;date=today=currentDay();month=today.slice(0,7);
   window.dispatchEvent(new Event('savestate'));
-  nativeProgress();
+  nativeProgress(today);
   if(page==='settings')input('#goal').value=String(goal);
   if(page==='library')showLibrary();
   const {matching,conflicts,missing,badges}=check;
@@ -2274,7 +2641,7 @@ document.addEventListener('submit',ev=>{
     const value=+input('#goal').value;
     popup('Daily word goal','<p>'+plural(value,'word')+'</p><button type="submit" form="goal-form" class="btn">Save goal</button>');
     saveDialogChange(async()=>{
-      const day=iso(), change={day,value};
+      const day=currentDay(), change={day,value};
       try{
         if(failedGoalDialog===dialogId)await loadAll();
         await setGoal(value,day);
@@ -2286,13 +2653,15 @@ document.addEventListener('submit',ev=>{
         if(!await checkGoal(change))throw error;
       }
       failedGoalDialog=undefined;
-      nativeProgress();
+      nativeProgress(day);
       modal.close();
       tell('Daily goal saved.');
     });
   }
 });
-setupSelectionRows();
+// iPhone and iPad draw the color and the handles themselves, in whole blocks.
+// The marks for the Mac only broke those up.
+if(!ios)setupSelectionRows();
 setupFocusRings();
 // A click on a button leaves the caret in the text. Without it, WebKit puts the
 // next letter in the wrong place, and other browsers give it to the button.
@@ -2309,7 +2678,7 @@ document.addEventListener('keydown',ev=>{
   if(!initialized||modal.open||ev.isComposing||ev.defaultPrevented)return;
   const mod=shortcutModifier(ev);
   if(ev.key==='?'&&!ev.ctrlKey&&!ev.metaKey&&!ev.altKey&&!(ev.target instanceof Element&&ev.target.closest('input,textarea,select,[contenteditable]'))){
-    ev.preventDefault();popup('Formatting',formattingHelp,true);return;
+    ev.preventDefault();popup('Formatting',formattingHelp(ios),true);return;
   }
   const key=ev.key.toLowerCase();
   if(mod && !ev.shiftKey && !ev.altKey && key==='p'){
@@ -2338,11 +2707,7 @@ document.addEventListener('keydown',ev=>{
     }
     if(bracket || arrow){
       ev.preventDefault();
-      const {project,chapter}=active, delta=back||key==='arrowleft'||key==='arrowup'?-1:1;
-      const dest=outline.beside(delta);
-      if(dest===chapter)outline.back();
-      else if(dest)moveTo({id:project.id,chapter:dest.id,scene:true}).catch(report);
-      else if(project.kind==='story')tell(delta<0?'At the first scene.':'At the last scene.');
+      stepChapter(back||key==='arrowleft'||key==='arrowup'?-1:1);
       return;
     }
     if(key==='enter' && !ev.shiftKey){
@@ -2358,15 +2723,35 @@ document.addEventListener('keydown',ev=>{
     ev.preventDefault();setFocus(!focusMode);
   }
 });
+// On a phone, moving to another chapter keeps the keyboard if it was up.
+function openChapter(place: Options){
+  // On a phone, only someone with the keyboard up can type meanwhile.
+  if(glass.holdTyping)return page==='write' && !modal.open && typing()?moveTo(place):go('project',place);
+  if(page!=='write' || leaving || active?.project.id!==place.id)return go('project',place);
+  if(modal.open)chosenIn=dialogId;
+  return moveTo(place);
+}
+function stepChapter(delta: number){
+  if(!active || !outline)return;
+  const {project,chapter}=active, dest=outline.beside(delta);
+  if(dest===chapter)outline.back();
+  else if(dest)(glass.holdTyping?openChapter:moveTo)({id:project.id,chapter:dest.id,scene:true}).catch(report);
+  else if(project.kind==='story')tell(delta<0?'At the first scene.':'At the last scene.');
+}
 async function midnight(){
-  if(!initialized || iso()===today)return;
+  if(!initialized)return;
+  if(currentDay()===today){
+    // Landing or the next midnight can change just the local date.
+    if(page==='write' && !!document.querySelector('#held-day')!==(!active && date===today && today>iso()))showHeldDay();
+    return;
+  }
   while(operation){
-    if(!await operation || iso()===today || modal.open)return;
+    if(!await operation || currentDay()===today || modal.open)return;
   }
   if(locked() || modal.open)return;
   const owner=dialogId, start=route;
   const ready=await finishWriting();
-  if(iso()===today || modal.open || locked() || dialogId!==owner || route!==start || pendingPop)return;
+  if(currentDay()===today || modal.open || locked() || dialogId!==owner || route!==start || pendingPop)return;
   if(unplaced)return speechIssue();
   if(!ready)return saveIssue();
   if(dirty())return;
@@ -2374,7 +2759,7 @@ async function midnight(){
   updateDay();
   insights?.updateDay(today);
   previousInput=0;
-  nativeProgress();
+  nativeProgress(today);
   if(wasCurrent){
     date=today;month=today.slice(0,7);
     if(page==='write'){
@@ -2389,20 +2774,166 @@ async function midnight(){
   }else if(page==='write')calendar();
 }
 async function openTodayFromReminder(){
+  while(settling)await settling;
   await finishing;
   await midnight();
   // AppKit has already brought the window forward. Keep unfinished forms
   // and the current daily editor's selection, dictation and undo history.
   if(modal.open)return;
   if(writer && !active && date===today && currentWriter(writer)){
-    writer.editor.focus({preventScroll:true});
+    if(typing())writer.editor.focus({preventScroll:true});
     return;
   }
   await go('today');
 }
+// ---- What other devices wrote, once sync.ts has put it into the documents.
+function lineAt(){
+  // The line at the caret, or else the first one he can read.
+  const ed=writer?.editor;
+  if(ed && document.activeElement===ed){
+    const {top,bottom}=ed.caretRect();
+    if(bottom>0 && top<innerHeight)return {top,find:()=>ed.caretRect().top};
+  }
+  const lines=()=>[...main.querySelectorAll<HTMLElement>('.ln,.prose>*')], all=lines();
+  const index=all.findIndex(line=>line.getBoundingClientRect().bottom>90 && line.textContent.trim()), line=all[index];
+  if(!line)return;
+  const text=line.textContent, before=all.slice(0,index).filter(l=>l.textContent===text).length, {top}=line.getBoundingClientRect();
+  return {top,find:()=>{
+    const same=lines().filter(l=>l.textContent===text);
+    return (same[before]??same.at(-1))?.getBoundingClientRect().top;
+  }};
+}
+const showMerged: PageSide['show']=(changes,order,{message,gone})=>{
+  knowBadges(changes.badges,today);
+  for(const id of [...changes.chapters.keys(),...changes.gone])histories.delete(id);
+  const line=page==='write' && scrollY>0?lineAt():undefined;
+  if(page==='write' && writer){
+    const ed=writer.editor, place=active;
+    if(place && !place.project.chapters.includes(place.chapter)){
+      // Deleted on another device. The one before it is the nearest.
+      const at=order.indexOf(place.chapter.id), left=order.slice(0,at).findLast(id=>place.project.chapters.some(c=>c.id===id));
+      showPage('project',{id:place.project.id,chapter:left??place.project.chapters[0]?.id},route);
+      if(gone)openWasDeleted(gone.name,gone.title,gone.from);
+      return;
+    }
+    const text=target().text.replace(/\r\n?/g,'\n');
+    if(ed.value!==text){
+      const {selectionStart:start,selectionEnd:end,value}=ed;
+      ed.value=text;
+      ed.setSelectionRange(samePlace(value,text,start),samePlace(value,text,end));
+      closeFind();
+    }
+    if(place && (changes.books.has(place.project.id) || place.project.chapters.some(c=>changes.chapters.has(c.id)))){
+      const pin=document.querySelector('#pinned');
+      const names=()=>ed.setChapters(otherChapters(place),prepareManuscript(place.project,place.chapter));
+      // Never touch the line while a word is being composed in it.
+      if(ed.composition)void ed.composition.then(()=>{if(writer?.editor===ed && active===place)names();});
+      else names();
+      $('.heading-wrap button').textContent=place.project.title;
+      document.title=place.project.title+' · Wordhoard';
+      outline?.dispose();
+      showBook(ed,pin?[pin]:[]);
+      if(book)outline=setupOutline(ed,place.project,place.chapter,book,chapterLinks);
+      chapterLinks();
+    }else if(!place && changes.days.has(date)){
+      const title=entryFor(date).title||fullDate(date);
+      $('.day-top h1 button').textContent=title;
+      document.title=title+' · Wordhoard';
+    }
+    fitEditor();
+  }else if(page==='write' && changes.days.has(date))showPage('day',{date,scroll:scrollY},route);
+  else if(page==='library' && !document.querySelector('#library-search')?.contains(document.activeElement)){
+    const top=scrollY;
+    showLibrary(top);
+    scrollTo(0,top);
+  }
+  else if(page==='badges')renderBadges(main,entries,projects,today,flushBadges);
+  else if(page==='settings' && document.activeElement?.id!=='goal'){
+    const field=document.querySelector<HTMLInputElement>('#goal');
+    if(field)field.value=String(goal);
+  }
+  if(page==='write')calendar();
+  updateDays();updateCount();
+  const top=line?.find();
+  if(line && top!==undefined && top!==line.top)scrollBy(0,top-line.top);
+  drawLine();
+  if(message)tell(message,5000);
+};
+// ---- What the writer decides about it. Each one is an ordinary edit.
+function documentNamed(name: string){
+  const [kind,key='']=name.split('.');
+  if(kind==='day')return {date:key};
+  for(const book of projects.values()){
+    const chapter=book.chapters.find(c=>c.id===key);
+    if(kind==='chapter' && chapter)return {book,chapter};
+  }
+}
+function openNamed(name: string){
+  const found=documentNamed(name);
+  if(!found)return;
+  const {date:day,book,chapter}=found;
+  (day?go('day',{date:day}):go('project',{id:book?.id,chapter:chapter?.id})).catch(report);
+}
+function choosePair(name: string,pair: Pair,choice: Choice){
+  return saveDialogChange(async()=>{
+    const found=documentNamed(name), now=Date.now();
+    if(!found)return;
+    const day=found.date??currentDay(), activity=structuredClone(entryFor(day)), project=found.book && structuredClone(found.book);
+    const chapter=project?.chapters.find(c=>c.id===found.chapter?.id), before=(chapter??activity).text;
+    const text=chosenText(before,pair,choice), list=pairsOf(name);
+    let start=0,end=before.length;
+    while(start<text.length && before[start]===text[start])start++;
+    while(end>start && before.length-end<text.length-start && before[end-1]===text[text.length-before.length+end-1])end--;
+    beginEdit(activity,entries);
+    if(text!==before){
+      const cut={start,end};
+      if(project && chapter)recordManuscriptEdit(activity,project,chapter,text,now,'deleteContentBackward',null,0,cut);
+      else recordEdit(activity,text,now,0,'deleteContentBackward',null,cut);
+    }else choosePairs(name,list.filter(p=>p.id!==pair.id));
+    const pos=Math.min(start,text.length), route: Route=project && chapter?{where:'project',options:{id:project.id,chapter:chapter.id,pos},keepPrevious:true}:
+      {where:'day',options:{date:day,pos},keepPrevious:true};
+    try{await (project && chapter?saveChange(project,route,activity,[chapter.id]):saveChange(activity,route));}
+    catch(error){
+      if(!unsaved())choosePairs(name,list);
+      throw error;
+    }
+    void chosen(name,pair);
+  });
+}
+function restoreCopy(name: string,copy: Kept){
+  return saveDialogChange(async()=>{
+    const [kind,key='']=name.split('.'), {title='',text,origins,ids}=structuredClone(copy);
+    if(kind==='day'){
+      const page={...structuredClone(entryFor(key)),title:keptTitle({text,title},entries.get(key))};
+      beginEdit(page,entries);
+      restoreEntry(page,text,Date.now(),origins,ids);
+      return saveChange(page,{where:'day',options:{date:key},replacement:true});
+    }
+    const book=projects.get(copy.book??'');
+    if(!book)throw Error('This manuscript isn’t here any more. You can still save the text.');
+    const list=structuredClone(book.chapters), old=list.find(c=>c.id===key);
+    const chapter: Chapter={...old??newChapter(),id:key,title:keptTitle({text,title},old),text,origins,...(old?{}:{frozen:copy.frozen??0}),...(ids && {ids}),...(copy.sources && {sources:structuredClone(copy.sources)})};
+    if(!ids)delete chapter.ids;
+    if(!copy.sources)delete chapter.sources;
+    delete chapter.tokens;
+    // A deleted chapter comes back at the end, where it moves nothing else.
+    if(old)list[list.indexOf(old)]=chapter;else list.push(chapter);
+    const restored=structuredClone(book), activity=structuredClone(entryFor(currentDay()));
+    beginEdit(activity,entries);
+    restoreChapters(activity,restored,list);
+    return saveChange(restored,{where:'project',options:{id:book.id,chapter:key},replacement:true},activity,[key]);
+  });
+}
 // Quit waits for dictation and any dialog transaction, including a goal change.
 window.wordhoard={flush:async()=>{
+  if(ios){
+    // iOS allows a few seconds. Keep what is there before waiting for a word
+    // that is still being composed.
+    keepDraftNow();
+    if(writer?.editor.composition)await flush();
+  }
   do{
+    while(settling)await settling;
     while(operation)if(!await operation)return false;
     if(locked())return false;
     // A rejected structural retry leaves the original chapter intact.
@@ -2411,8 +2942,53 @@ window.wordhoard={flush:async()=>{
     if(dirty() || unplaced)return false;
     try{await flushBadges?.();}catch{return false;}
   }while(operation || dirty() || writer?.editor.composition);
-  return !locked() && !promptsPending() && !(modal.open && failedGoalDialog===dialogId);
+  return !locked() && !promptsPending() && held.empty && !(modal.open && failedGoalDialog===dialogId);
 }};
+const pages=['today','write','library','stats','badges','settings'] as const;
+// The app can ask for a page before the journal has opened.
+let asked: (()=>void) | undefined;
+function whenOpen(run: ()=>void){if(initialized)run();else asked=run;}
+if(host.can.sync)Object.assign(window.wordhoard,{merge});
+if(ios)Object.assign(window.wordhoard,{
+  command(name: unknown){
+    if(!initialized || !isCommand(name))return;
+    runCommand(name,{
+      editor(){
+        // Until the next chapter opens, the last one is still here.
+        if(!writer || !currentWriter(writer) || changingChapter() || locked() || writer.editor.readOnly || writer.editor.composition)return;
+        startWriting(writer.editor);
+        return writer.editor;
+      },
+      run:action=>{
+        if(!locked() && (page==='write' || action==='today' || action==='switch') && (action!=='focus' || writing()))
+          command(action,document.createElement('button')).catch(report);
+      },
+      step:delta=>{if(!locked())stepChapter(delta);},
+      dismiss,
+    });
+    updateState();
+  },
+  go(name: unknown){
+    const where=pages.find(known=>known===name);
+    if(where)whenOpen(()=>go(where).catch(report));
+  },
+  open(place: unknown){
+    if(!isRecord(place))return;
+    const {day,project,chapter,pos}=place;
+    whenOpen(()=>{
+      const at=typeof pos==='number'?pos:undefined;
+      if(typeof project==='string')openChapter({id:project,chapter:typeof chapter==='string'?chapter:undefined,pos:at}).catch(report);
+      else if(typeof day==='string' && /^\d{4}-\d{2}-\d{2}$/.test(day))go('day',{date:day}).catch(report);
+    });
+  },
+});
+const updateState=reportState(()=>{
+  const ed=editor(), {past,future}=ed && !ed.readOnly && !changingChapter()?ed.history():{past:[],future:[]}, styles=ed?.styles??[], entry=entries.get(today);
+  return {page,title:page==='write'?active?.project.title??(entries.get(date)?.title||fullDate(date)):page.charAt(0).toUpperCase()+page.slice(1),
+    words:dailyCount(entry),goal:entry?.goal??goal,count:prefs.count,editing:document.activeElement===ed && !!ed || document.activeElement?.id==='held-text',
+    canUndo:past.length>0,canRedo:future.length>0,bold:styles.includes('**'),italic:styles.includes('*'),
+    dialog:modal.open || !!document.querySelector('dialog.outline:modal')};
+});
 let opening=false, newLink=false, elsewhere=false, installed=false;
 function openedElsewhere(){
   // A late reply must never interrupt a writer who already started here.
@@ -2444,12 +3020,12 @@ async function init(){
       opening=false;
       if(elsewhere)return;
       const fileError=error instanceof SaveError && error.status===500;
-      const reason=desktop || fileError?'Wordhoard couldn’t read the writing saved on this Mac.':
+      const reason=inApp || fileError?'Wordhoard couldn’t read the writing saved on '+journalDevice()+'.':
         error instanceof SaveError && error.status===403?'Open this journal with the latest launch link.':
-        'Wordhoard couldn’t reach your writing on this Mac.';
+        'Wordhoard couldn’t reach your writing on '+journalDevice()+'.';
       main.innerHTML=recovery('Couldn’t open your writing',reason,'reopen',
-        fileError && (desktop || error.readOnly)?error.message:
-        desktop?'If this keeps happening, quit Wordhoard and reopen it.':
+        fileError && (inApp || error.readOnly)?error.message:
+        inApp?'If this keeps happening, '+(ios?'close':'quit')+' Wordhoard and reopen it.':
         fileError?'Check that your journal folder is private and you have permission to read and write it. Then try again.':freshLink);
       main.focus();
       return;
@@ -2457,29 +3033,120 @@ async function init(){
   }while(newLink);
   opening=false;
   if(elsewhere)return;
-  today=iso();
-  for(const entry of entries.values())if(entry.date!==today)void finishDay(entry).catch(report);
+  today=writingToday(entries);
+  for(const entry of entries.values())if(entry.date<today)void finishDay(entry).catch(report);
   if(!installed)install();
-  showPage('today');
+  if(ios)openLastPage();
+  else showPage('today');
   initialized=true;
   $('#mast').hidden=false;
-  if(drafts().length)tell('You have an unsaved draft in Settings.',7000);
+  if(ios){
+    // Never keep the page waiting for them.
+    findDraftFiles().then(showUnsaved).catch(()=>{});
+    const run=asked;asked=undefined;
+    run?.();
+  }else if(drafts().length)tell('You have an unsaved draft in Settings.',7000);
+}
+// The first time the app is opened in a writing day it shows Today. After
+// that it returns to where the writer was.
+function firstOpening(){
+  if(read('opened')===today)return false;
+  remember('opened',today);
+  return true;
+}
+function openLastPage(){
+  const last=read('last-page');
+  if(firstOpening() || !isRecord(last))return showPage('today');
+  if(last.where==='project' && typeof last.id==='string' && projects.get(last.id)?.chapters.length)
+    return showPage('project',{id:last.id,chapter:typeof last.chapter==='string'?last.chapter:undefined});
+  if(last.where==='day' && typeof last.date==='string' && last.date<today && hasEntry(entries.get(last.date)))return showPage('day',{date:last.date});
+  const where=pages.find(name=>name===last.where);
+  showPage(where && where!=='write'?where:'today');
+}
+async function returned(){
+  if(!initialized || document.hidden)return;
+  await midnight();
+  // Unfinished forms and drafts that can't be saved stay on screen.
+  if(document.hidden || modal.open || locked() || !firstOpening())return;
+  if(page!=='write' || active || date!==today)await go('today');
 }
 function install(){
   installed=true;
-  if(!appleKeyboard()){
+  if(ios){
+    root.dataset.idiom=host.idiom;
+    document.addEventListener('visibilitychange',()=>returned().catch(report));
+    watchKeyboard(()=>{
+      fitEditor();clearCaret();
+      // A badge may have waited for the keyboard to close.
+      window.dispatchEvent(new Event('savestate'));
+    });
+    let width=window.innerWidth, turned: ReturnType<typeof setTimeout> | undefined;
+    window.addEventListener('resize',()=>{
+      clearCaret();
+      if(window.innerWidth===width)return;
+      width=window.innerWidth;
+      // When the device turns, every line breaks elsewhere, and iOS moves the
+      // page once more after this. In a long chapter that can be far from the caret.
+      clearTimeout(turned);
+      turned=setTimeout(()=>clearCaret(true),400);
+    });
+    const composed=(text: string)=>keepComposed(text,date,active?chapterName(active.project,active.chapter):'');
+    main.addEventListener('compositionupdate',event=>{if(event.target===writer?.editor)composed(event.data);});
+    main.addEventListener('compositionend',()=>{
+      // The editor has the word by now. Let its own draft hold it first.
+      keepDraftNow();
+      composed('');
+    });
+    // iOS only sends taps from places that listen for them.
+    main.addEventListener('click',()=>{});
+    $('[data-action="switch"]').title='Jump to a document';
+    $('#save').title='Save now';
+  }else if(!appleKeyboard()){
     $('[data-action="switch"]').title='Jump to a document (Ctrl+P)';
     $('#save').title='Save now (Ctrl+S)';
   }
   installClipboard();
-  tool=setupTools({getTotal:(day=iso())=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
-  $('#tools').insertAdjacentHTML('beforeend',ib('focus','maximize','Focus mode (F11)'));
+  tool=setupTools({getTotal:day=>dailyCount(entries.get(day)),setPrompt:text=>{pinned=text;drawPrompt();}});
+  $('#tools').insertAdjacentHTML('beforeend',ib('focus','maximize',wording.focus));
   setupNative(()=>openTodayFromReminder().catch(report),speechTarget,()=>{
     if(!modal.open && page!=='settings')go('settings').catch(report);
   },findCommand);
   window.history.scrollRestoration='manual';
-  flushBadges=watchBadges(()=>({entries,projects,today:iso()}),()=>go('badges'));
+  flushBadges=watchBadges(()=>({entries,projects,today:currentDay()}),()=>go('badges'));
   requestAnimationFrame(()=>requestAnimationFrame(()=>void prepareHistory()));
+  startSync(host,{
+    writing(){
+      if(!writer || !currentWriter(writer))return;
+      const {editor,entry,manuscript}=writer;
+      return {editor,entry,project:manuscript?.project??null,chapter:manuscript?.chapter??null};
+    },
+    busy:()=>!initialized || modal.open || locked() || !!finishing || !!settling || moving>0 || holding>0 || !held.empty || !!unplaced || !!pendingPop ||
+      !!unsaved()?.staged || dictating() || sprinting() || !!writer && !currentWriter(writer),
+    settle(){finishBlock();return flush();},
+    show:showMerged,
+  });
+  startSyncUI({
+    open:()=>initialized && page==='write'?{today,entry:entryFor(date),project:active?.project??null,chapter:active?.chapter??null}:undefined,
+    // Nobody is reading in a window that isn't in front.
+    busy:()=>modal.open || holding>0 || !!writer?.editor.composition || document.hasFocus() && document.activeElement===writer?.editor,
+    still(change){
+      const line=lineAt();
+      change();
+      const top=line?.find();
+      if(line && top!==undefined && top!==line.top)scrollBy(0,top-line.top);
+    },
+    go:openNamed,
+    settings:()=>{go('settings').then(()=>document.querySelector('#sync')?.scrollIntoView(),report);},
+    changed(){
+      // The advice about backups depends on it.
+      if(page!=='settings')return;
+      if(!backupDue())document.querySelector('#backup-due')?.remove();
+      const line=document.querySelector('#last-backup');
+      if(line)line.outerHTML=backupLine();
+    },
+    choose:choosePair,
+    restore:restoreCopy,
+  });
   setInterval(midnight,5000);
   window.addEventListener('focus',midnight);
   window.addEventListener('resize',fitEditor);
@@ -2513,7 +3180,7 @@ window.addEventListener('launchkey',async()=>{
   else if(!retryRoute)flush();
 });
 applyStyle();
-if(!desktop)listenForLaunch(()=>!elsewhere && (
+if(!inApp)listenForLaunch(()=>!elsewhere && (
   !!document.querySelector('[data-action="reopen"]') || dirty() || !!checkingGoal || !!refreshNeeded
 ),openedElsewhere);
 init();

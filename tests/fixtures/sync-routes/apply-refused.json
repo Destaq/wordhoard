@@ -1,0 +1,88 @@
+{
+  "reply": {
+    "body": {
+      "error": "Wordhoard couldn’t combine the two versions. Both are safe.",
+      "reason": "lines"
+    },
+    "status": 422
+  },
+  "request": {
+    "body": {
+      "answers": {},
+      "dayDrafts": [],
+      "entries": [
+        {
+          "activeMs": 0,
+          "breaks": 0,
+          "completedAt": null,
+          "date": "2027-01-10",
+          "goal": 750,
+          "live": {
+            "c0000000-0000-4000-8000-000000000003": [
+              0,
+              4,
+              10,
+              14
+            ],
+            "c0000000-0000-4000-8000-000000000005": [
+              0
+            ],
+            "c0000000-0000-4000-8000-000000000006": [
+              0
+            ]
+          },
+          "manuscripts": {
+            "64f81d73-dff9-4442-8ab3-60913d25cb5d": 4
+          },
+          "origins": [
+            [
+              0,
+              25,
+              "pasted"
+            ]
+          ],
+          "pageWords": 6,
+          "peakWords": 8,
+          "projectWords": 4,
+          "revision": 2,
+          "sessionTimeline": [
+            [
+              1799575220000,
+              4
+            ],
+            [
+              1799575220000,
+              8
+            ]
+          ],
+          "startedAt": 1799575220000,
+          "text": "The night train was late.",
+          "timeTo750Ms": null,
+          "timeline": [
+            [
+              1799575220000,
+              4
+            ],
+            [
+              1799575220000,
+              8
+            ]
+          ],
+          "tokens": "",
+          "updatedAt": 0
+        }
+      ],
+      "gone": [],
+      "id": "hash-3",
+      "names": [
+        "day.2027-01-10",
+        "part.2027-01-10.c0000000-0000-4000-8000-000000000001"
+      ],
+      "notes": [],
+      "pairs": {},
+      "projects": []
+    },
+    "method": "PUT",
+    "path": "/api/sync/apply"
+  }
+}

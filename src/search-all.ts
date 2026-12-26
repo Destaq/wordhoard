@@ -1,7 +1,9 @@
 import { findMatches, type FindOptions, type Match } from './find-text.ts'
+import { host } from './host.ts'
 import { fullDate, hasEntry, number, plural } from './journal.ts'
 import { bookDefinitions, type Definitions } from './references.ts'
 import { chapterName, scenes, type Scene } from './scenes.ts'
+import { asTyped } from './glass.ts'
 import { searchText } from './search-text.ts'
 import { appleKeyboard, shortcutModifier } from './shortcuts.ts'
 import type { Entries, Project } from './types.ts'
@@ -103,17 +105,17 @@ export function openSearch({entries, project, find, open, replace}: Library) {
   popup('Search ' + what, `<div id="search-all" role="search">
     <input id="all-query" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="all-results"
       aria-label="Search ${escape(book?.title ?? 'your journal')}" placeholder="Search ${escape(book?.title ?? 'your journal')}"
-      autocomplete="off" spellcheck="false" maxlength="4096">
+      autocomplete="off" spellcheck="false" maxlength="4096"${asTyped}>
     <div class="find-options">
       <label><input type="checkbox" id="all-case">Match case</label>
       <label><input type="checkbox" id="all-word">Whole word</label>
       <button type="button" class="text-btn" id="all-toggle" aria-controls="all-replace" aria-expanded="false" ${replace ? '' : 'hidden'}>Replace ${icon('chevron-down')}</button>
     </div>
-    <div id="all-replace" hidden><input id="all-with" aria-label="Replace with" placeholder="Replace with" autocomplete="off" spellcheck="false">
+    <div id="all-replace" hidden><input id="all-with" aria-label="Replace with" placeholder="Replace with" autocomplete="off" spellcheck="false"${asTyped}>
       <button type="button" class="btn" id="all-preview">Preview changes…</button></div>
     <p id="all-count" role="status"></p>
     <div id="all-results" role="listbox" aria-label="Matches"></div>
-    <p class="hint">↑ ↓ to choose · Enter to open · ${keys} + Shift + F to return here</p></div>`, true)
+    ${host.platform === 'ios' ? '' : `<p class="hint">↑ ↓ to choose · Enter to open · ${keys} + Shift + F to return here</p>`}</div>`, true)
   const root = $('#search-all', modal), field = $<HTMLInputElement>('#all-query', root), box = $('#all-results', root)
   const matchCase = $<HTMLInputElement>('#all-case', root), word = $<HTMLInputElement>('#all-word', root)
   const preview = $<HTMLButtonElement>('#all-preview', root), replacement = $<HTMLInputElement>('#all-with', root)

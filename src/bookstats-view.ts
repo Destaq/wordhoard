@@ -3,6 +3,7 @@ import {activity, daysBetween, forecast, type BookAnalysis, type BookDay} from '
 import {chapterName, unitTitle} from './scenes.ts'
 import {calendarLabel, dateOf, number, plural} from './journal.ts'
 import {isProjectTarget, type Project, type ProjectTarget} from './types.ts'
+import {valueHint} from './chart-values.ts'
 
 type Helpers=Pick<typeof import('./insights.ts'),'esc'|'fold'|'note'|'decimal'>
 export type SaveTarget=(project: Project,target?: ProjectTarget)=>Promise<boolean>
@@ -174,7 +175,7 @@ function sceneMap({chapters,sceneCount,median}: BookAnalysis, names: string[], u
       <span>${lengths.length} · ${number(Math.round(median))}</span></li>`
   }).join('')
   return fold('Scene map',summary,note('Longer segments mean longer scenes. The numbers on the right show the scene count and median words per scene.')+
-    '<ol class="book-scenes" role="list">'+rows+'</ol>')
+    valueHint('Tap a segment for its length.')+'<ol class="book-scenes" role="list">'+rows+'</ol>')
 }
 
 export function bookReport(data: BookAnalysis, project: Project, today: string, helpers: Helpers) {

@@ -276,6 +276,8 @@ func testReminders() {
     precondition(writing[0].content.body.contains("312 of 750"))
     precondition(writing.dropFirst().allSatisfy { $0.content.body.contains("Nothing yet") })
     precondition(writing.allSatisfy { parts($0).hour == 19 && parts($0).minute == 0 })
+    // With no zone of its own, 7 pm is 7 pm wherever he has traveled.
+    precondition(writing.allSatisfy { parts($0).timeZone == nil && parts($0).calendar == nil })
     // Crossing into daylight saving keeps the reminder at the same local hour.
     precondition(calendar.date(from: parts(writing[1])) == date(29, 19))
     let more = schedule(progress(313), morning)
@@ -309,4 +311,19 @@ func testReminders() {
     precondition(schedule(third, date(29, 0)) == finished)
     precondition(schedule(third, date(30, 0)).count == 30)
     precondition(schedule(progress(312), date(29, 0))[0].content.body.contains("Nothing yet"))
+
+    // After flying west, it's the 27th here and he is writing the 28th.
+    func shifted(_ p: ReminderProgress, _ now: Date, time: Int = 19 * 60) -> [UNNotificationRequest] {
+        let requests = schedule(p, now, time: time)
+        precondition(!requests.contains { $0.identifier.hasSuffix("2026-03-27") }, "Reminded about a finished day")
+        return requests
+    }
+    precondition(shifted(progress(312), date(27, 8)) == schedule(progress(312), date(28, 0)))
+    precondition(shifted(progress(312), date(27, 23))[0].content.body.contains("312 of 750"))
+    precondition(shifted(progress(0), date(27, 8)) == schedule(progress(0), date(28, 0)))
+    precondition(shifted(third, date(27, 8)) == finished)
+    let combined = shifted(progress(0), date(27, 8), time: 21 * 60 + 30)
+    precondition(combined.count == 30 && combined[0] == sameTime[0])
+    // Two days ahead means a wrong clock, not a flight.
+    precondition(schedule(progress(312), date(26, 8))[0].identifier == "reminder.daily.2026-03-26")
 }

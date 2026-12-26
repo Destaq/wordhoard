@@ -46,7 +46,8 @@
 .craft-density .ins-balance>div:first-child { position:sticky; left:0; z-index:1; background:var(--paper); }
 .craft-density .ins-balance button { flex:1; position:relative; max-width:3rem; }
 .craft-density .ins-balance button:focus-visible { outline-offset:-2px; }
-.craft-density .ins-balance button:is(:hover,:focus-visible) i { background:var(--ink); }
+.craft-density .ins-balance button:focus-visible i{background:var(--ink);}
+@media(hover:hover){.craft-density .ins-balance button:hover i{background:var(--ink);}}
 .craft-density .ins-balance i { min-height:3px; }
 .craft-density .level { transform:translateY(50%); }
 .craft-density .density-skip b { text-decoration:line-through; }

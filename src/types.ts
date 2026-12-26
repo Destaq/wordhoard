@@ -288,7 +288,7 @@ export interface ProjectsResponse { projects: Project[] }
 export type DatedChapter = Omit<DayDraft, 'date'>
 export interface ChaptersResponse { chapters: DatedChapter[] }
 export interface DraftsResponse { dayDrafts: DayDraft[] }
-export interface ProjectUpdate extends Project { activity?: Entry, editedChapter?: string, editedChapters?: string[], joinedChapter?: string, projectSize?: number }
+export interface ProjectUpdate extends Project { activity?: Entry, editedChapter?: string, editedChapters?: string[], joinedChapter?: string, projectSize?: number, keepPrevious?: boolean }
 export interface SavedProject extends Project { activity?: Entry, backfilled?: boolean, settled?: boolean }
 export interface Conflict { entry?: Entry | null, project?: Project | null }
 

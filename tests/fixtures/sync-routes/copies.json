@@ -1,0 +1,22 @@
+{
+  "reply": {
+    "body": {
+      "copies": [
+        {
+          "at": 1799575240000,
+          "book": null,
+          "id": "00000018-0000-4000-8000-000000000000",
+          "name": "day.2027-01-10",
+          "reason": "merge",
+          "start": "The train never came. Not once.",
+          "title": ""
+        }
+      ]
+    },
+    "status": 200
+  },
+  "request": {
+    "method": "GET",
+    "path": "/api/sync/copies"
+  }
+}

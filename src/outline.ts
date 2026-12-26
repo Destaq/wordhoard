@@ -4,10 +4,17 @@ import type { Editor } from './editor.ts'
 import { bookDefinitions, type Definitions } from './references.ts'
 import { chapterName, scenes, unitTitle, type Scene } from './scenes.ts'
 import { $, escape, ib, tell } from './ui.ts'
+import { leaveWriting, returnToWriting } from './glass.ts'
 import { chapterSize, number, plural } from './journal.ts'
 
-// Only pin the panel when it fits in the margin of the full writing column.
 let pinned = false
+// Moving over wraps the text again, so keep the line being read in place.
+function keepPlace(change: () => void) {
+  const line = document.elementsFromPoint(innerWidth * .6, innerHeight * .4).find(el => el.matches('.ln'))
+  const before = line?.getBoundingClientRect().top ?? 0
+  change()
+  if (line) window.scrollBy(0, line.getBoundingClientRect().top - before)
+}
 // How far a pinned panel was scrolled when another chapter opened.
 let scrolled = 0
 // The outline marks the scene that crosses a line about a third of the way
@@ -18,7 +25,12 @@ interface Outlined { text: string, definitions?: Definitions, list: Scene[], lin
 const outlines = new WeakMap<Chapter, Outlined>()
 export function setupOutline(ed: Editor, project: Project, chapter: Chapter, book: Pick<BookPage, 'root' | 'at' | 'open'>, nameChanged: () => void) {
   const trigger = $('[data-action="outline"]')
-  const wide = matchMedia('(min-width: 87rem)')
+  // Only pin the panel when it fits in the margin of the full writing column. On
+  // an iPad on its side the page moves over instead. 66rem is wider than any
+  // iPad held upright, including while the keyboard makes that page look wide.
+  const touch = matchMedia('(pointer: coarse)').matches
+  const wide = matchMedia(touch ? '(min-width: 66rem)' : '(min-width: 87rem)')
+  const move = (change: () => void) => touch && wide.matches ? keepPlace(change) : change()
   let panel: HTMLDialogElement | undefined, timer: number | undefined, sizes: ResizeObserver | undefined
   const story = project.kind === 'story'
   const links = bookDefinitions(project.chapters), definitions = links.size ? links : undefined
@@ -175,11 +187,13 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
   }
   function hide(refocus = true) {
     if (!panel) return
-    const y = scrollY
+    let y = scrollY
     trigger.setAttribute('aria-expanded', 'false')
     trigger.removeAttribute('aria-controls')
-    panel.close()
-    panel.remove()
+    const closing = panel
+    move(() => { closing.close(); closing.remove() })
+    // On an iPad the page has just moved over, with the line being read in place.
+    if (touch && wide.matches) y = scrollY
     panel = shown = page = marked = entered = undefined
     drawn = []
     buttons.length = 0
@@ -189,7 +203,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     sizes?.disconnect()
     wide.removeEventListener('change', resize)
     if (!refocus) return
-    ed.focus({preventScroll:true})
+    returnToWriting(ed)
     // WebKit still scrolls to a caret out of sight. Stay on the page being read.
     if (scrollY !== y) window.scrollTo(scrollX, y)
   }
@@ -212,12 +226,14 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
   }
   // Return to the chapter being written, at its caret or somewhere else.
   function back(pos?: number) {
+    if (!panel) leaveWriting()
     if (!wide.matches) hide(false)
-    ed.focus({preventScroll:true})
+    returnToWriting(ed)
     if (pos !== undefined) ed.setSelectionRange(pos)
     land()
   }
   function show(keyboard = false, at?: number) {
+    leaveWriting()
     panel = document.createElement('dialog')
     panel.className = 'outline'
     panel.id = 'manuscript-outline'
@@ -262,10 +278,11 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     panel.addEventListener('focusout', schedule)
     panel.addEventListener('cancel', ev => { ev.preventDefault(); hide() })
     for (const row of panel.querySelectorAll<HTMLButtonElement>('.outline-chapters button')) rows.set(row.dataset.chapter ?? '', row)
-    ed.before(panel)
+    const opening = panel
+    ed.before(opening)
     trigger.setAttribute('aria-expanded', 'true')
     trigger.setAttribute('aria-controls', panel.id)
-    if (wide.matches) panel.open = true
+    if (wide.matches) move(() => { opening.open = true })
     else panel.showModal()
     browsing = false
     if (at === undefined) {

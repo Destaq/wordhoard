@@ -63,7 +63,7 @@ test('a story’s outline has one flat list of scenes', async t => {
   outline.toggle()
   assert.equal($('.outline-chapters').previousElementSibling?.firstChild?.textContent?.trim(), 'Scenes')
   assert.deepEqual(Array.from(document.querySelectorAll('.outline-chapters button span'), el => el.textContent), ['At home', 'Away'])
-  assert.equal(document.querySelector('.scene-list'), null)
+  assert.ok(!document.querySelector('.scene-list'))
 })
 
 test('the outline finds the scene on screen whatever line endings a chapter was saved with', async t => {

@@ -1,5 +1,6 @@
 import {calendarLabel, monthShift, monthTitle, plural} from './journal.ts'
 import type {HabitAnalysis, HabitTiming} from './habitstats.ts'
+import {valueHint} from './chart-values.ts'
 
 type Helpers=Pick<typeof import('./insights.ts'),'fold'|'esc'|'note'|'decimal'>
 
@@ -30,7 +31,7 @@ function bars(name: string, values: (number|null)[], labels: string[], ticks: st
     return `<i title="${labels[i]}" style="height:${height}%"></i>`
   })
   return `<div role="img" class="ins-cadence habit-bars" aria-label="${name}. ${labels.join('. ')}">${columns.join('')}</div>
-    <div class="ins-scale" aria-hidden="true">${ticks.map(t=>'<span>'+t+'</span>').join('')}</div>`
+    <div class="ins-scale" aria-hidden="true">${ticks.map(t=>'<span>'+t+'</span>').join('')}</div>${valueHint('Tap a bar for its value.')}`
 }
 
 function runs({longest,warmup,trend}: HabitTiming, month: string, {fold,decimal,note}: Helpers) {

@@ -28,6 +28,14 @@ export function rememberBadges(keys:Iterable<string>){
   if(key)try{localStorage.setItem(key,JSON.stringify([...keys]))}catch{}
 }
 
+/** Earned and celebrated on another device already. */
+export function knowBadges(keys:string[],today:string){
+  const known=keys.length && seenBadges(badgeStats([],[],today).badges)
+  if(!known)return
+  for(const key of keys)known.add(key)
+  rememberBadges(known)
+}
+
 // Until 1.0.6 this badge could count words typed again after a cut and span
 // a long pause. Its old record stays where it is, in the journal and in
 // every backup, but only the date is used, once the samples prove the

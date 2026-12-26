@@ -1,0 +1,26 @@
+{
+  "name": "day.2027-01-05",
+  "about": "Line breaks stay as they came.",
+  "body": {
+    "date": "2027-01-05",
+    "goal": 750,
+    "text": "One.\r\n\r\nTwo.\r\n",
+    "origins": [
+      [
+        0,
+        14,
+        "typed",
+        "2027-01-05"
+      ]
+    ],
+    "ids": {
+      "0": [
+        "aaaaaaaa-1111-4aaa-8aaa-000000000001",
+        0
+      ]
+    }
+  },
+  "canonical": "{\"date\":\"2027-01-05\",\"goal\":750,\"ids\":{\"0\":[\"aaaaaaaa-1111-4aaa-8aaa-000000000001\",0]},\"origins\":[[0,14,\"typed\",\"2027-01-05\"]],\"text\":\"One.\\r\\n\\r\\nTwo.\\r\\n\"}",
+  "hash": "0eb04a2dceb1ea5420ecdd7a25b48ed8",
+  "textHash": "0bb30c48ec80e772e3f61af8c2ddafe3"
+}
