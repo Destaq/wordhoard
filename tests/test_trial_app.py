@@ -350,7 +350,7 @@ class TrialSourceTest(unittest.TestCase):
     def test_every_connection_is_checked(self):
         opened = [file.name for file in (DESKTOP / "Sources").glob("*.swift") if "sqlite3_open" in file.read_text()]
         self.assertEqual(opened, ["SQLite.swift"])
-        self.assertRegex(self.source("SQLite"), r"init\(_ path: String\) throws \{\n        try SyncBuild\.trial\?\.check\(file: path\)")
+        self.assertRegex(self.source("SQLite"), r"init\(_ path: String, readOnly: Bool = false\) throws \{\n        try SyncBuild\.trial\?\.check\(file: path\)")
 
 
 if __name__ == "__main__":

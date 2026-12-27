@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import './dom.mjs'
 import { roundTrip } from './export.ts'
@@ -9,9 +8,10 @@ import { plainWords } from '../src/journal.ts'
 import { lexMarkdown, markdown } from '../src/markdown.ts'
 import { chapterTexts } from '../src/manuscript.ts'
 import { chapterMarkdown } from '../src/references.ts'
-import { manuscriptDocx, prepareScript, prepareSubmission, roundedWords, xml, type Manuscript, type SubmissionDetails } from '../src/docx.ts'
+import { entryDocx, manuscriptDocx, prepareScript, prepareSubmission, roundedWords, xml, type Manuscript, type SubmissionDetails } from '../src/docx.ts'
 import { isRecord } from '../src/types.ts'
 import { readZip } from './pdf-text.ts'
+import { runWith } from './run-with.ts'
 
 const writer: SubmissionDetails = {
   legalName: 'Ada Nováková', byline: 'L. D’Arcy', address: '12 Lake & Hill\nPraha 1',
@@ -23,7 +23,7 @@ const writer: SubmissionDetails = {
 // the running header, including its PAGE field, in the package on every OS.
 function inspect(work: Manuscript, details = writer, only?: number) {
   const input = only === undefined ? manuscriptDocx(work, details) : prepareSubmission(work, only).docx(details)
-  const result = spawnSync('python3', ['-c', `
+  const result = runWith(input, 'python3', ['-c', `
 import json, pathlib, subprocess, sys, tempfile, zipfile
 import xml.etree.ElementTree as ET
 
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as folder:
             br.text = '\\n'
         parts['text'] = '\\n'.join(''.join(p.itertext()) for p in doc.findall('.//{*}p'))
     print(json.dumps(parts))
-`], {input, encoding: 'utf8'})
+`])
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)
   const parts: unknown = JSON.parse(result.stdout)
@@ -510,4 +510,20 @@ test('Arabic and Hebrew paragraphs and phrases carry their direction for Word', 
   assert.match(find('Ruth'), /<w:jc w:val="right"\/>/)
   assert.match(find('הנמל'), /<w:pStyle[^>]+><w:keepNext\/><w:bidi\/><w:spacing[^>]+><w:jc w:val="center"\/>/)
   assert.ok(paragraphs.includes('היא אמרה OK, thanks 5 ואז הלכה.'))
+})
+
+test('an entry is a plain Word document without a manuscript’s header or contact details', () => {
+  const text = 'It was *cold*.[^a]\n\n## Boats\n\n- [x] rope\n\n| Boat | Paint |\n|---|---|\n| Heron | blue |\n\n***\n\n> Said nobody.\n\n\tcode\n\n日記 🐑 שלום\n\n[^a]: At dawn.'
+  const {files} = readZip(entryDocx({title:'Low & high tide', date:'Saturday, December 26th, 2026', text}, 'A4'))
+  assert.ok(![...files.keys()].some(name => name.includes('header')))
+  assert.ok(![...files.values()].some(part => /header1|Header/.test(part)))
+  const page = files.get('word/document.xml')!, doc = new DOMParser().parseFromString(page, 'text/xml')
+  assert.ok(!doc.querySelector('parsererror'))
+  const lines = Array.from(page.matchAll(/<w:p>.*?<\/w:p>/gs), ([p]) => Array.from(p.matchAll(/<w:t [^>]*>([^<]*)/g), m => m[1]).join(''))
+  assert.deepEqual(lines, ['Saturday, December 26th, 2026', 'Low &amp; high tide', 'It was cold.1', 'Boats', '☑ rope', 'Boat', 'Paint', 'Heron', 'blue', '',
+    '* * *', 'Said nobody.', 'code', '日記 🐑 שלום', 'Notes', '[1] At dawn.'])
+  assert.match(page, /<w:pgSz w:w="11906" w:h="16838"\/>/)
+  assert.match(files.get('word/styles.xml')!, /w:line="276"/)
+  // Without a title, the date is the heading and isn't repeated.
+  assert.equal(readZip(entryDocx({title:'', date:'Saturday', text:'Fog.'}, 'US Letter')).files.get('word/document.xml')!.match(/Saturday/g)?.length, 1)
 })

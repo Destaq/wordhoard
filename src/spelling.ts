@@ -1,14 +1,17 @@
 import { watchModal } from './highlight.ts'
+import { readHost } from './host.ts'
 import { isRecord } from './types.ts'
 
 // WebKit only checks a word while it's typed, and forgets it when a line is
-// drawn again. So the Mac app checks every line near the screen, and the marks
-// are a CSS highlight, which never touches the text, the caret or undo.
+// drawn again. On iOS it doesn't even mark what is typed. So the app checks
+// every line near the screen, and the marks are a CSS highlight, which never
+// touches the text, the caret or undo.
 type Host = (message: Record<string, unknown>) => Promise<unknown> | undefined
 interface Part { node: Text, at: number }
-interface Mark { range: Range, text: string, at: number, length: number }
+interface Mark { range: Range, drawn: AbstractRange, text: string, at: number, length: number }
 interface Line { marks: Mark[], missing: string[] }
 
+const ios = readHost().platform === 'ios'
 export const canHighlight = typeof Highlight !== 'undefined' && !!CSS.highlights
 
 // The words as the writer sees them. A backslash takes no room, so it doesn't
@@ -51,18 +54,21 @@ export function setupSpelling(root: HTMLElement, host: Host,
     correct: (range: Range, text: string, y: number) => void, unsupported: () => void) {
   const highlight = new Highlight()
   const shown = new Map<Element, Line>(), changed = new Set<Element>()
-  // What macOS said about each piece of text. Until it has seen a new one,
+  // What the system said about each piece of text. Until it has seen a new one,
   // the words it has already called misspelled keep their marks.
   const known = new Map<string, number[]>(), wrong = new Set<string>()
   let on = false, composing = false, behind = false, frame = 0, busy = false, answered = false, round = 0
   let unwatch: (() => void) | undefined
   let typed: {node: Node, offset: number} | undefined, held: Element | undefined
   let target: {mark: Mark, y: number} | undefined
+  // While accents or characters are composed here, its marks move along with
+  // their words. The others don't, as WebKit draws slower when it has to follow.
+  let composed: Element | undefined
 
   const schedule = () => { if (on && !composing && !behind) frame ||= requestAnimationFrame(update) }
 
   function clear(line: Element) {
-    for (const {range} of shown.get(line)?.marks ?? []) highlight.delete(range)
+    for (const {drawn} of shown.get(line)?.marks ?? []) highlight.delete(drawn)
     shown.delete(line)
   }
 
@@ -102,8 +108,9 @@ export function setupSpelling(root: HTMLElement, host: Host,
         const range = document.createRange()
         range.setStart(a.node, Math.min(from - a.at, a.node.length))
         range.setEnd(b.node, Math.min(to - b.at, b.node.length))
-        highlight.add(range)
-        marks.push({range, text: piece, at, length})
+        const drawn = line === composed ? range : new StaticRange(range)
+        highlight.add(drawn)
+        marks.push({range, drawn, text: piece, at, length})
       }
       start += piece.length
     }
@@ -184,7 +191,7 @@ export function setupSpelling(root: HTMLElement, host: Host,
     }
   }
 
-  // The Mac's dictionary or language may be different now.
+  // The dictionary or language may be different now.
   function recheck(forget?: string) {
     if (forget) wrong.delete(forget)
     known.clear()
@@ -208,13 +215,30 @@ export function setupSpelling(root: HTMLElement, host: Host,
   }
   function onSelection() {
     const caret = document.getSelection()
+    if (ios) tellSelected(caret)
     if (!typed || caret?.focusNode === typed.node && caret.focusOffset === typed.offset) return
     typed = undefined
     if (held) changed.add(held)
     held = undefined
     schedule()
   }
-  // The app adds the corrections to its own menu, which opens after this event.
+  // iOS has its own menu for a selected word, with its corrections. The app only
+  // adds a way to learn the word, or to forget one it has learned.
+  let told = '-'
+  function tellSelected(selection: Selection | null) {
+    const range = selection?.isCollapsed === false && selection.rangeCount ? selection.getRangeAt(0) : undefined
+    // A word is on one line, and a long selection takes time to read.
+    const line = range && [...shown].find(([line]) => line.contains(range.startContainer) && line.contains(range.endContainer))?.[1]
+    const at = range && line?.marks.find(mark =>
+      mark.range.isPointInRange(range.startContainer, range.startOffset) && mark.range.isPointInRange(range.endContainer, range.endOffset))
+    const chosen = line && !at ? range?.toString().trim() ?? '' : ''
+    const text = at ? at.text.slice(at.at, at.at + at.length) : /^\S{1,100}$/.test(chosen) ? chosen : ''
+    const key = (at ? '+' : '-') + text
+    if (key === told) return
+    told = key
+    host({action: 'misspelling', text, at: 0, length: at ? text.length : 0})?.catch(() => {})
+  }
+  // The Mac app adds the corrections to its own menu, which opens after this event.
   function onMenu(ev: MouseEvent) {
     // The pointer may be on something in front of the word, like the sticky bar.
     const line = [...shown].find(([line]) => ev.target instanceof Node && line.contains(ev.target))?.[1]
@@ -237,6 +261,10 @@ export function setupSpelling(root: HTMLElement, host: Host,
   // Leave the text alone while accents or characters are being composed.
   function onComposition(ev: Event) {
     composing = ev.type === 'compositionstart'
+    if (composed) changed.add(composed)
+    const node = document.getSelection()?.focusNode ?? null
+    composed = composing ? [...shown.keys()].find(line => line.contains(node)) : undefined
+    if (composed) draw(composed)
     schedule()
   }
 
@@ -263,7 +291,7 @@ export function setupSpelling(root: HTMLElement, host: Host,
     root[listen]('compositionstart', onComposition)
     root[listen]('compositionend', onComposition)
     document[listen]('selectionchange', onSelection)
-    document[listen]('contextmenu', onMenu as EventListener)
+    if (!ios) document[listen]('contextmenu', onMenu as EventListener)
     window[listen]('scroll', schedule)
     window[listen]('resize', schedule)
     window[listen]('focus', onFocus)
@@ -274,12 +302,13 @@ export function setupSpelling(root: HTMLElement, host: Host,
       unwatch = watchModal(onModal)
       return
     }
+    if (told !== '-') tellSelected(null)
     unwatch?.()
     observer.disconnect()
     size.disconnect()
     clearAll()
     known.clear(); wrong.clear()
-    typed = undefined
+    typed = composed = undefined
     composing = false
     round++
   }

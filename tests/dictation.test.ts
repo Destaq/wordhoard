@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { globSync, statSync } from 'node:fs'
 import { copyFile, mkdtemp, rm, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { env } from 'node:process'
 import { test, type TestContext } from 'node:test'
 import type { Editor } from '../src/editor.ts'
 import { blankEntry, dailyCount, iso, shift } from '../src/journal.ts'
 import { editorDOM } from './editor-dom.ts'
+import { runWith } from './run-with.ts'
 
 // Run the page's real commands and event listeners. Only the surrounding
 // page, WK message handler and transport are stand-ins. Each GET reopens
@@ -48,8 +47,7 @@ const request: typeof fetch = async (path, options) => {
   assert.ok(home && typeof path === 'string' && path.startsWith('/api/'))
   const body: unknown = typeof options?.body === 'string' ? JSON.parse(options.body) : null
   const input = JSON.stringify({path, method: options?.method, body}) + '\n'
-  const result = spawnSync(store.command, [...store.args, home],
-    {input, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL', env: {...env, WORDS_HOME: home}})
+  const result = runWith(input, store.command, [...store.args, home], {WORDS_HOME: home})
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)
   const response: {body: unknown, status: number} = JSON.parse(result.stdout)

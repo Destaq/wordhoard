@@ -14,7 +14,11 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     func downloadDidFinish(_ download: WKDownload) {
         if let url = destinations.removeValue(forKey: download) {
+            #if SANDBOX_TRIAL
+            trial.exported.append(url)
+            #else
             NSWorkspace.shared.activateFileViewerSelecting([url])
+            #endif
         }
     }
 

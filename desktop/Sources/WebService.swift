@@ -124,7 +124,7 @@ struct Response: Error, Sendable {
                 "frame-ancestors 'none'; form-action 'none'; object-src 'none'; " +
                 "style-src 'self' 'unsafe-inline'; font-src 'self' data:; " +
                 "img-src 'self' data: blob:; media-src 'self' blob: data:; worker-src 'self' blob:"
-        ]) { _, value in value }
+        ]) { given, _ in given }
     }
 
     static func json(_ status: Int, _ value: [String: Any]) throws -> Response {
@@ -151,6 +151,7 @@ struct WebService: Sendable {
     private let home: URL?
     private let keepsOriginals: Bool
     private let clock: Clock
+    private let mustExist: Bool
     let publicRoot: URL
     let syncs: Bool
     private let watcher = OSAllocatedUnfairLock<(@Sendable (Request.Write) -> Void)?>(initialState: nil)
@@ -158,10 +159,11 @@ struct WebService: Sendable {
     func watch(_ action: @escaping @Sendable (Request.Write) -> Void) { watcher.withLock { $0 = action } }
 
     init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true, keepsOriginals: Bool = Journal.keepsOriginalsHere,
-         syncs: Bool = false, clock: Clock = .system) throws {
+         syncs: Bool = false, clock: Clock = .system, mustExist: Bool = false) throws {
         self.home = home
         self.clock = clock
         self.syncs = syncs
+        self.mustExist = mustExist
         self.keepsOriginals = keepsOriginals
         self.publicRoot = publicRoot.resolvingSymlinksInPath()
         if openImmediately { _ = try journal }
@@ -175,7 +177,9 @@ struct WebService: Sendable {
                 if let current { return current }
                 let result: Journal
                 do {
-                    if let home { result = try Journal(home: home, publicRoot: publicRoot, clock: clock, keepsOriginals: keepsOriginals) }
+                    if let home {
+                        result = try Journal(home: home, publicRoot: publicRoot, clock: clock, keepsOriginals: keepsOriginals, mustExist: mustExist)
+                    }
                     else { result = try DataFolder.open(publicRoot: publicRoot) }
                 } catch let error as DataFolder.Failure {
                     // Keep recovery advice (such as the newest backup) on the
@@ -210,8 +214,8 @@ struct WebService: Sendable {
             return nil
         } catch JournalError.differentJournal {
             return .differentJournal
-        } catch JournalError.readOnly {
-            return .error(500, JournalError.readOnly.localizedDescription)
+        } catch let error as JournalError where error == .readOnly || error == .newer {
+            return .error(500, error.localizedDescription)
         } catch let error as Response {
             return error
         } catch {
@@ -261,8 +265,8 @@ struct WebService: Sendable {
             response = error
         } catch JournalError.differentJournal {
             response = .differentJournal
-        } catch JournalError.readOnly {
-            response = .error(500, JournalError.readOnly.localizedDescription)
+        } catch let error as JournalError where error == .readOnly || error == .newer {
+            response = .error(500, error.localizedDescription)
         } catch let error as JournalError where error == .invalid || error == .goalChanged {
             response = .error(400, error.localizedDescription)
         } catch let error as Backups.Damage {

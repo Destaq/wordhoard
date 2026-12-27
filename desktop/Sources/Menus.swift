@@ -22,7 +22,9 @@ extension AppDelegate {
 
         let name = SyncBuild.name, app = menu(name)
         app.item("About \(name)", #selector(showAbout)).target = self
+        #if !STORE
         if SyncBuild.trial == nil { app.item("Check for Updates…", #selector(Updater.checkFromMenu)).target = updater }
+        #endif
         app.addItem(.separator())
         app.item("Settings…", #selector(showSettings), ",").target = self
         app.addItem(.separator())
@@ -69,7 +71,9 @@ extension AppDelegate {
 
         let help = menu("Help")
         help.item("Wordhoard Guide", #selector(showGuide), "?").target = self
+        #if !STORE
         help.item("Technical Notes", #selector(showReadme)).target = self
+        #endif
         NSApp.mainMenu = bar
         NSApp.windowsMenu = window
         NSApp.helpMenu = help
@@ -90,9 +94,11 @@ extension AppDelegate {
     @objc private func showGuide(_ sender: NSMenuItem) {
         NSWorkspace.shared.open(URL(string: "https://wordhoard.simonilincev.com/guide")!)
     }
+    #if !STORE
     @objc private func showReadme(_ sender: NSMenuItem) {
         if let url = Bundle.main.url(forResource: "README", withExtension: "md") {
             NSWorkspace.shared.open(url)
         }
     }
+    #endif
 }

@@ -1,13 +1,11 @@
-import { bookChoices, bookForm, journalMenu, manuscriptSource, scriptChoices, type JournalDay } from './book-export.ts'
-import { prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
+import { bookChoices, bookForm, entryMenu, journalMenu, manuscriptSource, scriptChoices, wordType, type JournalDay } from './book-export.ts'
+import { entryDocx, prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
 import { host } from './host.ts'
 import { $, btn, download, escape as esc, icon, modal, popup, read, remember, tell } from './ui.ts'
 
 type Submission = Pick<ReturnType<typeof prepareSubmission>, 'title' | 'docx'>
-
-const contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
 // Use the same defaults for a new form and for missing or damaged local preferences.
 function details(get: (key: keyof SubmissionDetails) => unknown): SubmissionDetails {
@@ -34,7 +32,7 @@ function complete(d: SubmissionDetails) {
 
 function saveDocument(work: Submission, d: SubmissionDetails) {
   try {
-    const file = new Blob([work.docx(d)], {type: contentType})
+    const file = new Blob([work.docx(d)], {type: wordType})
     download(work.title + '.docx', file)
     return true
   } catch (error) {
@@ -105,6 +103,11 @@ export function exportMenu(source: Manuscript & {id?: string}, only?: number) {
   menu(work, bookChoices(), 'Standard Word manuscript (.docx)', 'Markdown (.md)', () => download(work.markdownName + '.md', work.markdown),
     'The Word file includes your contact details. You can edit them in Settings.')
   book(work.title)
+}
+
+export function exportEntry(entry: JournalDay, day: string, saveMarkdown: () => void) {
+  const {title = '', text} = entry
+  entryMenu(entry, day, saveMarkdown, paper => entryDocx({title, date:day, text}, paper))
 }
 
 export function exportJournal(title: string, days: readonly JournalDay[], saveText: () => void,

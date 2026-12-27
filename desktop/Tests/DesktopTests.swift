@@ -297,6 +297,7 @@ struct DesktopTests {
         let root = service.publicRoot
         try Data("The desk".utf8).write(to: root.appending(component: "index.html"))
         try Data("export default 1".utf8).write(to: root.appending(component: "main.mjs"))
+        try Data("<svg/>".utf8).write(to: root.appending(component: "icons.svg"))
         try Data("private".utf8).write(to: root.appending(component: ".private"))
         let sounds = root.appending(component: "sounds")
         try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: false)
@@ -318,6 +319,7 @@ struct DesktopTests {
         precondition(index.headers["Date"]?.hasSuffix(" GMT") == true)
         precondition(index.headers["Content-Security-Policy"]?.contains("worker-src 'self' blob:") == true)
         precondition(index.headers["Cache-Control"] == "no-store" && index.headers["X-Frame-Options"] == "DENY")
+        precondition(get("/icons.svg").headers["Cache-Control"] == "private, max-age=3600")
         let module = get("/main.mjs?v=1")
         precondition(module.headers["Content-Type"] == "text/javascript; charset=utf-8")
         precondition(module.headers["Accept-Ranges"] == "bytes")

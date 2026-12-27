@@ -59,10 +59,10 @@ This is Stats for an invented writer. Since April they’ve filled 186 journal p
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/readme/daily-small-night.webp">
   <source media="(max-width: 600px)" srcset="docs/readme/daily-small.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/daily-night.webp">
-  <img src="docs/readme/daily.webp" width="830" alt="The Daily page for December 19: 1,486 words in 1 hour 53 minutes, at 13 words a minute. A curve climbs from 7:13 in the morning until 9:14 at night, with a long break marked in the middle.">
+  <img src="docs/readme/daily.webp" width="830" alt="The Daily page for December 19: 1,486 words in 1 hour 53 minutes, at 13 words a minute. A curve climbs from 7:13 in the morning until 9:14 at night. A shaded strip in the middle is a break of 11 hours and 22 minutes, from 8:50 am to 8:12 pm.">
 </picture>
 
-That was a Saturday, including the eleven hours off in the middle.
+That was a Saturday, including the eleven hours off in the middle. Point at the curve to see the time and how many words there were by then.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/readme/growth-small-night.webp">
@@ -105,7 +105,7 @@ You can bring in the draft you already have in Word. If it’s a Google Doc, dow
 
 <img src="docs/readme/paper.webp" width="830" alt="The same journal page on white, parchment and night paper.">
 
-Wordhoard opens on today’s page. **On this day** shows what you wrote on the same date in earlier months. Once you’ve kept a journal for more than a year, it shows earlier years instead.
+Wordhoard opens on today’s page. **On this day** shows what you wrote on the same date in earlier months. Once you’ve kept a journal for more than a year, it shows earlier years instead. To link to another day or to a manuscript, type `@` and pick it from the list.
 
 If you’d rather write about somebody else, there are 640 prompts. Here’s one:
 
@@ -154,7 +154,7 @@ There are six page sizes. Wordhoard hyphenates and justifies the lines, and the 
 | Book or story | Word, OpenDocument, RTF, Markdown, plain text, HTML | PDF, ePub, Word, Markdown, HTML |
 | Script | Fountain, and everything above | Screenplay PDF, ePub, Word, Fountain, HTML |
 | Journal | Plain text with `ENTRY` separators | PDF, ePub, plain text |
-| One journal page | Everything a book opens | Markdown, HTML |
+| One journal page | Everything a book opens | PDF, Word, Markdown, HTML |
 | Full backup | JSON | JSON |
 
 </details>

@@ -11,6 +11,8 @@ actor SyncLoop {
     /// connection. When it breaks, all of them fail, and the next one works. nil in
     /// tests that look at each try.
     private let secondTry: Duration?
+    /// Another app syncs this journal now. How this pass ended is no news then.
+    private let yields: @Sendable () -> Bool
     private var running: Task<SyncStatus, Never>?
     private var again = false
     private var failures = 0
@@ -26,8 +28,8 @@ actor SyncLoop {
 
     /// `progress` hears after each page and each upload.
     init(store: any SyncStoring, cloud: any Cloud, clock: Clock, secondTry: Duration? = .seconds(2),
-         progress: @escaping @Sendable () async -> Void = {}, merge: @escaping @Sendable () async -> MergeAnswer) {
-        (self.store, self.cloud, self.clock, self.secondTry, self.progress, self.merge) = (store, cloud, clock, secondTry, progress, merge)
+         yields: @escaping @Sendable () -> Bool = { false }, progress: @escaping @Sendable () async -> Void = {}, merge: @escaping @Sendable () async -> MergeAnswer) {
+        (self.store, self.cloud, self.clock, self.secondTry, self.yields, self.progress, self.merge) = (store, cloud, clock, secondTry, yields, progress, merge)
     }
 
     /// A second request during a pass starts one more afterwards, however often it comes.
@@ -42,6 +44,7 @@ actor SyncLoop {
             repeat {
                 again = false
                 status = await pass()
+                if yields() { break }
                 // Without iCloud, or with something in the way, nothing else counts what waits.
                 if status.state != .off, status.state != .idle { status.noted = (try? store.countWaiting()) != nil }
                 if status.state != .off, status.state != noted {

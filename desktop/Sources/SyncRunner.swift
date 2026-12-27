@@ -112,8 +112,37 @@ struct SyncSchedule {
     }
 }
 
+/// Another app on this Mac that has the same journal open and syncs it. Only
+/// the app from the App Store looks for one, and leaves the syncing to it.
+protocol OtherApp: Sendable {
+    /// From any thread, and quick: it is asked before every call to iCloud.
+    var syncs: Bool { get }
+    /// Looks now, before something begins that needs iCloud.
+    @MainActor func look()
+    /// Tells when that has changed. nil: nobody listens any more.
+    @MainActor func watch(_ changed: (@MainActor () -> Void)?)
+}
+
+/// Stops asking iCloud as soon as the other app is there. An upload that was
+/// under way counts as one without an answer, as after a crash.
+private struct YieldingCloud: Cloud {
+    let cloud: any Cloud, other: any OtherApp
+    private func ask<T>(_ action: () async throws -> T) async throws -> T {
+        if other.syncs { throw CloudError.retry(after: 60) }
+        return try await action()
+    }
+    func account() async throws -> String? { try await ask { try await cloud.account() } }
+    func prepare() async throws { try await ask { try await cloud.prepare() } }
+    func unreadable() async throws -> Bool { try await ask { try await cloud.unreadable() } }
+    func removeUnreadable(of account: String) async throws { try await ask { try await cloud.removeUnreadable(of: account) } }
+    func changes(since token: Data?) async throws -> CloudPage { try await ask { try await cloud.changes(since: token) } }
+    func summary() async throws -> (days: Int, books: Int) { try await ask { try await cloud.summary() } }
+    func save(_ items: [CloudItem]) async throws -> [String: Data] { try await ask { try await cloud.save(items) } }
+    func fetch(_ names: [String]) async throws -> (items: [CloudItem], missing: [String]) { try await ask { try await cloud.fetch(names) } }
+}
+
 /// Runs the loop while the app is open: at the right times, with the page's
-/// help, and with news for the page. One for the life of the app.
+/// help, and with news for the page. One for each journal the app opens.
 @MainActor
 final class SyncRunner {
     struct Page {
@@ -121,16 +150,17 @@ final class SyncRunner {
         let merge: @MainActor () async -> String?
         let send: @MainActor ([String: String]) -> Void
     }
-    enum Failure: String { case signedOut, offline, full, backup, unsupported, other }
+    enum Failure: String, Error { case signedOut, offline, full, backup, unsupported, otherApp, other }
     nonisolated static let actions: Set<String> = ["status", "now", "enable", "disable", "resume", "choose", "showCopy"]
 
     private let service: WebService, page: Page, clock: Clock
     private let connect: @Sendable () -> any Cloud
     private let writer: @Sendable (Journal) throws -> String
+    private let other: (any OtherApp)?
     private(set) var schedule = SyncSchedule()
     private var made: (loop: SyncLoop, cloud: any Cloud)?
     private var timer: Task<Void, Never>?
-    private var passes = 0, started = 0, asking = false, joining = false, tried = false, reads = 0, sent = NSDictionary(), leaving = false
+    private var passes = 0, started = 0, asking = false, joining = false, tried = false, reads = 0, sent = NSDictionary(), leaving = false, retired = false
     /// How long a pass waits for the page, in seconds: usually, and when the app is about to be suspended.
     var patience = (usual: 30.0, leaving: 5.0)
     private var reporting: Task<Void, Never>?, newer = false
@@ -143,13 +173,14 @@ final class SyncRunner {
     private var observers = [any NSObjectProtocol](), network: NWPathMonitor?, connected = true
 
     init(_ service: WebService, page: Page, clock: Clock = .system, writer: @escaping @Sendable (Journal) throws -> String = { try $0.syncWriter() },
-         cloud: @escaping @Sendable () -> any Cloud) {
-        (self.service, self.page, self.clock, self.writer, connect) = (service, page, clock, writer, cloud)
+         other: (any OtherApp)? = nil, cloud: @escaping @Sendable () -> any Cloud) {
+        (self.service, self.page, self.clock, self.writer, self.other, connect) = (service, page, clock, writer, other, cloud)
         service.watch { [weak self] write in Task { @MainActor in self?.stored(write) } }
+        other?.watch { [weak self] in self?.otherChanged() }
     }
-    convenience init?(_ service: WebService, page: Page) {
+    convenience init?(_ service: WebService, page: Page, other: (any OtherApp)? = nil) {
         guard service.syncs, let place = SyncBuild.place else { return nil }
-        self.init(service, page: page) { CloudKitCloud(AppleDatabase(place), place) }
+        self.init(service, page: page, other: other) { CloudKitCloud(AppleDatabase(place), place) }
         watchDevice()
     }
 
@@ -163,11 +194,39 @@ final class SyncRunner {
         if let made { return made }
         let journal = try await store { $0 }
         if let made { return made }
-        let cloud = connect(), loop = SyncLoop(store: journal, cloud: cloud, clock: clock, progress: { [weak self] in await self?.report() }) { [weak self] in
-            await self?.askPage() ?? .noPage
+        let other = other, apple = connect(), cloud: any Cloud = if let other { YieldingCloud(cloud: apple, other: other) } else { apple }
+        let loop = SyncLoop(store: journal, cloud: cloud, clock: clock, yields: { other?.syncs == true }, progress: { [weak self] in await self?.report() }) {
+            [weak self] in await self?.askPage() ?? .noPage
         }
         made = (loop, cloud)
         return (loop, cloud)
+    }
+
+    // MARK: The other app
+
+    private var yields: Bool { other?.syncs == true }
+    private func otherChanged() {
+        if retired { return }
+        if yields {
+            Task { await report() }
+            return
+        }
+        // It has gone, also if it was killed. What it had under way is in the
+        // journal. This loop may remember more about the journal than is true now.
+        if passes == 0 { made = nil }
+        start(.returned)
+    }
+
+    /// The app opens another journal. What was written last still goes out, but
+    /// nobody asks the page any more, which shows the next one.
+    func retire() async {
+        retired = true
+        other?.watch(nil)
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        network?.cancel()
+        await finish()
+        timer?.cancel()
     }
 
     // MARK: Reasons
@@ -198,7 +257,7 @@ final class SyncRunner {
     }
     /// The writer signed out, or in again. Nothing else tells the loop.
     func accountChanged() async {
-        guard let state = try? await store({ try $0.state() }), state.enabled else { return }
+        guard !yields, let state = try? await store({ try $0.state() }), state.enabled else { return }
         if state.pause == .otherAccount {
             guard let account = try? await connection().loop.account(), account == state.account else { return }
             try? await store { try $0.pause(nil) }
@@ -235,7 +294,7 @@ final class SyncRunner {
     private func plan() {
         timer?.cancel()
         schedule.looked(clock.now())
-        guard passes == 0, let next = schedule.next else { timer = nil; return }
+        guard passes == 0, !retired, let next = schedule.next else { timer = nil; return }
         let wait = max(0, next.at.timeIntervalSince(clock.now()))
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
@@ -248,6 +307,7 @@ final class SyncRunner {
     /// Nothing is under way, and nothing about to begin.
     var isQuiet: Bool { started == 0 && passes == 0 && reporting == nil }
     private func start(_ reason: Trigger) {
+        if retired { return }
         started += 1
         Task {
             await pass(reason)
@@ -268,7 +328,23 @@ final class SyncRunner {
             plan()
             return nil
         }
-        guard on else { return nil }
+        guard on else {
+            // The other app on this journal has turned it off.
+            if sent["enabled"] as? Bool == true { await report() }
+            return nil
+        }
+        other?.look()
+        if yields {
+            // The other app finds in the journal what was written here, but only when it
+            // looks again. Counted there, neither of the two calls it up to date before.
+            try? await store { try $0.countWaiting() }
+            schedule.began()
+            schedule.ended(SyncStatus(state: .idle), clock.now())
+            (looked, missed) = (false, nil)
+            await report()
+            plan()
+            return nil
+        }
         passes += 1
         timer?.cancel()
         schedule.began()
@@ -292,6 +368,9 @@ final class SyncRunner {
             // Without the Keychain the journal can still say how much waits.
             if error is WriterProblem { try? await store { try $0.countWaiting() } }
         }
+        // It came in the middle. That is no reason to wait once it has gone. Nobody
+        // knows how far this pass got, so nothing counts as looked at.
+        if yields { status = SyncStatus(state: .idle, noted: false) }
         if status.noted { (sure, looked, missed) = (max(sure, seen), true, nil) } else { (looked, missed) = (false, status.state) }
         schedule.ended(status, clock.now())
         passes -= 1
@@ -301,6 +380,7 @@ final class SyncRunner {
     }
 
     private func askPage() async -> MergeAnswer {
+        if retired || yields { return .noPage }
         asking = true
         defer { asking = false }
         let merge = page.merge
@@ -349,10 +429,17 @@ final class SyncRunner {
         }
         // Nobody knows meanwhile whether iCloud has something new.
         if status["state"] as? String == "waiting", let again = schedule.rests(clock.now()) { status["again"] = Int(again.timeIntervalSince1970 * 1000) }
+        // The other app asks, combines and sends. Two pages must not do the same.
+        if yields, status["enabled"] as? Bool == true {
+            status["state"] = "otherApp"
+            status["ready"] = 0
+            for name in ["question", "again", "unsent", "unsure"] { status[name] = nil }
+        }
         status["number"] = number
         return status
     }
     private func report() async {
+        if retired { return }
         if let reporting {
             newer = true
             return await reporting.value
@@ -384,7 +471,9 @@ final class SyncRunner {
     /// `failed` if nothing was done.
     func perform(_ action: String, _ choice: String? = nil) async -> [String: Any] {
         var failure: Failure?
+        other?.look()
         do {
+            if yields, ["enable", "choose", "resume"].contains(action) { throw Failure.otherApp }
             switch action {
             case "now": await pass(.manual)
             case "enable": try await enable()
@@ -395,7 +484,11 @@ final class SyncRunner {
                 timer?.cancel()
             default: break
             }
-        } catch { failure = Self.failure(error) }
+        } catch {
+            failure = Self.failure(error)
+            // It came in the middle, and iCloud wasn't asked any more.
+            if yields, failure == .offline { failure = .otherApp }
+        }
         var answer = await status()
         answer["failed"] = failure?.rawValue
         // The page shows this answer now, so the next message can't be left out as a repetition.
@@ -409,6 +502,7 @@ final class SyncRunner {
     }
 
     private static func failure(_ error: any Error) -> Failure {
+        if let failure = error as? Failure { return failure }
         if error is BackupFailure { return .backup }
         return switch error as? CloudError {
         case .signedOut: .signedOut

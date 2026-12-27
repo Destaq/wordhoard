@@ -26,10 +26,11 @@ private final class WebChecks: NSObject, WKNavigationDelegate {
     private let url: URL
     private let script: String
     private let quick: Bool
+    private let seconds: Double
     private var completion: CheckedContinuation<[Check], Never>?
     private var timer: Task<Void, Never>?
 
-    init(_ service: WebService, url: URL, quick: Bool) throws {
+    init(_ service: WebService, url: URL, quick: Bool, seconds: Double? = nil) throws {
         guard let source = Bundle.main.url(forResource: "SelfTest", withExtension: "js")
         else { throw CocoaError(.fileNoSuchFile) }
         // WebKit runs a function body with `quick` supplied as an argument.
@@ -64,6 +65,7 @@ private final class WebChecks: NSObject, WKNavigationDelegate {
         }
         self.url = url
         self.quick = quick
+        self.seconds = seconds ?? (quick ? 8 : 40)
     }
 
     func run() async -> [Check] {
@@ -71,7 +73,7 @@ private final class WebChecks: NSObject, WKNavigationDelegate {
             completion = continuation
             view.navigationDelegate = self
             timer = Task {
-                do { try await Task.sleep(for: .seconds(quick ? 8 : 40)) } catch { return }
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
                 finish([.failure("WebKit timed out loading or testing Wordhoard.")])
             }
             view.load(URLRequest(url: url))
@@ -114,6 +116,17 @@ private final class WebChecks: NSObject, WKNavigationDelegate {
     }
 }
 
+#if STORE
+// Test the installed WebKit with a scratch journal, as the downloaded app does
+// at launch. The store app has no second way to show the page, so it waits longer.
+@MainActor
+func checkPage(publicRoot: URL) async throws -> [Check] {
+    let folder = URL.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let probe = try WebService(home: folder, publicRoot: publicRoot)
+    return try await WebChecks(probe, url: SchemeHandler.url, quick: true, seconds: 20).run()
+}
+#else
 extension Loopback {
     // Probe the installed WebKit, which can change independently of the app.
     // Normal launches use a separate scratch journal and never test writes
@@ -146,3 +159,4 @@ extension Loopback {
         return (launchURL, [transport] + results)
     }
 }
+#endif

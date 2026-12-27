@@ -2613,7 +2613,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         for name, value in (headers or {}).items():
             self.send_header(name, value)
-        self.send_header("Cache-Control", "no-store")
+        # Every window with icons asks for the drawings again. They hold nothing private.
+        self.send_header("Cache-Control", "private, max-age=3600" if mime == "image/svg+xml" else "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")

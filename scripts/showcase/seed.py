@@ -1,5 +1,8 @@
 # Sample journal for screenshots: original prose, nobody's real writing.
-import datetime, json, random, re, sys, urllib.request, uuid
+# DONE=1 has the last words of today in the novel already, for pictures nobody types in,
+# and earlier versions of it from this morning and the days before.
+import datetime, json, os, random, re, sys, urllib.request, uuid
+done = bool(os.environ.get("DONE"))
 launch = re.fullmatch(r"(http://127\.0\.0\.1:[0-9]+)/#key=([0-9a-f]{64})", sys.stdin.read().strip())
 if not launch:
     sys.exit("Pipe the temporary server's --launch-url into seed.py.")
@@ -42,7 +45,7 @@ Tom had gone a little deaf in the ear nearest her. On bad days she could say alm
 
 "Which lot?"
 
-Outside, a long branch came down across the hood of the car. The noise of the hail on the glass leaves was terrific now. He put his mouth to her ear and she felt his lower lip catch on her earring."""),
+Outside, a long branch came down across the hood of the car. The noise of the hail on the glass leaves was terrific now. He cupped his hands around his mouth and shouted it like a man on a far pier."""),
 ("Seeds", """After supper they went up to look for the basket. Ada found the hoop first, hanging where he said it would be. Farther up the hill a drift of seeds had collected in the hollow his boot made every morning when he stepped over the fence.
 
 The ground was still warm under the ice. She got down on her knees to scoop them up. Tom held his shirt out for her again."""),
@@ -170,7 +173,7 @@ She held it up. You could see the house in it, and the gate, all of it upside do
 ]
 STORY = """For most of April we had to climb over a ewe to get the mail. She'd started across the path on the last day of March, when the sheep were still going about a foot a day. By Easter you had to put a stick in beside a hoof and come back after lunch to see any difference.
 
-My brother got five dollars from a man in a van for a photograph of himself sitting on her. You could see our house number in the picture. Dad saw it in the paper at work.
+My brother leaned his bike on her for the whole weekend and forgot about it until it was Monday. By then it was lying in the ditch outside. Dad saw it on the way to work.
 
 We were halfway through dinner when he came in and asked my brother if he thought five dollars would cover a trip to the vet.
 
@@ -191,6 +194,10 @@ def curl(text):
     text = re.sub(r'(^|[\s(])"', "\\1“", text)
     return text.replace('"', "”").replace("'", "’")
 CH = [(title, curl(text)) for title, text in CH]
+LAST = " Tom said the hens would come out when they were ready. He said it twice, once to her and once to the car. Ada put the envelope back in the drawer with the others."
+# Today ends on an uneven number, 812 words. The same one on the journal page and in the novel can only be one count.
+NOVEL_TODAY = 530 + (words(LAST) + 62 if done else 0)
+if done: CH = [(title, text + LAST if title == "The Ledger" else text) for title, text in CH]
 STORY, TODAY = curl(STORY), curl(TODAY)
 POOL = """Ruth called from the parking lot at work to ask if I remembered the name of our second grade teacher. I could see his belt buckle, the big brass one with the fish on it, and for a minute I could even smell the inside of his car. We used to get a ride home with him on Thursdays. Mr. Bell? I told her I’d call back.
 
@@ -267,11 +274,34 @@ Paid in Full|Pell 5 Ada 6 Tom 2 Lena 2|The Second Letter|I|The Spare Room|Lena 6
 The Choir|Ada 6 Lena 3|Bees|Tom 6 Lena 3 Barney 1|The Auction|Pell 5 Ada 4 Tom 4|The Third Letter|I|Dry Summer|Ada 5 Tom 4 Barney 2
 Eleven Twigs|Tom 6 Ada 3|The Blue Ladder|Lena 5 Tom 5|First Picking|Ada 5 Tom 5 Lena 4 Pell 1|Barney Goes Home|Barney 6 Lena 5 Ada 2|The Last Letter|I
 Frost|Ada 6 Tom 3|Windfalls|Lena 6 Tom 5 Ada 3""".replace("\n", "|").split("|")
+def shorten(text, n): return text[:[m.end() for m in re.finditer(r"\S*\w\S*", text)][n - 1]]
 def sentences(text): return re.findall(r"(?:Mr\.|[^.?!])+[.?!]+[”’]?\s*", re.sub(r"\s*(---|\*)\s*", " ", text))
 SPOKEN = [x for _, t in CH for x in t.split("\n\n") if "“" in x and words(x) < 45]
 TOLD = [x.strip() for _, t in CH for para in t.split("\n\n") if "“" not in para for x in sentences(para)]
 HOME = {"Dad": "Tom", "Ruth": "Ada", "Bell": "Pell"}
 OWN = [re.sub(r"\b(Dad|Ruth|Bell)\b", lambda m: HOME[m[0]], x.strip()) for para in POOL + STORY.split("\n\n") if "“" not in para for x in sentences(para)]
+# What a finished picture shows of the short story and of “Hail”. The sentences above stay as they are, because the
+# rest of the novel is shuffled from them.
+if done: STORY = curl("""For most of April we had to climb over a ewe to get the mail. She'd started across the path on the last day of March, when the sheep were still going about a foot a day. By Easter you had to put a stick in beside a hoof and come back after lunch to see any difference.
+
+My brother leaned his bike on her the first weekend. When he went back for it on Monday she'd moved about a foot, and the bike was in the ditch. Dad saw it on his way home from work.
+
+We were halfway through dinner when he came in and asked whose idea that was.
+
+"The sheep's," my brother said.
+
+Dad thought about it and hung his coat up.""")
+HAIL = curl("""It stopped all at once. There was a drip off the gutter, and then there were the hens, coming out from under the car one at a time as if nothing had been said.
+
+"The Tuesday lot," Ada said, in her ordinary voice.
+
+"Eleven dollars."
+
+She looked at him. "You heard that."
+
+"I heard it the first time," said Tom. He had his coat on already. "I wanted to see if you'd go all the way around."
+
+Up the hill something slid off a branch and broke. They both waited, but it was only the one. He took the bucket down from its nail and held the door for her.""")
 NAME = re.compile(r"\bMr\. Pell\b|\b(?:Tom|Ada|Lena|Barney|Pell)\b")
 def scenes(size, cast, count):
     letter = cast == "I"
@@ -294,7 +324,7 @@ def scenes(size, cast, count):
 # shows how the other scenes start.
 STARTS = ["It rained for the whole of Lena’s first week.", "By the second Sunday Lena knew where everything was kept."]
 # With the 34 words capture.mjs types, the novel is 100,000 words long. A chapter near the end makes up the difference.
-SIZE = 100000 - 34
+SIZE = 100000 - (0 if done else 34)
 # A seed of their own, so that they are the same on every date. This one puts The Hill Road on a
 # left-hand page of the PDF, opposite Winter Pruning.
 random.seed(10)
@@ -304,13 +334,15 @@ for title, cast in zip(LONG[::2], LONG[1::2]):
     # Lena, The Cold Frame and Barney only ever say “the old man”.
     if title in ("Lena", "The Cold Frame", "Barney"): text = text.replace("Barney", "the old man", 9)
     if title == "The Cold Frame": text = "\n\n---\n\n".join([a + "\n\n" + b for a, b in zip(STARTS, text.split("\n\n---\n\n"))] + [start[title]])
-    elif title in start: text = start[title] + "\n\n---\n\n" + text
+    elif title in start:
+        # A real second scene, and as many words fewer at the end.
+        if done and title == "Hail": text = HAIL + "\n\n---\n\n" + shorten(text, words(text) - words(HAIL))
+        text = start[title] + "\n\n---\n\n" + text
     chapters.append((title, start[title] if title in ("The Ledger", "The Hill Road", "Winter Pruning") else text))
 random.seed(11)
-def shorten(text, n): return text[:[m.end() for m in re.finditer(r"\S*\w\S*", text)][n - 1]]
 title, text = chapters[-2]
 over = sum(words(x) for _, x in chapters) - SIZE
-if not 0 <= over < words(text) - 1500: sys.exit(f"The novel is {over} words over. Change the .945 above.")
+if not 0 <= over < words(text) - 1000: sys.exit(f"The novel is {over} words over. Change the .945 above.")
 chapters[-2] = title, shorten(text, words(text) - over)
 now = datetime.datetime.now(); ms = lambda d: int(d.timestamp() * 1000)
 today = datetime.date.today(); entries = []; drafts = []
@@ -360,10 +392,10 @@ spells[id(book)] = [b for b in kept if not any(b in spell for spell in spells.va
 # One day in the last two or three weeks fell short, for a pale square in the calendar.
 gains = {}; short = next(back for back in kept[::-1] if back > sunday + 3)
 for work in books:
-    spell = spells[id(work)]; whole = work["written"] - (530 if work is book else 0)
+    spell = spells[id(work)]; whole = work["written"] - (NOVEL_TODAY if work is book else 0)
     share = [2 if back == 5 else .3 if back == short else random.choice([.3, .5, .8, 1, 1, 1.2, 1.7]) for back in spell]
     plan = [int(whole * x / sum(share)) for x in share]; plan[-1] += whole - sum(plan)
-    if work is book: spell, plan = spell + [0], plan + [530]
+    if work is book: spell, plan = spell + [0], plan + [NOVEL_TODAY]
     rows = iter(work["chapters"]); chapter = next(rows); had = size = 0
     for back, left in zip(spell, plan):
         gains[back] = total = left
@@ -373,13 +405,45 @@ for work in books:
             if had == chapter["written"] and left: chapter = next(rows); had = 0
 for back, mood in zip(kept, moods()):
     aim = random.choice([330, 480, 610]) if back == short or back > sunday and random.random() < .1 + back / 900 else random.choice([760, 810, 880, 950, 1040, 1130, 1280, 1460])
+    # A little more this month than last, which is what Stats says above the calendar.
+    if done and back < today.day: aim += 140
     # The day in the picture of the Daily page has a morning and an evening.
     shown = back == 5
     journal = 1486 - gains[back] if shown else max(aim - gains[back], random.choice([160, 240, 330, 420]))
     entries.append(entry(day(back), page(journal, mood), 7 if shown else hour(), gains[back], (13, 14) if shown else (15, 22), 20 if shown else None))
 # This morning's work on the book, on top of the journal page. Once capture.mjs has typed the last 34 words,
 # today has 750 and the novel 100,000.
-entries.append(entry(today, TODAY, 7, 530))
-body = json.dumps({"version": 1, "entries": entries, "projects": books, "dayDrafts": drafts}).encode()
+entries.append(entry(today, TODAY, 7, NOVEL_TODAY))
+backup = {"version": 1, "entries": entries, "projects": books, "dayDrafts": drafts}
+if done:
+    # Each version is the novel without the words that came after it.
+    earlier, last = [], book["chapters"][-1]
+    for n, (back, hour, minute, less) in enumerate([(3, 21, 14, 1900), (2, 21, 40, 1310), (1, 22, 5, 564), (0, 7, 12, 430), (0, 7, 48, 260), (0, 8, 31, 120), (0, 9, 5, 34)]):
+        rows = [*book["chapters"][:-1], {**last, "text": shorten(last["text"], last["written"] - less), "written": last["written"] - less}]
+        earlier.append({**book, "revision": 40 + n, "updatedAt": ms(datetime.datetime.combine(day(back), datetime.time(hour, minute))),
+                        "chapters": rows, "written": book["written"] - less})
+    # The short story has a few too. Opened, one shows how it begins, which the novel can't in a store picture.
+    drafts_of_story, last = [], story["chapters"][-1]
+    for n, (back, hour, minute, second, less) in enumerate([(2, 20, 52, 17, 390), (1, 21, 26, 41, 214), (0, 7, 3, 29, 58)]):
+        rows = [*story["chapters"][:-1], {**last, "text": shorten(last["text"], last["written"] - less), "written": last["written"] - less}]
+        drafts_of_story.append({**story, "revision": 11 + n, "updatedAt": ms(datetime.datetime.combine(day(back), datetime.time(hour, minute, second))),
+                                "chapters": rows, "written": story["written"] - less})
+    story.update(revision=14, updatedAt=ms(datetime.datetime.combine(today, datetime.time(7, 9, 6))))
+    book.update(revision=47, updatedAt=ms(datetime.datetime.combine(today, datetime.time(9, 30))))
+    # The app has no dates for what a manuscript has reached, and gives those badges on the day it first looks. Here it
+    # was there all along, so each has the day on which the drafts got that far.
+    earned, sizes, long = {}, {}, {}
+    for d in sorted(drafts, key=lambda d: d["date"]):
+        size = sizes[d["projectId"]] = max(sizes.get(d["projectId"], 0), d["projectSize"])
+        if words(d["text"]) >= 100: long.setdefault(d["projectId"], set()).add(d["chapterId"])
+        reached = {key: size >= n for key, n in dict(acorn=1000, sapling=10000, novella=25000, novel=80000, epic=100000).items()}
+        reached |= {"mighty-oak": size >= 50000, "small-library": sum(n >= 100 for n in sizes.values()) >= 3,
+                    "swan": len(long.get(book["id"], ())) >= 10, "cartographer": len(long.get(book["id"], ())) >= 20,
+                    "storyteller": size >= 500 and d["projectId"] != book["id"]}
+        for name, met in reached.items():
+            if met: earned.setdefault(name, d["date"])
+    backup["earned"] = earned
+    backup.update(version=2, revisions=[], projectRevisions=earlier + drafts_of_story)
+body = json.dumps(backup).encode()
 req = urllib.request.Request(base + "/api/import", body, {"Content-Type": "application/json", "X-Wordhoard-Key": key})
 print(urllib.request.urlopen(req).read().decode())

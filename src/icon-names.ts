@@ -25,7 +25,7 @@ export const laterDrawings = list('alarm-clock ambulance ampersand amphora ancho
   'party-popper paw-print pen-tool perfume-bottle person-arms-spread person-cycling person-running ' +
   'person-swimming person-walking person-walking-cane person-wheelchair-mobility persons-holding-hands phone ' +
   'pickaxe piggy-bank pill pizza plane plane-takeoff plant-pot playing-cards pocket-knife popcorn presentation ' +
-  'puzzle pyramid quote rabbit radar radiation radio-tower rainbow rat recycle ribbon road robot-arm ' +
+  'puzzle pyramid rabbit radar radiation radio-tower rainbow rat recycle ribbon road robot-arm ' +
   'rocking-chair roller-coaster rose rotate-ccw-clock rugby-ball ruler sailboat satellite satellite-dish scale ' +
   'school scooter scroll shell shield ship-cargo ship-wheel shirt shopping-bag shopping-basket shovel shrimp ' +
   'shrub signature signpost siren snail snowflake sofa soup spade sparkle sparkles speech spool sport-shoe ' +
@@ -40,4 +40,4 @@ export const laterDrawings = list('alarm-clock ambulance ampersand amphora ancho
 export const sharedDrawings = list('feather mail-open heart key skull ghost sword crown castle house map compass ship rocket mountain tree-pine ' +
   'sheep bird cat moon flame music hourglass search lock eye scissors scroll-text lightbulb ear sprout leaf waves ' +
   'sun cloud-rain wind star library calendar-days trash-2 book-open book-marked bookmark notebook-pen pencil ' +
-  'pen-line keyboard type image coffee piano headphones clapperboard medal chart-column timer award')
+  'pen-line keyboard type image coffee piano headphones clapperboard medal chart-column timer award quote')

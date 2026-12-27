@@ -146,12 +146,12 @@ final class LockTests: XCTestCase {
         print("LOCK label:", lockSwitch.label)
         if lockSwitch.value as? String == "1" { lockSwitch.tap(); sleep(1) }
         lockSwitch.tap()
-        // iOS asks once whether the app may use Face ID.
-        let allow = springboard.alerts.buttons.element(boundBy: 1)
+        // iOS asks once whether the app may use Face ID. Touch ID needs no permission.
+        let allow = springboard.alerts.buttons.matching(NSPredicate(format: "label IN {'OK', 'Allow'}")).firstMatch
         if allow.waitForExistence(timeout: 5) {
             print("LOCK iOS asked:", springboard.alerts.firstMatch.label)
             picture("lock-permission")
-            springboard.alerts.buttons.matching(NSPredicate(format: "label IN {'OK', 'Allow'}")).firstMatch.tap()
+            allow.tap()
         }
         sleep(2)
         picture("lock-turning-on")

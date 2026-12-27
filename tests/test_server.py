@@ -203,6 +203,7 @@ class ServerTest(unittest.TestCase):
         public = root / "public"
         public.mkdir()
         (public / "index.html").write_text("The desk")
+        (public / "icons.svg").write_text("<svg/>")
         (public / "main.js").write_text("export default 1")
         (public / ".private").write_text("private")
         (public / "bad-link").symlink_to(self.home / "journal.sqlite3")
@@ -634,6 +635,10 @@ class ServerTest(unittest.TestCase):
                 with self.subTest(method=method, target=target, headers=headers):
                     self.assertEqual(self.call(method, target, body, headers, authenticated=False)[0], 403)
         self.assertEqual(self.httpd.journal.read(), {"entries": []})
+
+    def test_only_drawings_are_kept(self):
+        self.assertEqual(self.call("GET", "/icons.svg")[2].get_all("Cache-Control"), ["private, max-age=3600"])
+        self.assertEqual(self.call("GET", "/index.html")[2].get_all("Cache-Control"), ["no-store"])
 
     def test_launch_does_not_issue_a_cookie_shared_with_other_ports(self):
         key = self.httpd.key

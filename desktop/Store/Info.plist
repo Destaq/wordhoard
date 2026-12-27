@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleName</key>
+    <string>Wordhoard</string>
+    <key>CFBundleDisplayName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$(MARKETING_VERSION)</string>
+    <key>CFBundleVersion</key>
+    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>WordhoardICloud</key>
+    <string>$(WORDHOARD_ICLOUD)</string>
+    <key>WordhoardICloudZone</key>
+    <string>$(WORDHOARD_ICLOUD_ZONE)</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Simon Ilincev</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Wordhoard uses the microphone for dictation. Your audio stays on this Mac.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Wordhoard looks for printers on your network when you print.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Wordhoard transcribes your dictation on this Mac.</string>
+</dict>
+</plist>

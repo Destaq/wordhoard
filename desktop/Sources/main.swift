@@ -6,12 +6,20 @@ import WebKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let downloads = Downloads()
     let native = NativeBridge()
-    let updater = Updater()
     private(set) var privacy: PrivacyLock?
+    #if STORE
+    let journalFolder: JournalFolder
+    var openedJournal: OpenedJournal?
+    var nextJournal: OpenedJournal?
+    var choosingJournal = false
+    init(journalFolder: JournalFolder) { self.journalFolder = journalFolder }
+    #else
+    let updater = Updater()
     private let loopback = Loopback()
+    #endif
     private(set) var appURL = SchemeHandler.url
     private(set) var webView: WKWebView!
-    private let window = NSWindow(
+    let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1120, height: 800),
         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
         backing: .buffered, defer: false)
@@ -29,9 +37,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         Quotes.shared.takeOver()
         native.reminders.launch()
+        #if !STORE
         if SyncBuild.trial == nil { forgetSpotify() }
+        #endif
         startup = Task {
             do {
+                #if STORE
+                installStartMenu()
+                guard let service = try await openStore() else { return NSApp.terminate(nil) }
+                try Task.checkCancellation()
+                #else
                 let service = try await Task.detached {
                     let root = try WebService.assets()
                     return try WebService(publicRoot: root, openImmediately: false, syncs: SyncBuild.place != nil)
@@ -41,25 +56,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 try Task.checkCancellation()
                 updater.backup = { try service.journal.copy(before: $0.description) }
                 native.updater = updater
+                #endif
                 webView = makeWebView(service: service, url: appURL, offscreen: false)
+                #if STORE
+                webView.configuration.userContentController.addUserScript(
+                    WKUserScript(source: storePage(syncs: service.syncs), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                watchJournal()
+                native.sync = syncRunner()
+                #else
                 if service.syncs {
                     webView.configuration.userContentController.addUserScript(
                         WKUserScript(source: SyncBuild.macDescription, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-                    native.sync = SyncRunner(service, page: .init(merge: { [native] in await native.merge() }, send: { [native] in native.send($0) }))
+                    native.sync = SyncRunner(service, page: native.syncPage)
                 }
+                #endif
                 installMenus()
                 configureWindow()
                 let lock = PrivacyLock(window: window, webView: webView,
                                        stopCapture: native.stopDictation, onUnlock: native.uncovered)
                 privacy = lock
                 native.attach(to: webView, url: appURL, privacy: lock)
+                #if SANDBOX_TRIAL
+                trial.show(window)
+                #else
                 window.makeKeyAndOrderFront(nil)
-                if !lock.isCovered { window.makeFirstResponder(webView) }
                 NSApp.activate()
+                #endif
+                if !lock.isCovered { window.makeFirstResponder(webView) }
                 webView.load(URLRequest(url: appURL))
+                #if !STORE
                 updater.start()
+                #endif
             } catch {
+                #if !STORE
                 loopback.stop()
+                #endif
+                #if SANDBOX_TRIAL
+                trial.failed(error)
+                #endif
                 guard !Task.isCancelled else { return }
                 let alert = NSAlert()
                 alert.messageText = "\(SyncBuild.name) couldn’t start"
@@ -71,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    #if !STORE
     // Versions before 1.0.3 kept a Spotify sign-in in Keychain.
     private func forgetSpotify() {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword,
@@ -79,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         try? FileManager.default.removeItem(
             at: .applicationSupportDirectory.appending(component: ".local.wordhoard.desktop.spotify.lock"))
     }
+    #endif
 
     private func configureWindow() {
         window.delegate = self
@@ -162,9 +198,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func didSave(_ saved: Bool) {
         quitRequest = nil
         native.leaving = quitting && saved
+        #if STORE
+        if switchJournal(saved: saved && !quitting) { return }
+        #endif
         if quitting {
             quitting = false
+            #if !STORE
             if !saved { updater.quitCancelled() }
+            #endif
             Task {
                 // The save is safe. This only sends it to the other devices.
                 // Nothing can be typed any more once the window is gone.
@@ -196,14 +237,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return alert.runModal() == .alertSecondButtonReturn
     }
 
+    #if !STORE
     func applicationWillTerminate(_ notification: Notification) {
         loopback.stop()
         updater.finish(saved: !quitWithoutSaving)
     }
+    #endif
 }
 
-// Handle the test modes before creating a window or opening the default journal.
 umask(0o077)
+#if STORE
+// Settle which journal this build may open before anything else runs.
+let journalFolder: JournalFolder
+do { journalFolder = try .forThisApp() } catch {
+    FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+    #if !SANDBOX_TRIAL
+    // An app that is gone again without a word looks broken.
+    NSApplication.shared.setActivationPolicy(.regular)
+    NSApp.activate()
+    let alert = NSAlert()
+    alert.messageText = "Wordhoard couldn’t start"
+    alert.informativeText = error.localizedDescription + " Your journal wasn’t opened or changed. If this happens again, install Wordhoard again from the App Store."
+    alert.addButton(withTitle: "Quit")
+    alert.runModal()
+    #endif
+    exit(EX_CONFIG)
+}
+#else
+// Handle the test modes before creating a window or opening the default journal.
 let arguments = CommandLine.arguments
 if let mode = arguments.dropFirst().first, mode == "--serve-stdio" || mode == "--self-test" {
     guard arguments.count == 3, !arguments[2].isEmpty else {
@@ -239,8 +300,21 @@ if let mode = arguments.dropFirst().first, mode == "--serve-stdio" || mode == "-
     }
 }
 
+#endif
+
 let app = NSApplication.shared
+#if STORE
+let delegate = AppDelegate(journalFolder: journalFolder)
+#if SANDBOX_TRIAL
+trial.listen(delegate)
+#endif
+#else
 let delegate = AppDelegate()
+#endif
+#if SANDBOX_TRIAL
+app.setActivationPolicy(.accessory)
+#else
 app.setActivationPolicy(.regular)
+#endif
 app.delegate = delegate
 app.run()

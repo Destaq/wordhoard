@@ -303,7 +303,8 @@ export class SaveError extends Error {
   status: number;
   conflict: Conflict | null = null;
   currentGoal?: number;
-  get readOnly(){return this.status===500 && this.message.startsWith('journal.sqlite3 is read-only.');}
+  // Waiting won't help with these, so show what does.
+  get lasting(){return this.status===500 && /^(journal\.sqlite3 is read-only\.|A newer Wordhoard has changed )/.test(this.message);}
   constructor(status: number,message: string){
     super(message);
     this.status=status;

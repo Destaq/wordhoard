@@ -7,17 +7,22 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
     /// Only in a build with iCloud.
     let sync: SyncRunner?
     private(set) lazy var bar = KeyboardBar { [weak self] in self?.run($0) }
+    private(set) var spelling: Spelling?
     // The chosen paper: day, cream, night or auto.
     var themeChanged: ((String) -> Void)?
     // The page reads what send tells it. A new page doesn't yet.
     private(set) var isReady = false
     var becameReady: (() -> Void)?
 
-    init(_ service: WebService, reminders: Reminders, lock: FaceLock, offscreen: Bool = false) throws {
+    /// `cloud` stands in for iCloud in the tests.
+    init(_ service: WebService, reminders: Reminders, lock: FaceLock, offscreen: Bool = false, cloud: (@Sendable () -> any Cloud)? = nil) throws {
         files = RecoveryFiles(home: try service.journal.home)
         let configuration = WKWebViewConfiguration()
         // It would rewrite the page around the Markdown.
         configuration.writingToolsBehavior = .none
+        // It only ever shows its own pages. Without this WebKit can fetch
+        // Safari's list of dangerous websites.
+        configuration.preferences.isFraudulentWebsiteWarningEnabled = false
         configureWebView(configuration, service: service, url: SchemeHandler.url, offscreen: offscreen)
         let scripts = configuration.userContentController
         scripts.addUserScript(WKUserScript(source: Self.description(of: UIDevice.current.userInterfaceIdiom, syncs: service.syncs),
@@ -27,8 +32,8 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
         for script in [Self.viewport, Self.paper] {
             scripts.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
-        let page = PageRef()
-        sync = SyncRunner(service, page: .init(merge: { await page.web?.merge() }, send: { page.web?.send($0) }))
+        let page = PageRef(), news = SyncRunner.Page(merge: { await page.web?.merge() }, send: { page.web?.send($0) })
+        sync = if let cloud { SyncRunner(service, page: news, cloud: cloud) } else { SyncRunner(service, page: news) }
         super.init(frame: .zero, configuration: configuration)
         page.web = self
         let bridge = IOSBridge(files: files, reminders: reminders, lock: lock)
@@ -39,6 +44,8 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
             self?.sync?.pageOpened()
             self?.becameReady?()
         }
+        bridge.spelling.changed = { [weak self] in self?.send(["kind": "learned", "word": $0]) }
+        spelling = bridge.spelling
         scripts.addScriptMessageHandler(bridge, contentWorld: .page, name: "wordhoard")
         scripts.add(PaperHandler { [weak self] in self?.themeChanged?($0) }, name: "paper")
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (web: WebHost, _) in
@@ -65,6 +72,13 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
         item.leadingBarButtonGroups = []
         item.trailingBarButtonGroups = []
         return item
+    }
+
+    // The menu over selected text.
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context, let menu = spelling?.menu else { return }
+        builder.insertSibling(menu, afterMenu: .standardEdit)
     }
 
     // What src/host.ts reads, so the page never guesses the device. "settings"
@@ -183,6 +197,7 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
     var isInBackground = { UIApplication.shared.applicationState == .background }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         stopped = true
+        spelling?.select("", NSRange())
         isReady = false
         bar.show(KeyboardBar.State())
         if !isInBackground() { returned() }

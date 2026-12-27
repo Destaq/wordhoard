@@ -1,0 +1,286 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A60000000000000000000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000010 /* Assets.xcassets */; };
+		A60000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A60000000000000000000012 /* PrivacyInfo.xcprivacy */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A60000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Store/Assets.xcassets; sourceTree = "<group>"; };
+		A60000000000000000000012 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = PrivacyInfo.xcprivacy; path = ../ios/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A60000000000000000000014 /* Wordhoard Journal.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Wordhoard Journal.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A60000000000000000000042 /* Exceptions for "Sources" folder in "WordhoardStore" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Loopback.swift,
+				Stdio.swift,
+				Updates.swift,
+			);
+			target = A60000000000000000000002 /* WordhoardStore */;
+		};
+		A60000000000000000000043 /* Exceptions for "Store" folder in "WordhoardStore" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Assets.xcassets,
+				Info.plist,
+				README.md,
+				Tests/JournalFinderTests.swift,
+				Tests/OldJournalTests.swift,
+				Tests/PretendDownload.swift,
+				Trial.swift,
+				"Wordhoard-Store-Test.entitlements",
+				"Wordhoard-Store.entitlements",
+				"appstore.sh",
+				"build-page.sh",
+				"by-hand.sh",
+				"export.plist",
+			);
+			target = A60000000000000000000002 /* WordhoardStore */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A60000000000000000000040 /* Sources */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A60000000000000000000042 /* Exceptions for "Sources" folder in "WordhoardStore" target */, ); path = Sources; sourceTree = "<group>"; };
+		A60000000000000000000041 /* Store */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A60000000000000000000043 /* Exceptions for "Store" folder in "WordhoardStore" target */, ); path = Store; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A60000000000000000000050 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A60000000000000000000060 = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000040 /* Sources */,
+				A60000000000000000000041 /* Store */,
+				A60000000000000000000010 /* Assets.xcassets */,
+				A60000000000000000000012 /* PrivacyInfo.xcprivacy */,
+				A60000000000000000000062 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A60000000000000000000062 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A60000000000000000000014 /* Wordhoard Journal.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A60000000000000000000002 /* WordhoardStore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000000000000000000081 /* Build configuration list for PBXNativeTarget "WordhoardStore" */;
+			buildPhases = (
+				A60000000000000000000070 /* Build the web page */,
+				A60000000000000000000071 /* Sources */,
+				A60000000000000000000050 /* Frameworks */,
+				A60000000000000000000072 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A60000000000000000000040 /* Sources */,
+				A60000000000000000000041 /* Store */,
+			);
+			name = WordhoardStore;
+			productName = WordhoardStore;
+			productReference = A60000000000000000000014 /* Wordhoard Journal.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A60000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+			};
+			buildConfigurationList = A60000000000000000000080 /* Build configuration list for PBXProject "WordhoardStore" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A60000000000000000000060;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = A60000000000000000000062 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A60000000000000000000002 /* WordhoardStore */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A60000000000000000000072 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A60000000000000000000020 /* Assets.xcassets in Resources */,
+				A60000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A60000000000000000000070 /* Build the web page */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build the web page";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$SRCROOT/Store/build-page.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A60000000000000000000071 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A60000000000000000000090 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = 74XZC9N7BV;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = Wordhoard;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Store/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_MODULE_NAME = Wordhoard;
+				PRODUCT_NAME = "Wordhoard Journal";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG STORE";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A60000000000000000000091 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = 74XZC9N7BV;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = Wordhoard;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Store/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 1.2;
+				PRODUCT_MODULE_NAME = Wordhoard;
+				PRODUCT_NAME = "Wordhoard Journal";
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = STORE;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A60000000000000000000092 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Store/Wordhoard-Store-Test.entitlements";
+				PRODUCT_BUNDLE_IDENTIFIER = com.simonilincev.wordhoard.sandboxtest;
+				WORDHOARD_ICLOUD = off;
+				WORDHOARD_ICLOUD_ZONE = Trial;
+			};
+			name = Debug;
+		};
+		A60000000000000000000093 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Store/Wordhoard-Store.entitlements";
+				PRODUCT_BUNDLE_IDENTIFIER = com.simonilincev.wordhoard;
+				WORDHOARD_ICLOUD = Production;
+				WORDHOARD_ICLOUD_ZONE = Writing;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A60000000000000000000080 /* Build configuration list for PBXProject "WordhoardStore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000090 /* Debug */,
+				A60000000000000000000091 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A60000000000000000000081 /* Build configuration list for PBXNativeTarget "WordhoardStore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000092 /* Debug */,
+				A60000000000000000000093 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A60000000000000000000001 /* Project object */;
+}

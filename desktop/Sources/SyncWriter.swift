@@ -25,8 +25,21 @@ enum WriterProblem: Error, Equatable {
 /// back to the same device and to no other.
 struct KeychainKeys: WriterKeys {
     var service = (Bundle.main.bundleIdentifier ?? "Wordhoard") + ".sync-writer"
+    /// The app whose items these are. nil: this one's own.
+    var group: String?
+
+    /// The two Mac apps can have one journal open, and one Mac is one device. So
+    /// the app from the App Store keeps the name where the one from the website
+    /// does, under the same words, and whichever comes first makes it. Its
+    /// entitlements name this group. The download needs to know nothing of it.
+    static let shared = KeychainKeys(service: "local.wordhoard.desktop.sync-writer", group: "74XZC9N7BV.local.wordhoard.desktop")
 
     private func query(_ name: String) -> [String: Any] {
+        var query = ownQuery(name)
+        if let group { query[kSecAttrAccessGroup as String] = group }
+        return query
+    }
+    private func ownQuery(_ name: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: name,
          // On a Mac the older keychain ignores the protection below, and moves
          // to a new Mac with everything else.
@@ -102,7 +115,10 @@ extension Journal {
     }
 
     func syncWriter() throws -> String {
-        #if os(macOS)
+        #if STORE
+        // Never a name of its own instead. The two would go on renaming this Mac.
+        return try syncWriter(KeychainKeys.shared)
+        #elseif os(macOS)
         // Without the right to use the Keychain, never fall back to one that
         // travels to another Mac.
         do { return try syncWriter(KeychainKeys()) } catch WriterProblem.unavailable { return try syncWriter(MacKeys(journal: self)) }

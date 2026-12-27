@@ -19,10 +19,16 @@ final class SQLite {
          SQLITE_NOTADB, SQLITE_PERM, SQLITE_PROTOCOL].contains(failure & 0xff)
     }
 
-    init(_ path: String) throws {
+    var busy: Bool { failure & 0xff == SQLITE_BUSY }
+    // A read-only connection can't undo a save that another program left half
+    // done. SQLite then refuses to read at all.
+    var unfinished: Bool { failure & 0xff == SQLITE_READONLY || failure & 0xff == SQLITE_CANTOPEN }
+
+    init(_ path: String, readOnly: Bool = false) throws {
         try SyncBuild.trial?.check(file: path)
         var handle: OpaquePointer?
-        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
+        guard sqlite3_open_v2(path, &handle, access | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let handle else {
             sqlite3_close(handle)
             throw JournalError.database

@@ -326,6 +326,25 @@ export function manuscriptDocx(work: Manuscript, details: SubmissionDetails) {
   return prepareSubmission(work).docx(details)
 }
 
+// A journal entry is an ordinary document. It has none of the contact details,
+// headers and double spacing of a manuscript.
+export function entryDocx({title, date, text}: {title: string, date: string, text: string}, paper: SubmissionDetails['paper']) {
+  const {width, height} = paperSizes[paper], {chapters:[entry], notes} = wordContent(text.replaceAll('\0', ''))
+  const after = '<w:spacing w:after="160"/>', heading = (runs: Run[], level: 1 | 2) =>
+    prose(runs, `<w:pStyle w:val="Heading${level}"/>${keep}${after}`)
+  const line = (p: Paragraph) => p.kind === 'body' ? prose(p.runs, after) : p.kind === 'heading' ? heading(p.runs, 2) :
+    p.kind === 'break' ? centered('* * *', after) : bodyParagraph(p)
+  const body = [...(title ? [prose([{text:date}], keep)] : []), heading([{text:title || date, bold:true}], 1),
+    ...(entry?.blocks ?? []).map(p => p.kind === 'table' ? table(p, width - 2 * inch) + paragraph('', '') : line(p)),
+    ...(notes.length ? [heading([{text:'Notes', bold:true}], 2)] : []), ...notes.map(line)]
+  return zipDocx(title || date, '', styles('Times New Roman', 276), '', `<w:document xmlns:w="${w}" xmlns:r="${r}"><w:body>${body.join('')}
+    <w:sectPr>
+      <w:pgSz w:w="${width}" w:h="${height}"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
+    </w:sectPr>
+  </w:body></w:document>`)
+}
+
 function packageDocx(work: Document, details: SubmissionDetails) {
   const author = details.byline.trim() || details.legalName.trim()
   return zipDocx(work.title, author, styles(xml(details.font)), header(author, work.title), document(work, details, author))
@@ -339,7 +358,7 @@ function zipDocx(title: string, author: string, styleSheet: string, head: string
       <Override PartName="/word/document.xml" ContentType="${mime}.document.main+xml"/>
       <Override PartName="/word/styles.xml" ContentType="${mime}.styles+xml"/>
       <Override PartName="/word/settings.xml" ContentType="${mime}.settings+xml"/>
-      <Override PartName="/word/header1.xml" ContentType="${mime}.header+xml"/>
+      ${head && `<Override PartName="/word/header1.xml" ContentType="${mime}.header+xml"/>`}
       <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
     </Types>`,
     '_rels/.rels': `<Relationships xmlns="${pkg}/relationships">
@@ -349,11 +368,11 @@ function zipDocx(title: string, author: string, styleSheet: string, head: string
     'word/_rels/document.xml.rels': `<Relationships xmlns="${pkg}/relationships">
       <Relationship Id="styles" Type="${r}/styles" Target="styles.xml"/>
       <Relationship Id="settings" Type="${r}/settings" Target="settings.xml"/>
-      <Relationship Id="header" Type="${r}/header" Target="header1.xml"/>
+      ${head && `<Relationship Id="header" Type="${r}/header" Target="header1.xml"/>`}
     </Relationships>`,
     'word/styles.xml': styleSheet,
     'word/settings.xml': `<w:settings xmlns:w="${w}"><w:autoHyphenation w:val="false"/></w:settings>`,
-    'word/header1.xml': head,
+    ...(head && {'word/header1.xml': head}),
     'word/document.xml': body,
     'docProps/core.xml': `<cp:coreProperties xmlns:cp="${pkg}/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
       <dc:title>${xml(title)}</dc:title><dc:creator>${xml(author)}</dc:creator>

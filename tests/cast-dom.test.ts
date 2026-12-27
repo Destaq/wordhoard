@@ -4,7 +4,8 @@ import './dom.mjs'
 import {renderInsights} from '../src/insights.ts'
 import type {Project} from '../src/types.ts'
 
-const settle=()=>new Promise(resolve=>setTimeout(resolve,20))
+// Until the page stands still, which takes longer on a busy Mac.
+const settle=async()=>{ let seen: string; do { seen=document.body.innerHTML; await new Promise(resolve=>setTimeout(resolve,20)) } while (seen!==document.body.innerHTML) }
 
 test('choosing a name merges, hides and restores it without closing the report',async t=>{
   if (!document.querySelector('#modal')) document.body.insertAdjacentHTML('beforeend','<dialog id="modal"></dialog>')
@@ -17,7 +18,7 @@ test('choosing a name merges, hides and restores it without closing the report',
     saveTarget:async()=>true,onDay(){},onChapter(){},
     async saveCast(project,cast) { if (cast.length) project.cast=cast; else delete project.cast; return true }})
   t.after(()=>{dispose();root.remove()})
-  await settle()
+  for (let i=0;i<500 && !root.querySelector('details');i++) await settle()
   const fold=()=>[...root.querySelectorAll('details')].find(d=>d.querySelector('strong')?.textContent==='Cast') as HTMLDetailsElement
   const names=()=>[...fold().querySelectorAll('[data-cast]')].map(b=>b.textContent)
   const click=async(node: Element | null | undefined)=>{ assert.ok(node); (node as HTMLElement).click(); await settle() }

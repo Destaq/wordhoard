@@ -1,5 +1,5 @@
 import type { Editor } from './editor.ts'
-import { host, journalDevice, lockHelp, lockName, wording } from './host.ts'
+import { focusControl, host, journalDevice, lockHelp, lockName, wording } from './host.ts'
 import { dailyCount, done, pad, shift, writingToday } from './journal.ts'
 import { installQuotes, useQuotes } from './quotes.ts'
 import { entries, flush, goal, projects } from './store.ts'
@@ -20,8 +20,8 @@ const handler = window.webkit?.messageHandlers?.wordhoard
 const bridge = host.can.settings && typeof handler?.postMessage === 'function' ? handler : undefined
 const shortcut = '⌘ ⇧ D'
 let lastProgress = ''
-// Only the Mac app marks misspelled words for the page. iOS does it by itself.
-export const macHost = host.platform !== 'ios' && bridge ? (message: Record<string, unknown>) => bridge.postMessage(message) : undefined
+// The apps look up the words, and the page marks the misspelled ones.
+export const spellingHost = bridge && ((message: Record<string, unknown>) => bridge.postMessage(message))
 
 /** How close in meaning each word is to what was typed, from -1 to 1. Null if the app can't tell. */
 export const closeness = bridge && (async (text: string, words: string[]) => {
@@ -64,7 +64,18 @@ interface Settings {
   dictation: boolean
   quotes?: unknown
   update?: Update
+  journal?: Journal & {others: Journal[]}
 }
+// Only the Mac App Store version sends these, because only it can switch.
+// own: in the app's container. old: the folder of the downloaded app.
+interface Journal {
+  key: string
+  path: string
+  own: boolean
+  old: boolean
+}
+const validJournal = (value: unknown): value is Journal => isRecord(value) && typeof value.key === 'string' &&
+  typeof value.path === 'string' && typeof value.own === 'boolean' && typeof value.old === 'boolean'
 interface Update {
   version: string
   automatic: boolean
@@ -82,7 +93,9 @@ function validSettings(value: unknown): value is Settings {
     typeof value.lock === 'boolean' && (value.lockName === undefined || typeof value.lockName === 'string') && typeof value.denied === 'boolean' && typeof value.dictation === 'boolean' &&
     typeof value.minutes === 'number' && Number.isInteger(value.minutes) && value.minutes >= 0 && value.minutes < 1440 &&
     typeof value.delay === 'number' && [0, 1, 5, 15, 60].includes(value.delay) &&
-    (value.update === undefined || validUpdate(value.update))
+    (value.update === undefined || validUpdate(value.update)) &&
+    (value.journal === undefined || (validJournal(value.journal) && 'others' in value.journal &&
+      Array.isArray(value.journal.others) && value.journal.others.every(validJournal)))
 }
 async function settings(message: Record<string, unknown> = {action: 'settings'}) {
   const result = await bridge?.postMessage(message)
@@ -91,10 +104,47 @@ async function settings(message: Record<string, unknown> = {action: 'settings'})
   return result
 }
 
+function showJournals(main: HTMLElement, journal: Journal & {others: Journal[]}) {
+  let section = main.querySelector<HTMLElement>('#journals')
+  if (!section) {
+    section = document.createElement('section')
+    section.id = 'journals'
+    $('#on-mac', main).after(section)
+  }
+  const send = (message: Record<string, unknown>) =>
+    bridge?.postMessage(message).catch(() => tell('Couldn’t open the folder. Try again.'))
+  const name = ({own, old}: Journal) => own ? 'This app’s own journal' : old ? 'The downloaded app’s journal' : 'Another journal'
+  const row = (title: string, detail: string, label: string, message: Record<string, unknown>) => {
+    const p = document.createElement('p'), text = document.createElement('span'), small = document.createElement('small')
+    const button = document.createElement('button')
+    p.className = 'pref'
+    small.textContent = detail
+    text.append(title, small)
+    button.type = 'button'
+    button.className = 'text-btn'
+    button.textContent = label
+    button.setAttribute('aria-label', `${label}: ${title}`)
+    button.onclick = () => send(message)
+    p.append(text, button)
+    return p
+  }
+  const heading = document.createElement('h2')
+  heading.textContent = 'Your journal'
+  const note = document.createElement('p')
+  note.textContent = 'The downloaded Wordhoard uses this journal too. If you delete that app, drag only the app to the Trash. ' +
+    'Cleaning apps may offer to delete this folder as well, and your journal and its backups are in it.'
+  section.replaceChildren(heading,
+    row('Open now: ' + name(journal), journal.path, 'Show in Finder', {action: 'show-journal'}),
+    ...journal.old ? [note] : [],
+    ...journal.others.map(other => row(name(other), other.path, 'Open', {action: 'open-journal', journal: other.key})),
+    row('A journal somewhere else', 'You choose its folder.', 'Find the folder…', {action: 'open-journal'}))
+}
+
 let refreshSettings: (() => void) | undefined
 export function showNativeSettings(main: HTMLElement) {
   if (!bridge) return
   const section = document.createElement('section')
+  section.id = 'on-mac'
   section.innerHTML = `<h2>On ${journalDevice()}</h2>
     <label class="pref"><span>Daily reminder<small>Only on days you haven’t reached your goal.</small></span>
       <input type="checkbox" id="reminder"></label>
@@ -158,6 +208,7 @@ export function showNativeSettings(main: HTMLElement) {
       $('section:last-child', main).insertAdjacentHTML('beforeend',
         `<p class="pref">Start or stop dictation<kbd>${shortcut}</kbd></p>`)
     }
+    if (prefs.journal) showJournals(main, prefs.journal)
     last = prefs
   }
   async function refresh(message?: Record<string, unknown>, retrying = false) {
@@ -179,7 +230,7 @@ export function showNativeSettings(main: HTMLElement) {
       for (const control of controls) control.disabled = !last
       if (document.activeElement === document.body) {
         const target = focused === retry && scheduleError.hidden ? reminder : focused
-        target?.focus({preventScroll: true})
+        focusControl(target, {preventScroll: true})
       }
       if (pending) {
         pending = false

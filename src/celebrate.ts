@@ -25,6 +25,8 @@ export function watchBadges(state: () => {entries: Entries, projects: Projects, 
       if (!seen) return;
       const fresh = latest.filter(b => b.earned && !seen.has(b.key));
       if (!fresh.length) return;
+      // On a phone it would lie on the state of sync in Settings, so it waits.
+      if (host.platform === 'ios' && document.querySelector('main.settings')) return schedule();
       for (const b of fresh) seen.add(b.key);
       rememberBadges(seen);
       celebrate(fresh, open);

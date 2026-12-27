@@ -1,3 +1,4 @@
+import { host } from './host.ts'
 import { words } from './icon-words.ts'
 import { straighten } from './quotes.ts'
 
@@ -43,13 +44,18 @@ function terms(text: string) {
   return main.length ? main : most.length ? most : all
 }
 
+// Apple counts a picture of a weapon, a drink or a drug toward the age rating,
+// and the apps in the App Store are rated 4+. They don't offer these. A manuscript
+// from a backup or another device that has one still shows it.
+export const notForStore = new Set(('sword swords axe bomb bow-arrow crosshair pocket-knife beer martini wine bottle-wine ' +
+  'cigarette pill syringe').split(' '))
 const icons: Icon[] = words.flatMap(([group, lines]) => lines.trim().split('\n').map(line => {
   const [name = '', label = '', list = ''] = line.split('|'), found = [label, ...list.split(', ')]
   return {name, label, group, entries:found.map((entry, i) => {
     const text = fold(entry)
     return {text, terms:text.split(' ').map(text => ({text, stem:stem(text)})), weight:1 - i / found.length, named:i === 0}
   })}
-}))
+})).filter(icon => host.platform !== 'ios' && !host.store || !notForStore.has(icon.name))
 export const choices: readonly IconChoice[] = icons
 /** The single words of every list, once each, for the app to compare with what was typed. */
 export const vocabulary = [...new Set(icons.flatMap(icon => icon.entries.flatMap(e => e.terms.length === 1 && e.text.length > 2 ? e.text : [])))]

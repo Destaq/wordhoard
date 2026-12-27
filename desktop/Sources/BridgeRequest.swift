@@ -12,6 +12,9 @@ enum NativeRequest: Equatable {
     case misspelling(String, NSRange)
     case closeness(String, [String])
     case sync(String, String?)
+    #if STORE
+    case showJournal, openJournal(String?)
+    #endif
 
     init?(_ body: Any) {
         guard let data = body as? [String: Any], let action = data["action"] as? String else { return nil }
@@ -66,6 +69,12 @@ enum NativeRequest: Equatable {
             let choice = data["choice"] as? String
             if what == "choose", choice.flatMap(SyncChoice.init) == nil { return nil }
             self = .sync(what, choice)
+        #if STORE
+        case "show-journal": self = .showJournal
+        case "open-journal":
+            guard data["journal"] == nil || data["journal"] is String else { return nil }
+            self = .openJournal(data["journal"] as? String)
+        #endif
         default: return nil
         }
     }

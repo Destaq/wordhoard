@@ -15,13 +15,16 @@ import { joinChapters, recordManuscriptEdit, restoreChapters, splitChapter } fro
 import { copiedSource } from '../src/origins.ts'
 import { randomSource } from './credit-seeds.ts'
 import { Oracle } from './merge-devices.ts'
-import { skip, world } from './sync-devices.ts'
+import { looks as lines, unlessRefused } from './merge-replay.ts'
+import { older, skip, world } from './sync-devices.ts'
 import { quiet, settle, Writer } from './sync-writer.ts'
 
 const from = Number(env.SYNC_FROM ?? 1), runs = Number(env.SYNC_RUNS ?? 6)
 const points = ['receive.items', 'receive.token', 'sort', 'apply.closed', 'apply.copied', 'apply.documents', 'apply.settled', 'apply.end', 'outgoing', 'loop.written', 'loop.saved', 'accepted', 'loop.accepted', 'close']
 // Two of the first icons, two that came later, and names that this version doesn't know.
 const looks = ['sheep', 'feather', 'lighthouse', 'zap', 'a-newer-icon', '9'.repeat(40), undefined]
+// An earlier version may count the address in a line that only it reads as code.
+const ways = lines.filter(line => !older || !line('').includes(']('))
 const wordsIn = (text: string) => text.match(/w\d+/g) ?? []
 
 class Person extends Writer {
@@ -40,7 +43,10 @@ async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, 
   const place = world(t), kinds = ['mac', 'iphone', 'ipad'] as const, log: string[] = []
   const people = kinds.slice(0, count).map(kind => new Person(place.device(kind, kind, '2027-01-08T08:00:00Z'))), everyone = [...people]
   const dayAt = (n: number) => new Date(Date.UTC(2027, 0, 8 + n)).toISOString().slice(0, 10)
-  const phrase = () => Array.from({ length: 1 + random() % 4 }, () => oracle.word()).join(' ')
+  const phrase = () => {
+    const words = Array.from({ length: 1 + random() % 4 }, () => oracle.word()).join(' ')
+    return seed % 4 ? (ways[oracle.serial % ways.length] ?? String)(words) : words
+  }
   const noted = (who: Person, before: string, after: string) => {
     const old = new Set(wordsIn(before)), now = new Set(wordsIn(after))
     const count = (text: string, word: string) => wordsIn(text).filter(w => w === word).length
@@ -225,15 +231,19 @@ async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, 
         const chapter = pick(project.chapters), at = chapter.text.indexOf('\n') + 1
         if (!at) return
         const tail = { id: crypto.randomUUID(), title: '', text: '' }
-        splitChapter(chapter, tail, at, project, entry)
-        project.chapters.splice(project.chapters.indexOf(chapter) + 1, 0, tail)
+        unlessRefused(() => {
+          splitChapter(chapter, tail, at, project, entry)
+          project.chapters.splice(project.chapters.indexOf(chapter) + 1, 0, tail)
+        })
       })
       else if (action === 11 && book) await who.book(day, project => {
         const [left, right] = project.chapters
         if (!left || !right) return
-        joinChapters(left, right, day, project.chapters, project)
-        project.chapters.splice(1, 1)
-        for (const c of project.chapters) if (c.split?.from === right.id) delete c.split
+        unlessRefused(() => {
+          joinChapters(left, right, day, project.chapters, project)
+          project.chapters.splice(1, 1)
+          for (const c of project.chapters) if (c.split?.from === right.id) delete c.split
+        })
       })
       else if (action === 12 && book) await who.book(day, (project, entry) => {
         if (project.chapters.length < 2) return

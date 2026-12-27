@@ -123,6 +123,8 @@ test('the writer handles reading view, exports, imported books and draft recover
     click('more')
     click('export-one')
     await nextTask()
+    chooseExport('md')
+    click('more')
     click('preview')
     const preview = document.querySelector('#modal .prose')
     click('html')

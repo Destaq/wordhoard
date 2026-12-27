@@ -31,6 +31,8 @@ import { glass, longPress } from './glass.ts'
 import { parsedProse, plainText } from './prose.ts'
 import { elided, type Marks } from './language.ts'
 import { curl, curlText, inWord, marksFor, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
+import { dateLinks } from './at-dates.ts'
+import { emptied, follow, manuscriptOf, placeOf } from './places.ts'
 import type { Token } from './vendor/marked.esm.ts'
 export { plainText }
 
@@ -51,6 +53,8 @@ export interface Editor extends HTMLDivElement {
   rangeAt(start: number, end: number): Range
   correct(start: number, end: number, text: string): void
   applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>): void
+  choose(start: number, end: number, text: string): void
+  plainAt(at: number): boolean
   insertText(text: string): void
   insertSpeech(phrase: string, start: number, end: number): number
   setReadOnly(locked: boolean): void
@@ -84,6 +88,7 @@ export function selectEcho(ed: Editor, {source, start, end, text}: EchoSelection
 
 interface Caret { node: Node, offset: number }
 interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string, pending?: Pending, quote?: boolean }
+interface Reach { start: number, end: number }
 interface Kept { styles: Delimiter[], left: number }
 // Some letters typed in a style stay outside its delimiters: spaces at an
 // edge, or punctuation Markdown can't mark there. `loose` counts them back
@@ -118,7 +123,7 @@ interface Run {
   styles: Delimiter[]
   splitAt?: number
   clipped?: boolean
-  destination?: {start: number, end: number, href: string}
+  destination?: {from: number, start: number, end: number, href: string}
   shortcut?: {from: number, to: number, label: string}
   span?: {from: number, to: number}
   token?: string
@@ -176,7 +181,7 @@ function inline(source: string, from = 0, parsed?: Token[]): Run[] {
           for (const run of runs.slice(index)) run.span = span
         }
         if (first && type === 'link' && typeof d === 'string') {
-          const destination = {start:end - d.length + 1, end, href:decodeProse(token.href)}
+          const destination = {from:pos, start:end - d.length + 1, end, href:decodeProse(token.href)}
           for (const run of runs.slice(index)) run.destination = destination
           if (d === ']' || d === '][]') {
             const shortcut = {from:pos + 1, to:end - d.length, label:body}
@@ -253,8 +258,17 @@ function proseHtml(text: string) {
   }
   return html + escapeText(text.slice(start))
 }
+// A date after an @ links to its day. The element adds nothing to the text.
+function datedHtml(text: string, write: (s: string) => string) {
+  let html = '', at = 0
+  for (const {day, start, end} of dateLinks(text)) {
+    html += write(text.slice(at, start)) + `<span class="link" data-day="${day}" role="link">${write(text.slice(start, end))}</span>`
+    at = end
+  }
+  return html + write(text.slice(at))
+}
 
-function htmlRuns(runs: Run[]) {
+function htmlRuns(runs: Run[], places = true) {
   let html = '', prev: Delimiter[] = []
   const tag = (d: Delimiter) => {
     switch (kind(d)) {
@@ -272,16 +286,21 @@ function htmlRuns(runs: Run[]) {
     for (const d of prev.slice(n).reverse()) {
       html += '</' + tag(d) + '>'
       if (typeof d === 'string' && d.startsWith(']') && d.length > 1)
-        html += '<span class="mk url">' + escapeText(d.slice(1)) + '</span>'
+        html += '<span class="mk url">' + (places && manuscriptOf(d.slice(2, -1)) ? `<span contenteditable="false" data-source="${attribute(d.slice(1))}">(manuscript)</span>`
+          : escapeText(d.slice(1))) + '</span>'
     }
     for (const d of styles.slice(n)) {
       const href = kind(d) === '[' && destination?.href
-      const link = href && safeLink(href) ? ` data-url="${attribute(href)}" class="link"` : ''
+      const id = href && places && manuscriptOf(href)
+      const link = id ? ` data-manuscript="${id}" class="link" role="link"` : href && safeLink(href) ? ` data-url="${attribute(href)}" class="link"` : ''
       const end = typeof d === 'string' ? '' : ` data-close="${d.close}"`
       const ref = shortcut && kind(d) === '[' ? ' data-shortcut' : ''
       html += `<${tag(d)} data-d="${open(d)}"${end}${link}${ref}>`
     }
-    if (token === 'html') html += marker(text)
+    const plain = !token || token === 'text'
+    if (plain && places && text.includes('@') && !styles.some(d => kind(d) === '[' || kind(d) === '[^' || kind(d).startsWith('`')))
+      html += datedHtml(text, token ? proseHtml : escapeText)
+    else if (token === 'html') html += marker(text)
     else if (token === 'text') html += proseHtml(text)
     else if (token === 'escape') html += marker(text.slice(0, 1)) + escapeText(text.slice(1))
     else html += escapeText(text)
@@ -536,8 +555,15 @@ function edge(runs: Run[], at: number, side: 'left' | 'right') {
   return at
 }
 
-// Code, tags, addresses and escapes keep the quotes they were given.
-const verbatim = ({token, styles}: Run) => token === 'html' || token === 'escape' || token === 'link' || styles.some(d => symbol(d).startsWith('`'))
+const halfEscape = (before: string) => (/\\+$/.exec(before)?.[0].length ?? 0) % 2 === 1
+
+// Code, tags, addresses, escapes and the names of notes keep the quotes they
+// were given.
+const verbatim = ({token, styles}: Run) => token === 'html' || token === 'escape' || token === 'link' || styles.some(d => /^(?:`|\[\^)/.test(symbol(d)))
+// How much of a run is words. A picture has an address too, and a label that
+// stands for its own address is what finds it.
+const wordsIn = (run: Run) => verbatim(run) || run.shortcut || run.destination && /^(?:[a-z][a-z\d+.-]*:\/\/|www\.)\S+$/i.test(run.text) ? 0 :
+  run.token === 'image' ? /\](?:\(|\[[^\]])/.exec(run.text)?.index ?? 0 : run.text.length
 
 // "[Anna]: it's late" is dialogue. Only an address, perhaps with a title, can
 // still become a definition.
@@ -574,7 +600,7 @@ export function unevenQuotes(source: string, use?: Marks, definitions?: Definiti
       let at = 0, left = ''
       for (const run of words) {
         let from = 0
-        if (!verbatim(run)) for (const {0: mark, index} of run.text.matchAll(wrong)) {
+        for (const {0: mark, index} of run.text.slice(0, wordsIn(run)).matchAll(wrong)) {
           left += run.text.slice(from, index)
           const next = !use ? straighten(mark) : script && /\(CONT$/i.test(left) ? mark :
             curl(mark, left.slice(-2000), all.slice(at + index + 1, at + index + 21), use)
@@ -896,7 +922,8 @@ function lineBlocks(lines: string[], definitions?: Definitions, script = false):
   })
 }
 
-export function renderLine(line: string, state?: Block | Block['kind']) {
+// A script has no links to days or manuscripts: @ starts a name there.
+export function renderLine(line: string, state?: Block | Block['kind'], places = true) {
   const block = typeof state === 'string' ? {prefix:'', kind:state} : state ?? blocks([line])[0] ?? {prefix:''}
   const {kind, prefix, suffix, task, heading, quote, note} = block
   const code = kind === 'code' || kind === 'fence'
@@ -906,7 +933,7 @@ export function renderLine(line: string, state?: Block | Block['kind']) {
   if (code || kind === 'literal') return {kind:code ? 'ln ' + kind : 'ln', html:escapeText(line)}
   if (kind === 'html') return {kind:'ln', html:htmlParts(line, proseHtml, marker)}
   const parts = block.cells ?? (!state && /^\s*\|.*\|/.test(line) ? cells(line) : segments(line, block))
-  const body = parts.map(({text, tokens}) => htmlRuns(inline(text, 0, tokens))).join('<span class="pipe">|</span>') + marker(suffix ?? '')
+  const body = parts.map(({text, tokens}) => htmlRuns(inline(text, 0, tokens), places)).join('<span class="pipe">|</span>') + marker(suffix ?? '')
   let cls = 'ln'
   if (block.script) cls += ' ' + block.script
   if (quote) cls += ' quote'
@@ -1123,9 +1150,37 @@ function clipping(source: Snapshot, definitions?: Definitions, chapters?: readon
   return {markdown, text, plain:text === visible ? plainText(text) : parsedProse(visible, refs),
     html:renderMarkdown(text), definitions:extra.join('\n\n'), list}
 }
+// A finger has no modifier key. While the keyboard is away a tap opens a link
+// to a day or manuscript. While writing it places the caret, and a second tap
+// on the link opens it. VoiceOver presses a link without a pointer.
+let tapped: Element | undefined
+function touchLink(root: HTMLElement) {
+  let finger = false
+  root.addEventListener('pointerdown', ev => { finger = ev.pointerType === 'touch'; tapped = undefined })
+  root.addEventListener('mousedown', ev => {
+    const link = finger && !ev.button && ev.target instanceof Element ? ev.target.closest('.link') : null
+    if (!link || !placeOf(link)) return
+    const writing = document.activeElement === root
+    if (writing && !link.contains(document.getSelection()?.focusNode ?? null)) return
+    tapped = link
+    // Don't bring up the keyboard for a page that is about to go.
+    if (!writing) ev.preventDefault()
+  })
+}
 function openLink(ev: MouseEvent, target: Element) {
-  if (!shortcutModifier(ev)) return
-  const url = target.closest<HTMLElement>('.link')?.dataset.url
+  const link = target.closest<HTMLElement>('.link'), place = placeOf(link)
+  const tap = !!link && tapped === link
+  tapped = undefined
+  if (link && place && (shortcutModifier(ev) || tap || !ev.detail)) {
+    ev.preventDefault()
+    // A click in another chapter would open that one.
+    ev.stopPropagation()
+    return void follow(link, place)
+  }
+  if (shortcutModifier(ev)) openUrl(ev, link)
+}
+function openUrl(ev: Event, link: HTMLElement | null) {
+  const url = link?.dataset.url
   if (!url || !safeLink(url)) return
   ev.preventDefault()
   const anchor = document.createElement('a')
@@ -1145,13 +1200,14 @@ export function chapterCopy(source: string, definitions?: Definitions, script = 
   el.className = 'chapter-copy' + (script ? ' script' : '')
   el.classList.toggle('blank', !text)
   for (const [i, line] of lines.entries()) {
-    const div = document.createElement('div'), {kind, html} = renderLine(line, context[i])
+    const div = document.createElement('div'), {kind, html} = renderLine(line, context[i], !script)
     div.dir = 'auto'
     div.className = kind
     div.innerHTML = html
     el.append(div)
   }
   for (const box of el.querySelectorAll('input')) box.tabIndex = -1
+  touchLink(el)
   el.addEventListener('click', ev => { if (ev.target instanceof Element) openLink(ev, ev.target) })
   function offsetAt(node: Node, offset: number) {
     const div = lineOf(el, node), i = node === el ? offset : div ? index(el, div) : 0
@@ -1452,7 +1508,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   const setEmpty = () => el.classList.toggle('blank', lines.length === 1 && !lines[0])
 
   function paint(div: Element, text: string, i: number) {
-    const {kind, html} = renderLine(text, context[i])
+    const {kind, html} = renderLine(text, context[i], !script)
     if (painted.get(div)?.kind !== kind) {
       div.className = kind + (div.classList.contains('on') ? ' on' : '')
     }
@@ -1789,16 +1845,28 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     return true
   }
   function replace(start: number, end: number, text: string, type = 'insertText', internal = false, cut?: string) {
+    start = titleCut(start, end)
     const result = editMarkdown(value(), start, end, text, undefined, definitions, {phrase:typed.test(type)})
     apply({text: result.text, start: result.caret, end: result.caret}, type, type === 'insertText' ? 'type' : '',
       text, {start, end, internal}, cut)
   }
+  // The backslash before a bracket or star at the end of a title goes with
+  // it, or it would escape the closing bracket of the link.
+  function titleCut(start: number, end: number) {
+    const all = value(), close = all.indexOf('](wordhoard:manuscript/', start)
+    return start < end && close >= start && close <= end && halfEscape(all.slice(0, start)) ? start - 1 : start
+  }
   function remove(start: number, end: number, type: string, cut?: string) {
     const style = kept ?? keptStyle(start, end)
     kept = undefined
-    const result = editMarkdown(value(), start, end, '', undefined, definitions)
-    apply({text:result.text, start:result.caret, end:result.caret}, type, '', '', {start, end, internal:false}, cut)
-    keepStyle(style)
+    start = titleCut(start, end)
+    let {text, caret} = editMarkdown(value(), start, end, '', undefined, definitions)
+    // A title without its words would leave an address that nobody can see. A
+    // mark such as ** can stand between it and the caret.
+    const opening = text.lastIndexOf('[](wordhoard:manuscript/', caret + 4), address = opening >= caret - 4 && emptied(text.slice(opening, opening + 100))
+    if (address) text = text.slice(0, caret = opening) + text.slice(opening + address)
+    apply({text, start:caret, end:caret}, type, '', '', {start, end, internal:false}, cut)
+    if (!address) keepStyle(style)
   }
   function typeStyled(start: number, end: number, {styles, tail = ''}: Pick<Pending, 'styles' | 'tail'>, data: string, type: string, internal: boolean) {
     const text = tail + data
@@ -1853,6 +1921,24 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       left = outside < 0 ? before.length : outside
     }
     return {styles, left}
+  }
+  // The address of a manuscript shows as one word that nobody can edit. Taking
+  // it away leaves the title as ordinary words, and taking away the last
+  // letters of the title leaves nothing.
+  function unlink({start, end}: Reach, forward: boolean, target?: Reach) {
+    const {text, runs, a} = rowAt(end), from = end - a, caret = start === end
+    const link = runs.find(({destination:to}) => to && manuscriptOf(to.href) && a > to.from + 1 &&
+      (forward && caret ? a < to.end : a <= to.end || /^[*_~]+$/.test(text.slice(to.end, a))))?.destination
+    if (!link) return false
+    const label = text.slice(link.from + 1, link.start - 1), rest = [...plainText(label)]
+    const last = caret && !forward && a === link.start - 1 && (rest.length === 1 || !!target && target.start >= from + link.from && target.start <= from + link.from + 1)
+    const cut = target?.start ?? end - 1
+    if (caret && !forward && !last && a === link.start - 1 && halfEscape(value().slice(0, cut))) { remove(cut, end, 'deleteContentBackward'); return true }
+    if ((caret ? a - link.start + (forward ? 1 : 0) : start - from - link.start + 1) < 0 && !last) return false
+    const all = value(), left = last ? '' : label, at = from + link.from + left.length
+    apply({text:all.slice(0, from + link.from) + left + all.slice(from + link.end), start:at, end:at}, last ? 'deleteContentBackward' : 'formatRemove',
+      '', last ? '' : undefined, last ? {start:from + link.from, end:from + link.end, internal:false} : undefined)
+    return true
   }
   // Remember a style the Markdown can no longer hold at the caret, along with
   // any spaces and punctuation the next letter brings back into its span.
@@ -2076,6 +2162,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       taken ||= data !== key
     }
     const text = typed.test(ev.inputType) ? data : ''
+    if (/^delete(Content|Word)/.test(ev.inputType) && ev.cancelable && unlink(sel, ev.inputType.endsWith('Forward'), target)) return ev.preventDefault()
     if (deleting) {
       const {start, end} = sel.start === sel.end ? target ?? sel : sel
       const forward = sel.start === sel.end && end > sel.start
@@ -2260,7 +2347,20 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       finishComposition = undefined
     }
   })
+  // The link the caret is in, or right beside, and where it starts.
+  function linkAt(at: number) {
+    for (const link of el.children[lineIndex(at)]?.querySelectorAll<HTMLElement>('.link') ?? []) {
+      const next = link.nextElementSibling, last = next?.classList.contains('url') ? next : link
+      if (point(link, 0) <= at && at <= point(last, last.childNodes.length)) return link
+    }
+  }
+  touchLink(el)
   el.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && ev.altKey && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.isComposing && !composition) {
+      const {start, end} = readSelection() || saved, link = start === end ? linkAt(start) : undefined, place = placeOf(link ?? null)
+      if (link && place) { ev.preventDefault(); return void follow(link, place) }
+      if (link) return openUrl(ev, link)
+    }
     if (readOnly()) return
     if (!shortcutModifier(ev) || ev.altKey || ev.isComposing) return
     const key = ev.key.toLowerCase()
@@ -2573,6 +2673,19 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       if (disposed || !canEdit() || value() !== original) return
       replace(start, end, quoteStyle() === 'straight' ? straighten(text) : curled(start, end, text) ?? text, 'insertReplacementText')
     },
+    // What was chosen from the list after an @ takes the place of what was typed.
+    choose(start: number, end: number, text: string) {
+      const original = value()
+      if (disposed || !canEdit() || value() !== original) return
+      const at = start + text.length
+      apply({text:original.slice(0, start) + text + original.slice(end), start:at, end:at}, 'insertReplacementText', '', text, {start, end, internal:false})
+    },
+    // Where typing now would be ordinary words, not code or a link.
+    plainAt(at: number) {
+      const {text, block, runs, a} = rowAt(at), left = text.slice(0, a)
+      return !script && !locked(block) && left.split('`').length % 2 === 1 && !/\]\([^)\s]*$/.test(left) && !block?.definition && !stylesAt(runs, a).some(d => /^[[`]/.test(kind(d))) &&
+        !runs.some(({destination:url}) => url && url.from < a && a < url.end)
+    },
     applyReplacement(text: string, caret: number, plan?: Pick<EditSelection, 'matches' | 'replacement'>) {
       // The before-edit clock check can open today's entry.
       const original = lines
@@ -2657,7 +2770,9 @@ export function formattingHelp(ios: boolean) {
     <dt>Strike</dt><dd><code>~~cut~~</code>${keys('⌘ Shift X')}</dd>
     <dt>Inline code</dt><dd><code>\`code\`</code></dd>
     <dt>Link</dt><dd><code>[text](https://example.org)</code>${keys('⌘ K')}</dd>
-    ${ios ? '' : '<dt>Open link</dt><dd><kbd>⌘ click</kbd></dd>'}
+    <dt>Day or manuscript</dt><dd><span>Type <code>@</code> at the start of a word and choose from the list. Go on with <code>dec 31</code>, <code>next friday</code> or a title to find it.${ios ? '' : ' Press <kbd>Tab</kbd> to choose the first one.'}</span></dd>
+    ${ios ? '<dt>Open a day or manuscript</dt><dd>Tap the link. If the keyboard is showing, the first tap places the cursor. Tap again to open it.</dd>'
+      : '<dt>Open link</dt><dd><span><kbd>⌘ click</kbd>, or <kbd>Option Enter</kbd> with the cursor in the link</span></dd>'}
     <dt>Footnote</dt><dd><code>word[^1]\n[^1]: A note.</code></dd>
     <dt>Headings</dt><dd><code># Title</code> to <code>###### Title</code></dd>
     <dt>Quote</dt><dd><code>&gt; A quotation</code></dd>
@@ -2667,10 +2782,11 @@ export function formattingHelp(ios: boolean) {
     <dt>Code block</dt><dd><code>\`\`\`\nCode here\n\`\`\`</code></dd>
     <dt>Table</dt><dd><code>| Who | Where |\n| --- | ----- |\n| Ada | Rome  |</code></dd>
   </dl>
-  <p class="hint">Press ${ios ? 'Return' : 'Enter'} to continue a list or quote. Press it again on a blank line to finish. ${ios ? 'Tap' : 'Click'} a checkbox to mark a task done.</p>${ios ? '' : `
+  <p class="hint">Press ${ios ? 'Return' : 'Enter'} to continue a list or quote. Press it again on a blank line to finish. ${ios ? 'Tap' : 'Click'} a checkbox to mark a task done.</p>
+  <p class="hint">A full date after an @, such as @December 31, 2026, is a link even if you skip the list. Exports keep the words without these links.</p>${ios ? '' : `
   <h3>Keyboard shortcuts</h3>
   <dl class="formats">
-    <dt>Jump to a document</dt><dd><kbd>⌘ P</kbd></dd>
+    <dt>Open another day or chapter</dt><dd><kbd>⌘ P</kbd></dd>
     <dt>Outline</dt><dd><kbd>⌘ O</kbd></dd>
     <dt>Previous / next scene</dt><dd><kbd>⌘ [ / ]</kbd></dd>
     <dt>Previous / next chapter or act</dt><dd><kbd>⌘ Shift [ / ]</kbd></dd>
@@ -2687,6 +2803,6 @@ export function formattingHelp(ios: boolean) {
     <dt>Insert a tab</dt><dd><kbd>Tab</kbd></dd>
     <dt>Leave editor</dt><dd><kbd>Shift Tab</kbd></dd>
     <dt>Go to the tools</dt><dd><kbd>Esc</kbd>, then <kbd>Tab</kbd></dd>
-    <dt>Formatting</dt><dd><kbd>?</kbd> outside the editor</dd>
+    <dt>How to format text</dt><dd><kbd>?</kbd> outside the editor</dd>
   </dl>`}`
 }

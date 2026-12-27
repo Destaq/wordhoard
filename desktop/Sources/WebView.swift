@@ -8,6 +8,10 @@ extension AppDelegate: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // A failed provisional navigation can leave the old editor alive.
         native.editorReady = false
+        (webView.configuration.urlSchemeHandler(forURLScheme: "wordhoard") as? SchemeHandler)?.pageLoaded()
+        #if STORE
+        native.pageLoaded()
+        #endif
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -42,6 +46,9 @@ extension AppDelegate: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor ([URL]?) -> Void) {
+        #if SANDBOX_TRIAL
+        if let files = trial.chosen { return completionHandler(files) }
+        #endif
         guard let window = webView.window else { return completionHandler(nil) }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection

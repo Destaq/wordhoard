@@ -70,12 +70,12 @@ declare module 'node:vm' {
 declare module 'node:child_process' {
   export function execFileSync(command: string, args: string[], options: {env?: Record<string, string | undefined>, encoding: 'utf8'}): string
   export function spawnSync(command: string, args: string[], options: {
-    input?: Uint8Array, env?: Record<string, string | undefined>, encoding: 'utf8'
+    env?: Record<string, string | undefined>, encoding: 'utf8'
   }): {
     status: number | null, error?: Error, stdout: string, stderr: string
   }
   export function spawnSync(command: string, args: string[], options: {
-    input: string, encoding: 'utf8', timeout: number, killSignal: string, env: Record<string, string | undefined>
+    stdio: [number, 'pipe', 'pipe'], encoding: 'utf8', timeout: number, killSignal: string, env: Record<string, string | undefined>
   }): {
     status: number | null, stdout: string, stderr: string, error?: Error
   }
@@ -129,7 +129,9 @@ declare module 'node:fs' {
   export function appendFileSync(path: string, data: string): void
   export function realpathSync(path: string): string
   export function readFileSync(path: URL | string, encoding: 'utf8'): string
-  export function writeFileSync(path: string, data: string): void
+  export function writeFileSync(path: string, data: string | Uint8Array): void
+  export function openSync(path: string, flags: 'r'): number
+  export function closeSync(file: number): void
   export function chmodSync(path: string, mode: number): void
   export function copyFileSync(from: string, to: string): void
   export function cpSync(from: string, to: string, options: {recursive: true}): void

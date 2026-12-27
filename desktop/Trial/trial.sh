@@ -8,12 +8,18 @@
 # its own that takes only zones called Trial-proof-…, only the scenarios that
 # stay far from Apple's limits, and stops at the first fault. The profile is the
 # one from production-profile.sh. Nothing is registered at Apple.
+#   desktop/Trial/trial.sh --proof <provisioning-profile> --sandbox [--build] [scenario ...]
+# The same with the entitlements of the App Store's Mac app, in Apple's sandbox.
+# It has an ID and a container of its own, com.simonilincev.wordhoard.storeproof,
+# and may use the one folder its invented journals are in.
 set -euo pipefail
 profile=
+sandbox=false
 if [[ "${1:-}" == --proof ]]; then
     [[ -f "${2:-}" ]] || { echo "--proof needs a provisioning profile." >&2; exit 2; }
     profile="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
     shift 2
+    if [[ "${1:-}" == --sandbox ]]; then sandbox=true; shift; fi
 fi
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -39,6 +45,25 @@ if [[ "${1:-}" == --build || ! -x "$binary" || -n "$(find Sources Tests/Sync*.sw
         # It registers a device only for a destination, and a destination needs a scheme.
         "${build[@]}" -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
     fi
+fi
+if $sandbox; then
+    boxed="$built/sandbox/WordhoardTrial.app"
+    export TRIAL_FOLDER="$built/journals"
+    mkdir -p "$TRIAL_FOLDER"
+    rm -rf "$built/sandbox"
+    mkdir -p "$built/sandbox"
+    cp -R "$app" "$boxed"
+    plutil -replace CFBundleIdentifier -string com.simonilincev.wordhoard.storeproof "$boxed/Contents/Info.plist"
+    rights="$built/sandbox/rights.plist"
+    cp Store/Wordhoard-Store.entitlements "$rights"
+    set_right() { /usr/libexec/PlistBuddy -c "Add :$1 $2 ${3:-}" "$rights"; }
+    set_right com.apple.application-identifier string 74XZC9N7BV.com.simonilincev.wordhoard
+    set_right com.apple.developer.team-identifier string 74XZC9N7BV
+    set_right com.apple.security.temporary-exception.files.absolute-path.read-write array
+    set_right com.apple.security.temporary-exception.files.absolute-path.read-write:0 string "$TRIAL_FOLDER/"
+    codesign --force --sign "Developer ID Application" --options runtime --timestamp=none --entitlements "$rights" "$boxed"
+    app="$boxed"
+    binary="$app/Contents/MacOS/WordhoardTrial"
 fi
 codesign --verify --strict "$app"
 if [[ "${1:-}" == --only-build ]]; then exit; fi

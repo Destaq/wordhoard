@@ -76,3 +76,35 @@ test('a day, a version and a draft saved as Markdown return to the journal as th
   assert.equal(edited('# Sunday\n\n' + file), '# Sunday\n\nWoke at six.\nMum rang.')
   assert.equal(edited(file + '\n\n' + file), 'Woke at six.  \nMum rang.\n\nWoke at six.  \nMum rang.')
 })
+
+test('files from the versions up to 1.1.0 still open as they were typed, and those versions can open most new ones', () => {
+  // Written by version 1.1.0, which took the second paragraph and all below it for code.
+  const typed = '\tShe left.\n\n\t*"Come here,"* she said.\nAnd again.\n\n\t1945. He went.'
+  const old = '[wordhoard-chapter:auto]: #1 "14:0:%09,63:0:%09,67:1:////2"\n\n## Chapter 1\n\nShe left.\n\n\t*"Come here,"* she said.\nAnd again.\n\n1945\\. He went.'
+  assert.deepEqual(markedChapters(old), [{title:'', text:typed}])
+  const page = '[wordhoard-chapter:text]: #1 "0:0:%09////2"\n\nShe left.\n\n\t*"Come here,"* she said.'
+  assert.equal(importPassage(page), '\tShe left.\n\n\t*"Come here,"* she said.')
+
+  const file = manuscript(work('book', typed)), marker = (text: string) => /^\[wordhoard-chapter[^\n]*$/m.exec(text)?.[0]
+  assert.match(marker(file) ?? '', /\/3\/2"$/)
+  assert.deepEqual(markedChapters(bookSource(file, 'Tides')), [{title:'', text:typed}])
+  assert.equal(importPassage(exportPassage(typed)), typed)
+  assert.equal(elsewhere(file).querySelectorAll('pre').length, 0)
+  assert.equal(elsewhere(file).querySelectorAll('br').length, 1)
+  // Changed in another app, it keeps every word.
+  assert.deepEqual(editedChapters(bookSource(file.replace('left', 'ran'), 'Tides')),
+    [{title:'', text:'She ran.\n\n*"Come here,"* she said.\nAnd again.\n\n1945\\. He went.'}])
+  // Files that those versions write in the same way keep their number.
+  assert.match(marker(manuscript(work('book', '\t*She* left.\nHe stayed.'))) ?? '', /[^3]\/2"$/)
+  assert.match(marker(exportPassage('\tShe left.\n\n\tHe stayed.')) ?? '', /[^3]\/2"$/)
+  assert.doesNotMatch(marker(manuscript(work('book', 'She left.'))) ?? '', /"/)
+})
+
+test('a file that version 1.1.0 wrote with a link to a manuscript still opens as it was typed', () => {
+  // That version doesn't know such links, so it leaves them in its files.
+  const link = '[Low Water](wordhoard:manuscript/a-1)', typed = `\tShe read ${link}.\n\n\t“Go.”`
+  assert.equal(importPassage(`[wordhoard-chapter:text]: #1 "0:0:%09,${typed.indexOf('\t“') - 1}:0:%09////2"\n\nShe read ${link}.\n\n“Go.”`), typed)
+  const file = `[wordhoard-chapter:auto]: #1 "14:0:%09,${typed.indexOf('\t“') + 13}:0:%09////2"\n\n## Chapter 1\n\nShe read ${link}.\n\n“Go.”`
+  assert.deepEqual(markedChapters(file), [{title:'', text:typed}])
+  assert.equal(importPassage(exportPassage(typed)), typed.replace(link, 'Low Water'))
+})

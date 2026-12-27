@@ -7,7 +7,7 @@ installHost('pad')
 Object.assign(globalThis, {CustomEvent: window.CustomEvent})
 
 test('Settings names what unlocks this device, and asks again when the app comes back', async () => {
-  const {macHost, setupNative, showNativeSettings} = await import('../src/native.ts'), {$} = await import('../src/ui.ts')
+  const {setupNative, showNativeSettings} = await import('../src/native.ts'), {$} = await import('../src/ui.ts')
   const answered = () => new Promise(done => setTimeout(done, 5))
   const label = () => $('#lock').closest('label')?.textContent.replace(/\s+/g, ' ').trim()
   prefs.lockName = 'Touch ID'
@@ -24,6 +24,4 @@ test('Settings names what unlocks this device, and asks again when the app comes
   assert.equal(label(), 'Lock Wordhoard with your passcodeBackups stay unencrypted.')
   assert.equal($('#permission').hidden, false)
   assert.ok(!document.querySelector('#updates'))
-  // iOS checks the spelling itself. Only the Mac app is asked for it.
-  assert.equal(macHost, undefined)
 })

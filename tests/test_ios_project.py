@@ -135,11 +135,14 @@ class ICloudTest(unittest.TestCase):
         self.assertEqual((info['WordhoardICloud'], info['WordhoardICloudZone']), ('$(WORDHOARD_ICLOUD)', '$(WORDHOARD_ICLOUD_ZONE)'))
         self.assertNotIn('UIBackgroundModes', info)
 
-    def test_testflight_asks_for_it_and_keeps_invented_writing_apart(self):
+    def test_testflight_asks_for_it_and_keeps_the_real_journal(self):
         script = (ROOT / 'ios/testflight.sh').read_text()
-        # Going over to "Writing" is a decision of its own, not a side effect.
+        # Build 3 went over to "Writing". A step back would part the iPhone from the Mac.
         self.assertEqual(re.findall(r'^(environment|zone|container)=(\S+)$', script, re.M),
-                         [('environment', 'Production'), ('zone', 'Trial'), ('container', 'iCloud.com.simonilincev.wordhoard')])
+                         [('environment', 'Production'), ('zone', 'Writing'), ('container', 'iCloud.com.simonilincev.wordhoard')])
+        # Only STORE=1, for the App Store, makes a build that isn't for internal testers alone.
+        self.assertEqual(re.findall(r'^.*STORE.*testFlight.*$', script, re.M),
+                         ['    [[ -z "${STORE:-}" ]] || plutil -replace testFlightInternalTestingOnly -bool NO "$options"'])
         # The archive is built with them, and the finished app is checked against them.
         archive = re.search(r'xcodebuild archive.*?archive\.log', script, re.S)[0]
         self.assertIn('WORDHOARD_ICLOUD="$environment" WORDHOARD_ICLOUD_ZONE="$zone"', archive)
@@ -230,7 +233,9 @@ class ICloudTest(unittest.TestCase):
         self.assertIn('if isReset(error) { return true }', code[cloud])
         self.assertIn('error.code == .zoneNotFound && (error.userInfo[CKErrorUserDidResetEncryptedDataKey] as? NSNumber)?.boolValue == true', body(cloud, 'func isReset('))
         # And who asks for that: the loop, only for "Upload it again".
-        self.assertEqual(found(r'(?<!func )\b(removeUnreadable)\('), [('SyncLoop.swift', 'removeUnreadable')])
+        # The runner has only the wrapper that stops every call while the download syncs. It decides nothing.
+        self.assertEqual(found(r'(?<!func )\b(removeUnreadable)\('), [('SyncLoop.swift', 'removeUnreadable'), ('SyncRunner.swift', 'removeUnreadable')])
+        self.assertIn('try await ask { try await cloud.removeUnreadable(of: account) }', body('SyncRunner.swift', 'private struct YieldingCloud: Cloud {'))
         begin = body('SyncLoop.swift', 'func begin(_ choice: SyncChoice) async throws {')
         self.assertRegex(begin, r'if upload, state\.enabled, state\.pause == \.zoneLost, state\.account == account, try await cloud\.unreadable\(\) \{'
                                 r'\s+try store\.copyBeforeRestart\(\)\s+copied = true\s+try await cloud\.removeUnreadable\(of: account\)')

@@ -10,7 +10,7 @@ import { clearMatch, markMatches, readerRange } from './highlight.ts'
 import { chapterError } from './transfer.ts'
 import { appleKeyboard } from './shortcuts.ts'
 import { context } from './search-all.ts'
-import { quoteStyle } from './quotes.ts'
+import { curlText, marksFor, quoteStyle } from './quotes.ts'
 import { findMatches, manuscriptChanges, quoteChanges, replacementEdit, type ChapterChanges, type FindOptions, type Match } from './find-text.ts'
 
 interface Replacement { matches: readonly Match[], replacement?: string }
@@ -31,21 +31,26 @@ export function previewReplacement(project: Project, actions: Actions, query: st
 }
 
 // One kind of quotes in the whole manuscript, or in the open journal entry.
+export const quoteCommand = () => quoteStyle() === 'straight' ? 'Change curly quotes to straight' : 'Change straight quotes to curly'
 export function previewQuotes(editor: Editor, project: Project | undefined, actions: Actions) {
-  const title = 'Make quotes consistent', kind = quoteStyle() === 'straight' ? 'straight' : 'curly'
+  const title = quoteCommand(), straight = quoteStyle() === 'straight', texts = project?.chapters.map(c => c.text) ?? [editor.value]
   const changes = quoteChanges(project ?? {chapters:[{id:'', title:'', text:editor.value}]})
-  if (!changes.length) return popup(title, `<p>All your quotes are already ${kind}.</p>`)
-  preview(title, count => `${plural(count, 'quote')} will become ${kind}`, actions, changes, project, editor)
+  const [old, other] = straight ? ['curly', 'straight'] : ['straight', 'curly']
+  if (!changes.length) return popup(title, `<p>There are no ${old} quotes or apostrophes to change in this ${project ? 'manuscript' : 'entry'}.</p>`)
+  // Show the marks of the language the text is in.
+  const typed = '"It\'s late"', curly = straight ? '“It’s late”' : curlText(typed, '', '', marksFor(texts)), [from, to] = straight ? [curly, typed] : [typed, curly]
+  preview(title, count => (count === 1 ? '1 quote or apostrophe' : number(count) + ' quotes and apostrophes') + ' will change', actions, changes, project, editor, undefined,
+    `<p>${old === 'curly' ? 'Curly' : 'Straight'} quotes and apostrophes will become ${other}.<br>${escape(from)} → ${escape(to)}</p>`)
 }
 
 function preview(title: string, summary: (count: number) => string, actions: Actions, changes: ChapterChanges[],
-    project?: Project, editor?: Editor, replacement?: string) {
+    project?: Project, editor?: Editor, replacement?: string, before = '') {
   const count = changes.reduce((n, c) => n + c.matches.length, 0)
   const drafts = project?.chapters.map(({id, text}) => ({id, text})) ?? [], draft = editor?.value
   const size = 50
   let start = 0
-  popup(title, `
-    <p>${summary(count)}${project ? ` in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history` : ''}.</p>
+  popup(title, `${before}
+    <p>${summary(count)}${project ? ` in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history` : editor ? '. You can undo this' : ''}.</p>
     <div class="actions" ${count <= size ? 'hidden' : ''}>
       <button type="button" class="btn" id="changes-prev">Previous</button>
       <span id="changes-count" role="status"></span>

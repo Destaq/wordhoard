@@ -766,12 +766,14 @@ export const checks: Record<string, () => Promise<void>> = {
     const desk = new Desk('iphone')
     desk.writeBook('One.', 'Two.')
     await desk.open()
+    // The Library asks for the icon window before anyone clicks. The file takes
+    // long this time, and a merge comes first.
+    let go = () => {}, asked = 0
+    const held = new Promise<void>(resolve => { go = resolve })
+    desk.load = name => name.includes('icon-picker') ? (asked++, held) : undefined
     await desk.page.act('', { go: 'library' })
     await desk.wait(5 * second)
-    // The file with the icons takes long, and a merge comes first.
-    let go = () => {}
-    const held = new Promise<void>(resolve => { go = resolve })
-    desk.load = name => name.includes('icon-picker') ? held : undefined
+    assert.equal(asked, 1)
     await desk.page.click('.book-icon')
     await desk.wait(5 * second)
     desk.bookFrom('mac', project => { project.title = 'Rain in May'; project.sceneBreak = '⁂' })

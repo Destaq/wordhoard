@@ -34,4 +34,10 @@ test('focus rings follow keyboard navigation, not clicks or typing', () => {
   assert.equal(on(), true)
   send('button', 'pointerdown')
   assert.equal(on(), false)
+
+  // On a Mac, Option-Tab reaches the buttons and menus that Tab passes over.
+  press('button', 'ArrowDown', {altKey: true})
+  assert.equal(on(), false)
+  press('button', 'Tab', {altKey: true})
+  assert.equal(on(), true)
 })

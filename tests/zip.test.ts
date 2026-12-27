@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { zip } from '../src/zip.ts'
+import { runWith } from './run-with.ts'
 
 function unzip(input: Uint8Array): unknown {
   // zipfile checks each entry's CRC and local header when reading it.
-  const result = spawnSync('python3', ['-c', `
+  const result = runWith(input, 'python3', ['-c', `
 import io, json, sys, zipfile
 with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
     print(json.dumps({name: archive.read(name).decode('utf-8') for name in archive.namelist()}))
-`], {input, encoding: 'utf8'})
+`])
   if (result.error) throw result.error
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)

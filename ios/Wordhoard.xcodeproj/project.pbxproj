@@ -38,6 +38,7 @@
 		A5000000000000000000021F /* SyncWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011F /* SyncWriter.swift */; };
 		A50000000000000000000220 /* Closeness.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000120 /* Closeness.swift */; };
 		A5000000000000000000020D /* RecoveryFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000010D /* RecoveryFiles.swift */; };
+		A50000000000000000000221 /* StandInDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000121 /* StandInDatabase.swift */; };
 		A50000000000000000000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000010 /* Assets.xcassets */; };
 		A50000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000012 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
@@ -90,6 +91,7 @@
 		A5000000000000000000011E /* SyncRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncRunner.swift; sourceTree = "<group>"; };
 		A5000000000000000000011F /* SyncWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncWriter.swift; sourceTree = "<group>"; };
 		A50000000000000000000120 /* Closeness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Closeness.swift; sourceTree = "<group>"; };
+		A50000000000000000000121 /* StandInDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = StandInDatabase.swift; path = ../desktop/Tests/StandInDatabase.swift; sourceTree = SOURCE_ROOT; };
 		A5000000000000000000010D /* RecoveryFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryFiles.swift; sourceTree = "<group>"; };
 		A50000000000000000000010 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A50000000000000000000011 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -386,6 +388,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A50000000000000000000221 /* StandInDatabase.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -420,7 +423,7 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 74XZC9N7BV;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -429,7 +432,7 @@
 				GCC_OPTIMIZATION_LEVEL = 0;
 				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.2;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -450,14 +453,14 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 5;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 74XZC9N7BV;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_TREAT_WARNINGS_AS_ERRORS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.2;
 				SDKROOT = iphoneos;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;

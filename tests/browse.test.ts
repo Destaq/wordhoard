@@ -40,6 +40,24 @@ test('journal months, totals and streaks include manuscript days and retained go
   assert.match(progress(entries,'2026-03-04',true), /<strong>Day 4<\/strong> · 2 days this month/)
 })
 
+test('a day with journal and manuscript writing names both in the list of days', async () => {
+  const {entryRows} = await import('../src/browse.ts')
+  const today = '2026-03-02', shown = (e: Entry) => {
+    const box = document.createElement('div')
+    box.innerHTML = entryRows([e], today)
+    return box.querySelector('small')?.textContent?.replace(/\s+/g, ' ').trim()
+  }
+  assert.equal(shown({...day(today), projectWords:1240}), '1,240 words in manuscripts · Two words')
+  assert.equal(shown({...day(today), title:'Rain', projectWords:1}), 'Monday, March 2nd, 2026 · 1 word in manuscripts · Two words')
+  assert.equal(shown(day(today)), 'Two words')
+  assert.equal(shown({...day(today,''), projectWords:4}), 'Manuscript writing')
+  assert.equal(shown(day(today,'')), 'Revision day')
+  assert.equal(shown(day(today, 'The boats lay still. '.repeat(20))), 'The boats lay still. '.repeat(7) + 'The…')
+  assert.equal(shown(day(today, '潮'.repeat(200))), '潮'.repeat(155) + '…')
+  assert.equal(shown(day(today, 'a'.repeat(155))), 'a'.repeat(155))
+  assert.equal(shown(day(today, '雨。\n' + '潮'.repeat(200))), '雨。 ' + '潮'.repeat(152) + '…')
+})
+
 test('startup reuses historical counts and keeps live edits and newly imported days current', async () => {
   const {cacheHistory, writingDays} = await import('../src/browse.ts')
   const today = '2026-03-03', live = day(today, '')
@@ -88,4 +106,29 @@ test('reader highlighting uses visible offsets through markup, dates, entities a
   article.innerHTML = '<p class="hint">Date</p>' + markdown(source)
   const start = text.indexOf('word &')
   assert.equal(readerRange(article,text,start,start+6)?.toString(), 'word &')
+})
+
+test('manuscripts sort by last edit either way, or by title as the writer reads it', async () => {
+  const {bookOrder,sortBooks} = await import('../src/browse.ts')
+  const books = (...titles: string[]) => titles.map((title, i): Project => ({id:String(i), kind:'book', title, revision:1, updatedAt:100 - i, archived:false, chapters:[]}))
+  const sorted = (titles: string[], language = 'en-US') => sortBooks(books(...titles), 'title', [], [language]).map(p => p.title)
+  const list = books('Now', 'Then', 'Once')
+  assert.deepEqual(sortBooks(list, 'recent').map(p => p.title), ['Now', 'Then', 'Once'])
+  assert.deepEqual(sortBooks(list, 'oldest').map(p => p.title), ['Once', 'Then', 'Now'])
+  assert.deepEqual(list.map(p => p.title), ['Now', 'Then', 'Once'], 'the list itself stays as it was')
+  assert.deepEqual(sorted(['zinc', 'Part 10', 'Émile', 'part 2', 'Zebra', 'Eton', 'Apple', 'emigrants']),
+    ['Apple', 'emigrants', 'Émile', 'Eton', 'part 2', 'Part 10', 'Zebra', 'zinc'])
+  // The article stays, as in Finder and Books. No title comes last.
+  assert.deepEqual(sorted(['', 'The Quiet Flock', 'Quarry', '  ', 'A Salt Road', 'Under']), ['A Salt Road', 'Quarry', 'The Quiet Flock', 'Under', '', '  '])
+  assert.deepEqual(sorted(['Chalupa', 'Hora', 'Cena', 'Čáp', 'Dům'], 'cs'), ['Cena', 'Čáp', 'Dům', 'Hora', 'Chalupa'])
+  assert.deepEqual(sorted(['Öl', 'Zoo', 'Ofen'], 'de'), ['Ofen', 'Öl', 'Zoo'])
+  assert.deepEqual(sorted(['Öl', 'Zoo', 'Ofen'], 'sv'), ['Ofen', 'Zoo', 'Öl'])
+  // Of two with the same title, the one edited last comes first.
+  assert.deepEqual(sortBooks(books('Draft', 'Draft').reverse(), 'title').map(p => p.id), ['0', '1'])
+  // Those on screen keep their places, and any others follow.
+  for (const order of ['recent', 'oldest', 'title'] as const)
+    assert.deepEqual(sortBooks(books('D', 'B', 'C', 'A'), order, ['2', 'gone', '0']).map(p => p.title),
+      order === 'recent' ? ['C', 'D', 'B', 'A'] : ['C', 'D', 'A', 'B'], order)
+  assert.equal(bookOrder('title'), 'title')
+  for (const kept of [undefined, null, 'constructor', 'a newer order', 3, {}]) assert.equal(bookOrder(kept), 'recent')
 })

@@ -6,7 +6,7 @@
 // ONLY=stats,library and WIDTHS=375 narrow a run. SHOTS is optional.
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {createRequire} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -54,9 +54,12 @@ sat.setHours(7, 2, 0, 0)
 const timeline = [0, 95, 260].flatMap((from, i) => Array.from({length:11}, (_, minute) => [+sat + (from + minute) * 6e4, i * 60 + minute * 6]))
 const day = {date:daily, text:scene(2), goal:750, projectWords:0, timeline, revision:1, updatedAt:timeline.at(-1)[0], activeMs:18e5, breaks:2,
   completedAt:null, timeTo750Ms:null, startedAt:+sat, peakWords:words(scene(2))}
+// A day the seed can't reach, with the same sittings, for the writing pace chart.
+const long = new Date(2024, 4, 14, 7, 2), paced = {...day, date:'2024-05-14', startedAt:+long,
+  timeline:timeline.map(([time, n]) => [time - +sat + +long, n]), updatedAt:+long + timeline.at(-1)[0] - +sat}
 const key = url.split('#key=')[1]
 const response = await fetch(`http://127.0.0.1:${port}/api/import`, {method:'POST', headers:{'Content-Type':'application/json', 'X-Wordhoard-Key':key},
-  body:JSON.stringify({version:1, entries:[day], projects:[novel, play, old], dayDrafts:[]})})
+  body:JSON.stringify({version:1, entries:[day, paced], projects:[novel, play, old], dayDrafts:[]})})
 assert.ok(response.ok, await response.text())
 
 browser = await chromium.launch({channel:'chrome', headless:true, args:['--mute-audio']})
@@ -149,6 +152,8 @@ const views = {
   'today-typing': keyboard,
   month: page => tap(page, '.month-title'),
   options: page => tap(page, '#dock [data-action=more]'),
+  quotes: both(async page => { await page.focus('#editor'); await page.keyboard.insertText('“Fog,” she said. "It\'s late," he said. ') }, menu('quotes')),
+  'export-entry': menu('export-one'),
   'past-day': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }),
   'past-find': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }, menu('find')),
   manuscript: book(novel.id),
@@ -265,13 +270,229 @@ for (const device of devices) for (const [name, act] of Object.entries(views)) {
 
 const once = (name, device, seed, run, scale) => (!only || only.includes(name)) && test(name, async () => {
   const page = await open(device, 'day', seed, scale)
-  await run(page)
-  if (scale) assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'runs off the side')
-  if (shots) await page.screenshot({path:join(shots, name.replaceAll(' ', '-') + '.png')})
-  await page.context().close()
+  try {
+    await run(page)
+    if (scale) assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'runs off the side')
+  } finally {
+    // A failure is easier to understand with its picture.
+    if (shots) await page.screenshot({path:join(shots, name.replaceAll(' ', '-') + '.png')})
+    await page.context().close()
+  }
+})
+once('an entry becomes a PDF with one tap', iphone, {}, async page => {
+  await page.focus('#editor')
+  await page.keyboard.insertText('Low tide. 潮が引いた。 🐑 العربية ')
+  await menu('export-one')(page)
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'export-pages')
+  const [file] = await Promise.all([page.waitForEvent('download'), tap(page, '#export-pages')])
+  assert.match(file.suggestedFilename(), /^Journal \d{4}-\d\d-\d\d\.pdf$/)
+  assert.equal(readFileSync(await file.path()).subarray(0, 5).toString(), '%PDF-')
+  await page.waitForSelector('#modal', {state:'hidden'})
+  assert.ok(!await page.locator('#toast.visible').count(), 'every character was drawn')
 })
 const top = (page, selector) => page.locator(selector).first().evaluate(el => el.getBoundingClientRect().top)
+// Where the first line of text in an element starts, below the status bar.
+const textTop = (page, selector) => page.evaluate(selector => {
+  const probe = document.createElement('i')
+  probe.style.cssText = 'position:fixed;height:env(safe-area-inset-top)'
+  document.body.append(probe)
+  const safe = probe.offsetHeight
+  probe.remove()
+  scrollTo(0, 0)
+  const walk = document.createTreeWalker(document.querySelector(selector), NodeFilter.SHOW_TEXT), range = document.createRange()
+  for (let node; node = walk.nextNode();) {
+    range.selectNodeContents(node)
+    const box = node.data.trim() && range.getClientRects()[0]
+    if (box?.width > 1) return box.top - safe
+  }
+}, selector)
+const large = {name:'440', width:440, height:956, insets:{top:62, bottom:34}}
+// These come before the tests that write on tomorrow's page, which adds a line to
+// today's. The most room above the writing, and above the first thing on every other
+// page. A title comes as far below the header everywhere.
+for (const [device, limits] of [...[...all.slice(0, 3), large].map(device => [device, {title:112, today:240, manuscript:325, library:device.width > 380 ? 375 : 420, stats:225, badges:246, settings:322}]),
+  [all[3], {title:90, today:385, manuscript:290, library:300, stats:210, badges:212, settings:258}],
+  [ipad, {title:90, today:340, manuscript:255, library:300, stats:210, badges:212, settings:262}],
+  [sideways, {title:62, today:120, manuscript:195, library:270, stats:180, badges:180, settings:225}]]) once('the page starts close below the header at ' + device.name, device, {'last-book':novel.id}, async page => {
+  const found = {}, titles = [], clear = async () => {
+    const mast = await page.locator('#mast').evaluate(el => el.getBoundingClientRect().bottom + scrollY)
+    for (const button of await page.locator('#mast button').all()) {
+      const box = await button.boundingBox()
+      assert.ok(box.y >= (device.insets.top ?? 0) - 1 && box.y + box.height <= mast + 1, 'under the status bar or past the header: ' + JSON.stringify(box))
+    }
+  }
+  // The line with the streak comes when the history is read, and moves no text.
+  const stays = async text => {
+    const [full, empty, plain] = await page.evaluate(text => {
+      const line = document.querySelector('#writing-days'), all = line.innerHTML, top = () => document.querySelector(text).getBoundingClientRect().top
+      if (!all) return []
+      const full = top()
+      line.innerHTML = ''; const empty = top()
+      line.innerHTML = '<span><strong>Day 1</strong> · 1 day this month</span>'; const plain = top()
+      line.innerHTML = all
+      return [full, empty, plain]
+    }, text)
+    assert.ok(full && Math.abs(full - empty) < 1 && Math.abs(full - plain) < 1, JSON.stringify([full, empty, plain]))
+  }
+  found.today = await textTop(page, '#editor')
+  await stays('#editor')
+  titles.push(await textTop(page, '#main h1'))
+  await clear()
+  await book(novel.id)(page)
+  found.manuscript = await textTop(page, '.book .editor,.book .ln')
+  await stays('.book .editor,.book .ln')
+  await clear()
+  for (const [name, first] of [['library', '.book-row strong'], ['stats', '.ins-total h2'], ['badges', '.award-group h2'], ['settings', '.settings>section h2']]) {
+    await go(name)(page)
+    await page.waitForSelector(first)
+    found[name] = await textTop(page, first)
+    titles.push(await textTop(page, '#main h1'))
+  }
+  assert.ok(Math.max(...titles) <= limits.title && Math.max(...titles) - Math.min(...titles) < 8, JSON.stringify(titles))
+  for (const [name, at] of Object.entries(found)) assert.ok(at > 0 && at <= limits[name], `${name} starts at ${Math.round(at)}, not by ${limits[name]}`)
+})
 
+once('no menu opens by itself in Stats', iphone, {}, async page => {
+  // iOS opens a menu or a date when the page gives it focus.
+  const focused = () => page.evaluate(() => [document.activeElement.localName, document.activeElement.textContent.slice(0, 7), scrollY])
+  await go('stats')(page)
+  await tap(page, '[data-ins-source="' + novel.id + '"]')
+  assert.deepEqual((await focused()).slice(0, 2), ['label', 'Writing'])
+  await page.selectOption('[data-change=chapter]', novel.chapters[1].id)
+  assert.equal((await focused())[0], 'label')
+  await tap(page, '.ins-tabs [data-do=daily]')
+  await page.fill('[data-change=date]', daily)
+  assert.notEqual((await focused())[0], 'input')
+})
+once('focus starts high and stays clear of the camera', iphone, {}, async page => {
+  await views.focus(page)
+  const at = await textTop(page, '#editor')
+  assert.ok(at >= 15 && at < 70, String(at))
+})
+once('a manuscript in focus on an iPhone on its side', sideways, {'last-book':novel.id}, async page => {
+  await both(book(novel.id), page => tap(page, '#tools [data-action=focus]'), page => page.waitForTimeout(300))(page)
+  const at = await textTop(page, '.book h2')
+  assert.ok(at >= 10 && at < 50, String(at))
+  assert.ok(await page.locator('#editor').evaluate(el => el.getBoundingClientRect().left >= 62))
+})
+once('the keyboard leaves the name of the chapter and the writing in view', iphone, {'last-book':novel.id}, async page => {
+  await views['manuscript-typing'](page)
+  await page.evaluate(() => scrollTo(0, 0))
+  const bar = await page.locator('.project-top').boundingBox()
+  assert.ok(bar.y >= iphone.insets.top && bar.y < iphone.insets.top + 6, JSON.stringify(bar))
+  assert.ok(await textTop(page, '.book h2') < 205)
+})
+const narrow = {name:'320', width:320, height:693, insets:{top:51, bottom:28}}
+for (const [device, scale, beside] of [[narrow, 100, false], [all[0], 100, false], [all[1], 100, true], [all[2], 100, true], [large, 100, true], [all[0], 135, false], [all[2], 135, false], [all[3], 100, true]]) once(`the order in the Library at ${device.name} and ${scale}`, device, {}, async page => {
+  await go('library')(page)
+  await page.waitForSelector('.book-row')
+  const [tabs, order, row, cut, words] = await page.evaluate(() => {
+    const el = selector => document.querySelector(selector), box = selector => { const {left, right, top, bottom} = el(selector).getBoundingClientRect(); return {left, right, top, bottom} }
+    const range = document.createRange()
+    range.selectNodeContents(el('.shelves .tab:last-child'))
+    return [box('.shelves .tabs'), box('#library-order'), box('.book-row'), el('.shelves .tabs').scrollWidth - el('.shelves .tabs').clientWidth, range.getBoundingClientRect().right]
+  })
+  const all = JSON.stringify([tabs, order, row, cut, words])
+  assert.equal(Math.abs(order.bottom - tabs.bottom) < 2, beside, all)
+  assert.ok(cut < 1 && order.left >= 0 && order.right <= device.width - 12 && order.bottom - order.top >= 43.5 && row.top >= order.bottom - 1, all)
+  if (beside) assert.ok(order.left >= words + 6, all)
+  // The words are as large as the tabs and stand on their line. The menu over them has text iOS doesn't zoom into.
+  const [tab, shown, size] = await page.evaluate(() => {
+    const line = node => {
+      const range = document.createRange(), {top, bottom} = (range.selectNodeContents(node), range.getBoundingClientRect())
+      return {middle:(top + bottom) / 2, size:getComputedStyle(node).fontSize, text:node.textContent}
+    }
+    return [line(document.querySelector('.shelves .tab:last-child')), line(document.querySelector('.shelf-order span')), parseFloat(getComputedStyle(document.querySelector('#library-order')).fontSize)]
+  })
+  assert.ok(shown.size === tab.size && shown.text === 'Newest edits' && size >= 16, JSON.stringify([tab, shown, size]))
+  if (beside) assert.ok(Math.abs(shown.middle - tab.middle) < .6, JSON.stringify([tab, shown]))
+  // Every choice shows in full, beside the tabs or below them.
+  for (const [value, name] of [['title', 'Title A to Z'], ['oldest', 'Oldest edits'], ['recent', 'Newest edits']]) {
+    await page.selectOption('#library-order', value)
+    const {text, over, left, tabsCut} = await page.locator('.shelf-order').evaluate(el => ({text:el.querySelector('span').textContent, over:el.scrollWidth - el.clientWidth,
+      left:el.querySelector('span').getBoundingClientRect().left, tabsCut:document.querySelector('.shelves .tabs').scrollWidth - document.querySelector('.shelves .tabs').clientWidth}))
+    assert.ok(text === name && over < 1 && tabsCut < 1 && (!beside || left >= words + 6), JSON.stringify([name, text, over, left, tabsCut]))
+  }
+}, scale)
+for (const [device, scale] of [[narrow, 100], [narrow, 135], [all[0], 135], [iphone, 135], [large, 135], [split, 135]]) once(`the header holds together at ${device.name} in ${device.idiom === 'pad' ? 'an iPad' : 'an iPhone'} at ${scale}`, device, {}, async page => {
+  const boxes = await page.locator('#mast button').evaluateAll(all => all.filter(el => el.checkVisibility()).map(el => {
+    const {left, right, top, bottom} = el.getBoundingClientRect()
+    return {name:el.textContent.trim() || el.getAttribute('aria-label'), left, right, top, bottom}
+  }))
+  const tabs = await page.locator('#mast nav button').evaluateAll(all => all.map(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const seen = [...range.getClientRects()].filter(box => box.width > 1)
+    return [Math.min(...seen.map(box => box.left)), Math.max(...seen.map(box => box.right))]
+  }))
+  // Each word stands apart from the next one's icon.
+  for (const [i, [left, right]] of tabs.entries()) assert.ok(left >= 15 && right <= device.width - 15 && (!i || left - tabs[i - 1][1] > 11), JSON.stringify(tabs))
+  for (const [i, a] of boxes.entries()) {
+    assert.ok(a.left >= 0 && a.right <= device.width && a.bottom - a.top >= 43.5, JSON.stringify(a))
+    for (const b of boxes.slice(i + 1)) assert.ok(a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1, JSON.stringify([a, b]))
+  }
+  for (const place of ['library', 'stats', 'badges', 'settings']) {
+    await go(place)(page)
+    assert.deepEqual((await page.evaluate(small)).filter(found => !found.includes('book-icon')), [], place)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), place)
+  }
+}, scale)
+for (const [device, scale] of [[narrow, 100], [all[0], 100], [all[0], 135], [iphone, 100]]) once(`a book in the Library at ${device.name} and ${scale}`, device, {}, async page => {
+  await go('library')(page)
+  const rows = await page.locator('.book-row .row').evaluateAll(all => all.map(el => {
+    const range = document.createRange(), lines = part => { range.selectNodeContents(part); return new Set([...range.getClientRects()].map(b => Math.round(b.bottom))).size }
+    return [el.textContent.trim(), lines(el.querySelector('.meta')), el.scrollWidth > el.clientWidth + 1]
+  }))
+  assert.ok(rows.length)
+  for (const row of rows) assert.deepEqual(row.slice(1), [1, false], JSON.stringify(row))
+}, scale)
+once('a badge stays off the state of sync', iphone, {}, async page => {
+  const card = () => page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<section class="earned-card"><h2>The nest</h2></section>'))
+  await card()
+  // Above the tools on the page that has them, at the foot of the others.
+  assert.ok(await page.evaluate(() => document.querySelector('.earned-card').getBoundingClientRect().bottom <= document.querySelector('#dock').getBoundingClientRect().top))
+  await go('library')(page)
+  assert.ok(await page.evaluate(() => innerHeight - document.querySelector('.earned-card').getBoundingClientRect().bottom) < 60)
+  await go('settings')(page)
+  assert.equal(await page.locator('.earned-card').isVisible(), false)
+})
+once('a list stays beside its name in the largest text', all[0], {}, async page => {
+  await go('settings')(page)
+  const row = await page.locator('[data-opt=theme]').evaluate(el => [el, el.parentElement.querySelector('span')].map(el => el.getBoundingClientRect()).map(({left, right, top, bottom}) => ({left, right, top, bottom})))
+  assert.ok(row[0].left >= row[1].right && row[0].top < row[1].bottom, JSON.stringify(row))
+}, 135)
+for (const [device, scale] of [[all[0], 100], [all[0], 135], [large, 100], [sideways, 100], [all[3], 100]]) once(`a manuscript at ${device.name} and ${scale} keeps its order and its margin`, device, {'last-book':novel.id}, async page => {
+  await book(novel.id)(page)
+  const found = await page.evaluate(() => {
+    const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize), range = document.createRange()
+    const box = node => { range.selectNodeContents(node); return range.getBoundingClientRect() }, input = document.querySelector('.task input'), area = input.getBoundingClientRect()
+    const drawn = parseFloat(getComputedStyle(input, '::before').width) / 2, middle = area.left + area.width / 2, heading = document.querySelector('.book>section>h2')
+    // The words, not the button around them.
+    const lines = {}
+    range.selectNodeContents(document.createTreeWalker(heading, NodeFilter.SHOW_TEXT).nextNode())
+    for (const {left, right, bottom} of range.getClientRects()) { const at = lines[Math.round(bottom)] ??= [left, right]; at[0] = Math.min(at[0], left); at[1] = Math.max(at[1], right) }
+    const words = document.createTreeWalker(input.closest('.task'), NodeFilter.SHOW_TEXT)
+    let word
+    while ((word = words.nextNode()) && !(word.parentElement.checkVisibility() && /\w/.test(word.data) && box(word).width > 1));
+    range.setStart(word, word.data.search(/\w/))
+    const start = range.getBoundingClientRect().left
+    return {title:size('.heading-wrap h1'), inText:size('#editor .h2'), margin:box(document.querySelector('#editor .h2')).left, from:middle - drawn, to:middle + drawn, words:start,
+      lines:Object.values(lines).map(([left, right]) => right - left)}
+  })
+  assert.ok(found.title > found.inText, 'a heading in the text is larger than the title: ' + JSON.stringify(found))
+  assert.ok(Math.abs(found.from - found.margin) < 1.5 && found.words - found.to > 3, 'the box to tick: ' + JSON.stringify(found))
+  if (device !== sideways) assert.doesNotMatch(await page.locator('#writing-days span').textContent(), / ·|Day /, 'the streak line breaks in the wrong place')
+  assert.ok(Math.min(...found.lines) > Math.max(...found.lines) * .45, 'a word alone on a line: ' + JSON.stringify(found.lines))
+}, scale)
+for (const [device, scale] of [[all[0], 100], [all[0], 135], [iphone, 100], [all[3], 100], [ipad, 100]]) once(`the tabs of the badges at ${device.name} and ${scale}`, device, {}, async page => {
+  await go('badges')(page)
+  const {line, words} = await page.locator('.badges .tabs').evaluate(tabs => ({line:parseFloat(getComputedStyle(tabs.querySelector('.tab'), '::after').width),
+    words:[...tabs.querySelectorAll('.tab')].map(tab => { const range = document.createRange(); range.selectNodeContents(tab); const {left, right} = range.getBoundingClientRect(); return [left, right] })}))
+  const [first, second] = [1, 2].map(i => words[i][0] - words[i - 1][1])
+  assert.ok(Math.abs(line - (words[0][1] - words[0][0])) < 1, `the line is ${line} long: ${JSON.stringify(words)}`)
+  assert.ok(Math.abs(first - second) < 6, `${first} and ${second} apart`)
+  assert.deepEqual((await page.evaluate(small)).filter(found => found.includes('.tab')), [])
+}, scale)
 once('a search shows several matches above the keyboard', all[0], {'last-book':novel.id}, async page => {
   await views['search-all-typing'](page)
   const seen = () => page.evaluate(() => [...document.querySelectorAll('#all-results [data-hit]')].filter(row => {
@@ -338,6 +559,56 @@ for (const [name, device, least] of [['an iPhone', all[0], 10], ['an iPhone on i
     assert.equal(await page.locator('#modal').evaluate(el => el.scrollHeight - el.clientHeight), 0, 'only the list scrolls')
     assert.deepEqual(await page.evaluate(small), [])
   }, scale)
+// iOS leaves this much above the keyboard and its bar on an iPhone 18 Pro and on a mini.
+for (const [width, room] of [[874, 178], [812, 151]]) for (const scale of [100, 118, 135])
+  once(`the first row of icons is whole above the keyboard, ${width} points wide at ${scale}%`, {...sideways, width}, {}, async page => {
+    await go('library')(page)
+    await tap(page, '.book-icon')
+    await page.waitForSelector('#icon-picker')
+    await page.locator('#icon-query').tap()
+    await page.inset({...sideways.insets, bottom:0})
+    await page.setViewportSize({width, height:room})
+    await native(page, {kind:'keyboard', visible:'yes'})
+    await page.keyboard.type('nuptials wedding')
+    await page.waitForFunction(() => { const n = document.querySelectorAll('#icon-list button').length; return n > 0 && n < 31 })
+    await page.waitForTimeout(400)
+    const {tile, list, modal, field, over} = await page.evaluate(() => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect().toJSON()
+      const list = document.querySelector('#icon-list'), modal = document.querySelector('#modal')
+      return {tile:box('#icon-list button'), list:box('#icon-list'), field:box('#icon-picker .search'), modal:box('#modal'), over:modal.scrollHeight - modal.clientHeight}
+    })
+    const all = JSON.stringify({tile, list, field, modal})
+    assert.ok(tile.top >= field.bottom && tile.bottom <= Math.min(list.bottom, modal.bottom, room), all)
+    assert.ok(tile.height >= 44 && field.height >= 44 && field.top >= modal.top, all)
+    assert.equal(over, 0, 'only the list scrolls')
+    // With room for it, the window is as it always was.
+    if (scale === 100 && width === 874) assert.ok(Math.abs(tile.height - tile.width) < 1 && Math.abs(list.top - field.bottom - 6.4) < .1, all)
+    assert.deepEqual(await page.evaluate(small), [])
+  }, scale)
+// Before anything is typed there is a heading above the icons, and 320 points are the narrowest.
+for (const [width, room, query] of [[874, 178, ''], [844, 165, ''], [812, 151, ''], [320, 250, ''], [320, 250, 'sea']]) for (const scale of [100, 118, 135])
+  once(`the icons ${query ? 'found' : 'offered first'} are whole above the keyboard, ${width} points wide at ${scale}%`, width > 400 ? {...sideways, width} : {width, height:568, insets:{top:20, bottom:0}}, {}, async page => {
+    await go('library')(page)
+    await tap(page, '.book-icon')
+    await page.waitForSelector('#icon-picker')
+    await page.locator('#icon-query').tap()
+    await page.inset(width > 400 ? {...sideways.insets, bottom:0} : {top:20, bottom:0})
+    await page.setViewportSize({width, height:room})
+    await native(page, {kind:'keyboard', visible:'yes'})
+    if (query) await page.keyboard.type(query)
+    await page.waitForTimeout(400)
+    const {tiles, list, over} = await page.evaluate(() => {
+      const list = document.querySelector('#icon-list'), modal = document.querySelector('#modal'), box = el => el.getBoundingClientRect().toJSON()
+      const tiles = [...document.querySelectorAll('#icon-list button')].map(box)
+      return {tiles:tiles.filter(tile => tile.top === tiles[0].top), list:box(list), over:modal.scrollHeight - modal.clientHeight}
+    })
+    const all = JSON.stringify({tiles, list})
+    assert.ok(tiles.length >= 3 && tiles.every(tile => tile.top >= list.top && tile.bottom <= Math.min(list.bottom, room) && tile.height >= 44 && tile.width >= 44), all)
+    assert.equal(over, 0, 'only the list scrolls')
+    // The heading is still there for VoiceOver.
+    assert.equal(await page.locator('#icon-list h3').first().textContent({timeout:query ? 1 : 1000}).catch(() => ''), query ? '' : 'Classics')
+    assert.deepEqual(await page.evaluate(small), [])
+  }, scale)
 once('an iPhone on its side finds in a manuscript', sideways, {'last-book':novel.id}, async page => {
   await views['search-all-typing'](page)
   const row = page.locator('#all-results [data-hit]').first()
@@ -386,6 +657,40 @@ once('a tap shows the value of a bar', iphone, {}, async page => {
   const bar = await row.locator('svg').boundingBox()
   await page.touchscreen.tap(bar.x + 6, bar.y + 6)
   assert.match(await row.locator('.ins-value').textContent(), /^Scene 1 · \d+ words$/)
+})
+once('a finger reads the writing pace chart', iphone, {}, async page => {
+  await page.evaluate(day => window.wordhoard.open({day}), paced.date)
+  await page.waitForTimeout(500)
+  await menu('daily')(page)
+  const plot = page.locator('.ins-pace .ins-plot'), reading = page.locator('.ins-reading'), words = async () => (await reading.innerText()).replaceAll('\u202f', ' ')
+  assert.equal(await page.locator('.ins-gap .timed').count(), 2)
+  await plot.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}))
+  const box = await plot.boundingBox(), strip = await page.locator('.ins-gap').first().boundingBox(), cdp = await page.context().newCDPSession(page)
+  const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', {type, touchPoints:type === 'touchEnd' ? [] : [{x, y}]})
+  const y = box.y + box.height / 2, drag = async (from, to, steps = 8) => {
+    await touch('touchStart', ...from)
+    for (let i = 1; i <= steps; i++) { await touch('touchMove', from[0] + (to[0] - from[0]) * i / steps, from[1] + (to[1] - from[1]) * i / steps); await page.waitForTimeout(20) }
+  }
+  const before = await page.evaluate(() => scrollY)
+  await drag([box.x + 40, y], [box.x + 40, y - 160])
+  await touch('touchEnd')
+  await page.waitForTimeout(300)
+  assert.ok(await page.evaluate(() => scrollY) > before + 80, 'the page scrolls')
+  assert.equal(await reading.isVisible(), false)
+  await page.evaluate(y => scrollTo(0, y), before)
+  await page.waitForTimeout(100)
+  await page.touchscreen.tap(strip.x + strip.width / 2, y)
+  assert.equal(await words(), '7:12 am to 8:37 am, 1 hr 25 min break')
+  // The flick may still have moved the page a little. Sideways it stays put.
+  await page.waitForTimeout(400)
+  const still = await page.evaluate(() => scrollY)
+  await drag([box.x + 5, y], [box.x + box.width - 1, y + 4], 20)
+  assert.match(await words(), /^11:32 am, \d+ words$/)
+  assert.equal(await page.evaluate(() => scrollY), still)
+  await touch('touchEnd')
+  assert.equal(await reading.isVisible(), true)
+  await tap(page, '.ins-block h3')
+  assert.equal(await reading.isVisible(), false)
 })
 once('the keyboard hides the header without moving the text', iphone, {}, async page => {
   await book(novel.id)(page)

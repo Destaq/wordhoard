@@ -262,6 +262,10 @@ export function statusText(s: SyncStatus): string {
     case 'signedOut': case 'otherAccount': case 'otherPlace': case 'otherLibrary': case 'zoneLost': case 'update': case 'unsupported': return `Sync has paused. ${savedHere()}.`
     case 'full': return `iCloud is full. ${savedHere()}.`
     case 'ask': return 'Sync needs an answer from you.'
+    // Only in the app from the App Store. Two apps on one journal are one device.
+    // The download sends what waits when it looks again, which it doesn't do in the background.
+    case 'otherApp': return `The downloaded Wordhoard has this journal open, so this app leaves sync to it. ${waiting ?
+      `${isWaiting(waiting)}. That app sends ${waiting === 1 ? 'it' : 'them'} the next time you switch to it. ` : ''}When you quit it, this app takes over.`
   }
   if (waiting) return `${isWaiting(waiting)}. ${waiting === 1 ? 'It’s' : 'They’re'} saved on ${device()}.`
   const missed = s.state === 'waiting' && s.again ? `Wordhoard couldn’t check iCloud just now. It tries again at ${moment(s.again)}.` :
@@ -500,7 +504,7 @@ function drawSettings() {
   put(line, escape(statusText(status)))
   const copy = status.copy ? `<p class="hint sync-backup">Before sync started, Wordhoard saved a full copy of your journal on ${escape(device())}: <span>${escape(status.copy)}</span> ${
     btn('sync-show-copy', 'Show in Finder', '', 'text-btn')}</p>` : ''
-  const { state, notes } = status, stopped = pausedStates.includes(state)
+  const { state, notes } = status, stopped = state === 'otherApp' || pausedStates.includes(state)
   put(more, cards(status).map(cardView).join('') + beside + (stopped && !notes && !replaced ? '' : `<div class="actions">
     ${stopped ? '' : btn('sync-now', 'Sync now', '', 'btn', state === 'syncing' ? 'aria-disabled="true"' : '')}
     ${notes ? btn('sync-notes', `Changed on two devices (${number(notes)})`, '', 'text-btn') : ''}${replaced}</div>`) + copy)
@@ -546,6 +550,7 @@ function refusal(failed: string, on: boolean, uploading = false) {
     full: `There’s no space left in iCloud. Free some, then try again. ${end}`,
     backup: `Wordhoard couldn’t save a backup first, so it didn’t start. ${end}`,
     unsupported: `iCloud won’t work with Wordhoard for this account. ${end}`,
+    otherApp: `The downloaded Wordhoard has this journal open. Do this there, or quit it and try again here. ${end}`,
   } as Record<string, string>)[failed] ?? `Wordhoard couldn’t do that just now. ${end}`
 }
 async function carryOut(order: Order) {

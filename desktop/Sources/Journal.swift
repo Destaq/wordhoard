@@ -3,7 +3,7 @@ import Foundation
 import os
 
 enum JournalError: LocalizedError {
-    case invalid, database, readOnly, privateHome, publicHome, goalChanged, differentJournal
+    case invalid, database, readOnly, privateHome, publicHome, goalChanged, differentJournal, newer
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +14,7 @@ enum JournalError: LocalizedError {
         case .publicHome: "Choose a private WORDS_HOME outside public/."
         case .goalChanged: "The daily goal changed. Try again to use the new goal."
         case .differentJournal: "This is a different journal"
+        case .newer: "A newer Wordhoard has changed this journal, so this version can’t save in it. Update Wordhoard, then open it again."
         }
     }
 }
@@ -95,17 +96,20 @@ struct Journal: Sendable {
     static let keepsOriginalsHere = false
     #endif
 
+    // With mustExist, a folder without a journal stays as it is.
     init(home: URL, publicRoot: URL, clock: Clock = .system, container: URL? = DataFolder.container,
-         keepsOriginals: Bool = Journal.keepsOriginalsHere) throws {
+         keepsOriginals: Bool = Journal.keepsOriginalsHere, mustExist: Bool = false) throws {
         self.clock = clock
         self.keepsOriginals = keepsOriginals
         let home = try Self.checkedHome(home, publicRoot: publicRoot, container: container)
         try SyncBuild.trial?.check(home: home)
         let files = FileManager.default
-        try files.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true,
-                                  attributes: [.posixPermissions: 0o700])
-        // Set permissions at creation so concurrent launches always see a private directory.
-        guard mkdir(home.path, 0o700) == 0 || errno == EEXIST else { throw JournalError.database }
+        if !mustExist {
+            try files.createDirectory(at: home.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                      attributes: [.posixPermissions: 0o700])
+            // Set permissions at creation so concurrent launches always see a private directory.
+            guard mkdir(home.path, 0o700) == 0 || errno == EEXIST else { throw JournalError.database }
+        }
         self.home = try Self.resolvedHome(home, container: container)
         if try DataFolder.contains(publicRoot, directory: self.home, container: container) { throw JournalError.publicHome }
         let attributes = try files.attributesOfItem(atPath: self.home.path)
@@ -115,6 +119,7 @@ struct Journal: Sendable {
         let file = self.home.appending(component: "journal.sqlite3")
         path = file.path
         if try !DataFolder.existingJournal(file) {
+            guard !mustExist else { throw DataFolder.Failure("There is no journal in \(self.home.path).") }
             // Publish only a complete, closed database. RENAME_EXCL cannot replace a
             // journal that another launch has just published in this WORDS_HOME.
             let temporary = self.home.appending(component: UUID().uuidString).path
@@ -134,6 +139,7 @@ struct Journal: Sendable {
         }
         protectedBackups = []
         let db = try SQLite(path)
+        try Self.checkFormat(db)
         try DataFolder.checkJournalSchema(db, at: path)
         let fd = open(path, O_RDWR | O_NOFOLLOW)
         guard fd >= 0 else { throw JournalError.database }
@@ -144,6 +150,14 @@ struct Journal: Sendable {
         for table in ["entries", "projects"] {
             unreadable[table] = Self.unreadable(db, table, "").joined(separator: ",")
         }
+    }
+
+    // No journal has a PRAGMA user_version yet, so it reads as 0. A later
+    // change that this version must not touch has to raise it.
+    static let format = 0
+
+    static func checkFormat(_ db: SQLite) throws {
+        if let format = try db.scalar("PRAGMA user_version").flatMap(Int.init), format > Self.format { throw JournalError.newer }
     }
 
     private static let identityQuery = "SELECT value FROM settings WHERE name='journalId'"
@@ -274,6 +288,8 @@ struct Journal: Sendable {
         if let file = try DataFolder.info(URL(filePath: path)), file.st_mode & S_IWUSR == 0 { throw JournalError.readOnly }
         let db = try connection ?? SQLite(path)
         let reply = try db.transaction {
+            // Another app may have updated the journal since this one opened it.
+            try Self.checkFormat(db)
             try DataFolder.checkJournalSchema(db, at: path, opening: false)
             try checkIdentity(db)
             // An import can change several tables. Attempt one snapshot before
@@ -479,20 +495,22 @@ struct Journal: Sendable {
     // revision history. Both use the same checks on stored rows and settings.
     // Keep a full copy, with earlier versions, from before each of the last
     // three app updates. The daily JSON backups ignore these names.
-    func copy(before version: String) throws {
-        let files = FileManager.default
+    func copy(before version: String) throws { try Self.copy(in: home, before: version) }
+
+    static func copy(in home: URL, before version: String) throws {
+        let home = try resolvedHome(home, container: nil), files = FileManager.default // SQLite follows no links.
         let folder = home.appending(component: "backups")
         try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let copy = folder.appending(component: "before-\(version).sqlite3")
         let partial = folder.appending(component: ".before-\(version).partial")
         try? files.removeItem(at: partial)
         defer { try? files.removeItem(at: partial) }
-        try SQLite(path).run("VACUUM INTO ?", [partial.path])
+        try SQLite(home.appending(component: "journal.sqlite3").path).run("VACUUM INTO ?", [partial.path])
         guard try SQLite(partial.path).scalar("PRAGMA quick_check") == "ok" else { throw JournalError.database }
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)
         guard rename(partial.path, copy.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-            .filter { Self.matches($0.lastPathComponent, #"before-[0-9.]+\.sqlite3"#) }
+            .filter { matches($0.lastPathComponent, #"before-[0-9.]+\.sqlite3"#) }
             .map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
             .sorted { $0.1 > $1.1 }
         // The copy just made stays, whatever dates the others carry.
@@ -637,7 +655,7 @@ struct Journal: Sendable {
         if !rows.isEmpty { prune(key, project: project, damaged: rows) }
     }
 
-    private static func unreadable(_ db: SQLite, _ table: String, _ condition: String, _ values: [String] = []) -> [String] {
+    static func unreadable(_ db: SQLite, _ table: String, _ condition: String, _ values: [String] = []) -> [String] {
         var rows = [String]()
         try? db.run("SELECT rowid FROM \(table) \(condition)", values) { rows.append($0) }
         return rows.filter { (try? db.scalar("SELECT json_valid(body) FROM \(table) WHERE rowid=?", [$0])) != "1" }

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { blankEntry, dailyCount, recordEdit, recordManuscriptEdit, restoreChapters, trackProjects } from '../src/journal.ts'
 import type { Entry, Project } from '../src/types.ts'
-import { world, type SyncDevice } from './sync-devices.ts'
+import { older, world, type SyncDevice } from './sync-devices.ts'
 import { readAll } from './sync-page.ts'
 
 export const bookID = '64f81d73-dff9-4442-8ab3-60913d25cb5d'
@@ -133,7 +133,10 @@ export async function same(...writers: Writer[]) {
   // closed before a deletion arrived, those words still count, and so they do
   // here once it is closed.
   const half = (date: string) => !closed(date) && [first, ...others].some(w => w.entries.find(e => e.date === date)?.survivors)
-  const pages = (entries: typeof first.entries) => entries.filter(e => e.text || e.title || e.count || e.activeMs).map(e => [e.date, e.text, e.title, half(e.date) ? 0 : e.count, e.activeMs, e.breaks, closed(e.date) ? e.timeline : e.timeline.at(-1)?.[1]])
+  // The count of an open day is never sent. An earlier version counts the address
+  // or the note in a line that only it reads as code, until the day closes.
+  const differs = (date: string) => half(date) || !!older && !closed(date)
+  const pages = (entries: typeof first.entries) => entries.filter(e => e.text || e.title || e.count || e.activeMs).map(e => [e.date, e.text, e.title, differs(e.date) ? 0 : e.count, e.activeMs, e.breaks, closed(e.date) ? e.timeline : older ? 0 : e.timeline.at(-1)?.[1]])
   for (const other of others) {
     assert.deepEqual(other.projects.map(p => [p.title, p.chapters.map(c => [c.id, c.title, c.text])]), first.projects.map(p => [p.title, p.chapters.map(c => [c.id, c.title, c.text])]))
     assert.deepEqual(other.projects.map(p => [p.icon, p.sceneBreak]), first.projects.map(p => [p.icon, p.sceneBreak]))

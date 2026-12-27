@@ -17,7 +17,17 @@ after(() => browser.close())
 const page = await browser.newPage({reducedMotion:'reduce', viewport:{width:1000, height:700}})
 page.setDefaultTimeout(6000)
 const errors = []
-page.on('pageerror', error => errors.push(error.stack))
+// Leaving a page stops what it is still loading. WebKit then reports the modules
+// and requests that were on their way. Until the next page is there, that is no
+// fault of the app. At any other time it is.
+let leaving = false
+const cutOff = /^Importing a module script failed\.$|due to access control checks\.$/
+page.on('pageerror', error => { if (!leaving || !cutOff.test(error.message)) errors.push(error.message + '\n' + error.stack) })
+async function leave(go) {
+  leaving = true
+  try { await go({waitUntil:'commit'}) } finally { leaving = false }
+  await page.waitForLoadState()
+}
 let projects = [], saved = [], server, url
 page.on('request', request => { if (request.method() === 'PUT') saved.push(request.postDataJSON()) })
 // Each page gets a journal of its own from the real store.
@@ -52,11 +62,14 @@ const command = process.platform === 'darwin' ? 'Meta+' : 'Control+'
 const text = 'One.\n\n***\n\nTwo.\n\n🌙\n\nThree.'
 const book = (more = {}) => ({id:'00000000-0000-4000-8000-000000000001', kind:'book', title:'The Quiet Flock', revision:1, updatedAt:1, archived:false,
   chapters:[{id:'00000000-0000-4000-8000-000000000002', title:'One', text}, {id:'00000000-0000-4000-8000-000000000003', title:'Two', text:'Later.\n\n---\n\nThe end.'}], ...more})
-async function library(...books) {
-  await page.goto('about:blank')
+async function start(...books) {
+  await leave(options => page.goto('about:blank', options))
   saved = []
   errors.length = 0
   await page.goto(await serve(books))
+}
+async function library(...books) {
+  await start(...books)
   await page.click('[data-go=library]')
 }
 async function write(more) {
@@ -220,9 +233,21 @@ test('a click on an icon in the Library changes it and leaves everything else in
   const loaded = []
   const watch = request => loaded.push(new URL(request.url()).pathname)
   page.on('request', watch)
-  await library(...books)
+  await start(...books)
+  await page.evaluate(() => {
+    window.shownAt = new Promise(done => new MutationObserver((_, observer) => {
+      if (document.querySelector('.book-row')) { observer.disconnect(); done(performance.now()) }
+    }).observe(document.querySelector('#main'), {childList:true, subtree:true}))
+  })
+  await page.click('[data-go=library]')
   await page.waitForSelector('.book-row')
-  assert.deepEqual(loaded.filter(path => /icon-(picker|search|words)|manuscript-icons/.test(path)), [], 'nothing new loads with the Library')
+  // The icon window is fetched before anyone asks for it, but never ahead of the Library.
+  const windowFiles = ['/js/icon-picker.js', '/js/icon-search.js', '/js/icon-words.js']
+  await page.waitForFunction(files => files.every(file => performance.getEntriesByType('resource').some(entry => entry.name.endsWith(file))),
+    // Chromium fetches a file of drawings only once one of them shows.
+    engine === 'webkit' ? [...windowFiles, '/manuscript-icons.svg'] : windowFiles)
+  const wait = await page.evaluate(async file => performance.getEntriesByType('resource').find(entry => entry.name.endsWith(file)).startTime - await window.shownAt, windowFiles[0])
+  assert.ok(wait > 200, 'the icon window was fetched ' + wait + ' ms after the Library')
   const rows = () => page.locator('.book-row').evaluateAll(rows => rows.map(row => row.textContent.trim().replace(/\s+/g, ' ')))
   const before = await rows(), row = '.book-row:has-text("Book 20")', button = row + ' .book-icon'
   assert.equal(await page.locator(button).getAttribute('aria-label'), 'Change icon of Book 20')
@@ -234,6 +259,7 @@ test('a click on an icon in the Library changes it and leaves everything else in
   // WebKit gives a clicked button no focus, so there would be none to return.
   await page.locator(button).press('Enter')
   await focused('Search icons')
+  assert.deepEqual(windowFiles.map(file => loaded.filter(path => path === file).length), [1, 1, 1], 'the click loads nothing again')
   await page.keyboard.type('lighthouse')
   await page.waitForSelector('#icon-list [data-icon=lighthouse]')
   await page.click('#icon-list [data-icon=lighthouse]')
@@ -246,7 +272,7 @@ test('a click on an icon in the Library changes it and leaves everything else in
   assert.equal(await page.evaluate(() => window.history.length), history)
   assert.deepEqual(await rows(), before)
   // The date and the order hold after a restart too.
-  await page.reload()
+  await leave(options => page.reload(options))
   await page.click('[data-go=library]')
   await page.waitForSelector('.book-row')
   assert.deepEqual(await rows(), before)
@@ -387,7 +413,7 @@ test('an earlier version is shown and restored with its own look', async () => {
   const response = await fetch(origin + '/api/projects/' + plain.id, {method:'PUT', body:JSON.stringify(plain),
     headers:{'X-Wordhoard-Key':hash.slice(5), 'Content-Type':'application/json', Origin:origin, 'Sec-Fetch-Site':'same-origin'}})
   assert.equal(response.status, 200)
-  await page.goto('about:blank')
+  await leave(options => page.goto('about:blank', options))
   await page.goto(url)
   await page.click('[data-go=library]')
   await page.click('.book-row [data-action=open]')
@@ -458,6 +484,14 @@ const colors = async clip => {
   }, png)
 }
 
+// On a busy Mac a new selection is drawn a little later. Ask again for up to two
+// seconds. A color that is wrong for good stays wrong each time.
+const finalColors = async (clip, right) => {
+  let found = await colors(clip)
+  for (const end = Date.now() + 2000; !right(found) && Date.now() < end; found = await colors(clip)) await page.waitForTimeout(50)
+  return found
+}
+
 // WebKit draws a selected line's color up to the letters above it. It left that
 // part out when only the space between two lines was drawn again, and let the
 // space at the end of a line stick out of the column.
@@ -476,7 +510,7 @@ test('a selection is one solid block with a straight edge', {skip:engine === 'ch
       Object.assign(root.dataset, {face, theme})
       root.style.setProperty('--size', size / 16 + 'rem')
       root.style.setProperty('--leading', leading)
-      await document.fonts.ready
+      await Promise.all([...document.fonts].map(font => font.load()))
       block.scrollIntoView()
       if (block.id === 'editor') { block.focus(); block.setSelectionRange(0, block.value.length) }
       else getSelection().selectAllChildren(block)
@@ -493,7 +527,7 @@ test('a selection is one solid block with a straight edge', {skip:engine === 'ch
     const [paper] = Object.keys(await colors({x:Math.ceil(end) + 20, y:Math.round(tops[1]), width:4, height:4}))
     for (const top of tops.slice(1)) {
       // The last row is only selected as far as its last word.
-      const strip = await colors({x:Math.ceil(left) + 1, y:Math.round(top) - 2, width:Math.floor((top === tops.at(-1) ? last : end) - left) - 2, height:1})
+      const strip = await finalColors({x:Math.ceil(left) + 1, y:Math.round(top) - 2, width:Math.floor((top === tops.at(-1) ? last : end) - left) - 2, height:1}, found => !found[paper])
       assert.ok(!strip[paper], `${name}: the space above a line is not selected: ${JSON.stringify(strip)}`)
     }
     const edge = await colors({x:Math.ceil(end) + 1, y:Math.round(tops[0]), width:30, height:Math.round(tops.at(-1) - tops[0])})
@@ -512,7 +546,7 @@ test('a line shows whole letters, and a selection hides nothing under it', async
     await page.evaluate(async size => {
       Object.assign(document.documentElement.dataset, {face:'lora', theme:'day'})
       document.documentElement.style.setProperty('--size', size / 16 + 'rem')
-      await document.fonts.ready
+      await Promise.all([...document.fonts].map(font => font.load()))
       document.activeElement.blur()
       getSelection().removeAllRanges()
       document.querySelector('#editor').style.clipPath = ''
@@ -556,11 +590,19 @@ test('the color of a selection ends at the last word of a paragraph', {skip:engi
       Object.assign(root.dataset, {face, theme})
       root.style.setProperty('--size', size / 16 + 'rem')
       root.style.setProperty('--leading', leading)
-      await document.fonts.ready
+      await Promise.all([...document.fonts].map(font => font.load()))
       box.scrollIntoView()
       if (box.id === 'editor') { box.focus(); box.setSelectionRange(0, box.value.length) }
       else getSelection().selectAllChildren(box)
       await new Promise(done => setTimeout(done, 100))
+      // WebKit can fail to draw what a script selects just as a window opens. It
+      // draws the next selection, such as a drag, so select again.
+      if (box.closest('dialog')) {
+        getSelection().removeAllRanges()
+        await new Promise(done => setTimeout(done, 100))
+        getSelection().selectAllChildren(box)
+        await new Promise(done => setTimeout(done, 100))
+      }
       const reading = box.matches('.prose'), {right} = box.getBoundingClientRect()
       return [...reading ? box.querySelectorAll('p,h2,li') : box.children].slice(0, -1).flatMap(line => {
         range.selectNodeContents(line)
@@ -580,7 +622,7 @@ test('the color of a selection ends at the last word of a paragraph', {skip:engi
     assert.ok(rows.length > 7 && rows.some(row => !row.last), name + JSON.stringify(rows))
     for (const {text, y, end, right, last} of rows) {
       const paper = Object.keys(await colors({x:Math.round(right) + 14, y:Math.round(y), width:3, height:1}))[0]
-      const found = await colors({x:Math.ceil(end) + 2, y:Math.round(y), width:Math.floor(right - end) - 4, height:1})
+      const found = await finalColors({x:Math.ceil(end) + 2, y:Math.round(y), width:Math.floor(right - end) - 4, height:1}, found => last ? Object.keys(found).join() === paper : !found[paper])
       if (last) assert.deepEqual(Object.keys(found), [paper], `${name}: ${text || 'a blank line'}`)
       else assert.ok(!found[paper], `${name}: a full row stops before the edge: ${text}`)
     }
@@ -599,7 +641,7 @@ test('a selection never changes where a click or a drag lands', async () => {
     root.dataset.face = 'lora'
     root.style.setProperty('--size', '1.125rem')
     root.style.setProperty('--leading', 2)
-    await document.fonts.ready
+    await Promise.all([...document.fonts].map(font => font.load()))
   })
   // Tall enough that nothing ever scrolls.
   const size = page.viewportSize()
@@ -689,4 +731,136 @@ test('the color ends at the last words of a passage selected out of view', {skip
   const found = await colors({x:Math.round(box.x), y:Math.round(box.y + 3), width:Math.round(box.width) - 4, height:1})
   assert.ok(Object.keys(found).some(color => color !== paper), 'the line is selected')
   assert.deepEqual(Object.keys(await colors({x:Math.round(box.x + box.width / 2), y, width:200, height:1})), [paper])
+})
+
+// The order of the Library.
+const shelfBook = (n, title, more = {}) => ({...book({id:'00000000-0000-4000-8000-0000000002' + String(n).padStart(2, '0'), title, updatedAt:1.7e12 - n * 1e9,
+  chapters:[{id:'00000000-0000-4000-8000-0000000003' + String(n).padStart(2, '0'), title:'', text:'One.'}]}), ...more})
+const listed = () => page.locator('.book-row strong').allTextContents()
+const settled = titles => page.waitForFunction(titles => [...document.querySelectorAll('.book-row strong')].map(el => el.textContent).join() === titles, titles.join())
+const row = title => '.book-row:has-text("' + title + '")'
+async function rename(from, to) {
+  await page.locator('[aria-label="Options for ' + from + '"]').press('Enter')
+  await action('rename')
+  await page.fill('#title', to)
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('#modal', {state:'hidden'})
+}
+
+test('the chosen order holds after a restart and never touches a manuscript', async () => {
+  await library(shelfBook(1, 'Quail'), shelfBook(2, 'Émeu'), shelfBook(3, 'Boar'), shelfBook(4, 'Part 10'), shelfBook(5, 'Part 2'),
+    shelfBook(6, 'Wren', {archived:true}), shelfBook(7, 'Asp', {archived:true}))
+  await settled(['Quail', 'Émeu', 'Boar', 'Part 10', 'Part 2'])
+  assert.equal(await page.locator('#library-order').inputValue(), 'recent')
+  const dates = async () => (await page.locator('.book-row').allTextContents()).map(text => text.replace(/\s+/g, ' ').trim()).sort()
+  const before = await dates()
+  await page.focus('#library-order')
+  await page.selectOption('#library-order', {label:'Title A to Z'})
+  assert.deepEqual(await listed(), ['Boar', 'Émeu', 'Part 2', 'Part 10', 'Quail'])
+  await focused('Sort by')
+  await page.click('[data-shelf=archived]')
+  await settled(['Asp', 'Wren'])
+  await page.click('[data-shelf=journal]')
+  assert.equal(await page.locator('#library-order').isVisible(), false)
+  // Search finds its own order and has no use for the menu.
+  await page.fill('#find', 'one')
+  assert.equal(await page.locator('#library-order').isVisible(), false)
+  await page.fill('#find', '')
+  await leave(options => page.reload(options))
+  await page.click('[data-go=library]')
+  await settled(['Boar', 'Émeu', 'Part 2', 'Part 10', 'Quail'])
+  assert.equal(await page.locator('#library-order').inputValue(), 'title')
+  assert.deepEqual(await dates(), before)
+  await page.selectOption('#library-order', 'oldest')
+  assert.deepEqual(await listed(), ['Part 2', 'Part 10', 'Boar', 'Émeu', 'Quail'])
+  // Jump to keeps the latest edit first.
+  await page.locator('[data-action=switch]').first().click()
+  assert.deepEqual((await page.locator('#switch-results [data-chapter] small').allTextContents()).slice(0, 5), ['Quail', 'Émeu', 'Boar', 'Part 10', 'Part 2'])
+  await page.keyboard.press('Escape')
+  assert.deepEqual(saved, [])
+  assert.deepEqual(errors, [])
+})
+
+test('no row moves and the focus stays when a manuscript is renamed or more are shown', async () => {
+  const titles = Array.from({length:75}, (_, i) => 'Book ' + String(i + 1).padStart(2, '0'))
+  await library(...titles.map((title, i) => shelfBook(i, title)), shelfBook(80, 'Lost and found', {archived:true}))
+  const chosen = await page.locator('#library-order').elementHandle()
+  await chosen.selectOption('title')
+  await page.locator('.more-results').press('Enter')
+  assert.equal((await listed()).length, 75)
+  assert.equal(await page.evaluate(() => document.activeElement.querySelector('strong').textContent), 'Book 61', 'on to the first new one')
+  await page.locator(row('Book 40')).scrollIntoViewIfNeeded()
+  const scroll = await page.evaluate(() => scrollY), box = await boxOf(row('Book 40')), below = await boxOf(row('Book 41')), history = await page.evaluate(() => window.history.length)
+  await rename('Book 40', 'A new name')
+  await focused('Options for A new name')
+  assert.equal(await page.evaluate(() => scrollY), scroll)
+  assert.deepEqual([await boxOf(row('A new name')), await boxOf(row('Book 41'))], [box, below])
+  assert.equal(await page.evaluate(() => window.history.length), history)
+  assert.deepEqual(saved.map(({title, chapters}) => [title, chapters[0].text]), [['A new name', 'One.']])
+  await page.click('[data-shelf=projects]')
+  await page.waitForFunction(() => document.querySelector('.book-row strong').textContent === 'A new name')
+  // The same by date, where the change would bring it to the top.
+  await page.selectOption('#library-order', 'recent')
+  await rename('Book 10', 'Another name')
+  assert.equal((await listed()).indexOf('Another name'), 10)
+  await page.click('[data-shelf=projects]')
+  await page.waitForFunction(() => document.querySelector('.book-row strong').textContent === 'Another name')
+  // One that goes to the end of the other list is shown there, past the first 60.
+  await page.selectOption('#library-order', 'oldest')
+  await page.click('[data-shelf=archived]')
+  await page.locator('[aria-label="Options for Lost and found"]').press('Enter')
+  await action('archive')
+  await page.waitForSelector('[data-shelf=projects][aria-pressed=true]')
+  await page.waitForFunction(() => document.activeElement.querySelector('strong')?.textContent === 'Lost and found')
+  assert.equal((await listed()).indexOf('Lost and found'), 75)
+  assert.ok(await page.evaluate(() => { const {top, bottom} = document.activeElement.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight }))
+  assert.deepEqual(errors, [])
+})
+
+test('an import with the Library open leaves the menu and its choice alone', async () => {
+  await library(shelfBook(1, 'Quail'), shelfBook(2, 'Boar'))
+  await page.selectOption('#library-order', 'title')
+  const menu = await page.locator('#library-order').elementHandle()
+  await action('import')
+  const backup = {app:'wordhoard', version:1, entries:[], projects:[shelfBook(8, 'Crow')]}
+  await page.setInputFiles('#file', {name:'backup.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(backup))})
+  await page.click('[data-action=do-import]')
+  await settled(['Boar', 'Crow', 'Quail'])
+  assert.ok(await menu.evaluate(menu => menu.isConnected && menu.value === 'title'))
+  assert.deepEqual(errors, [])
+})
+
+test('the order fits beside the tabs or below them, and is large enough to tap', async () => {
+  await library(shelfBook(1, 'Quail'), shelfBook(2, 'Boar'))
+  const size = page.viewportSize()
+  for (const [width, text, beside] of [[1000, 16, true], [820, 16, true], [820, 32, false], [390, 16, false], [320, 16, false], [320, 32, false]]) {
+    await page.setViewportSize({width, height:700})
+    await page.evaluate(text => { document.documentElement.style.fontSize = text + 'px' }, text)
+    const name = width + ' points, text ' + text, menu = await boxOf('#library-order'), tabs = await boxOf('.tabs'), first = await boxOf('.book-row')
+    assert.ok(menu.height >= 44, name)
+    assert.ok(menu.x >= 0 && menu.x + menu.width <= width, name)
+    assert.equal(menu.y + menu.height <= tabs.y + tabs.height + 1, beside, name)
+    assert.ok(menu.y + menu.height <= first.y, name)
+    for (const label of await page.locator('#library-order option').allTextContents()) {
+      const cut = await page.locator('#library-order').evaluate((menu, label) => {
+        const style = getComputedStyle(menu), pen = document.createElement('canvas').getContext('2d')
+        pen.font = style.font
+        return pen.measureText(label).width > menu.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) + 1
+      }, label)
+      assert.equal(cut, false, name + ': ' + label)
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = '' })
+  await page.setViewportSize(size)
+  // The line under it is straight until the keyboard gets there and draws the ring.
+  const look = () => page.locator('#library-order').evaluate(menu => {
+    const {outlineColor, borderBottomLeftRadius} = getComputedStyle(menu)
+    return [menu === document.activeElement, outlineColor !== 'rgba(0, 0, 0, 0)', borderBottomLeftRadius !== '0px']
+  })
+  await page.locator('.tabs').click({position:{x:2, y:2}})
+  await page.locator('#library-order').focus()
+  assert.deepEqual(await look(), [true, false, false])
+  await page.locator('[data-shelf=archived]').focus()
+  await page.keyboard.press('Alt+Tab')
+  assert.deepEqual(await look(), [true, true, true])
 })

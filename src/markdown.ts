@@ -2,6 +2,7 @@ import { Lexer, Marked, Parser, Tokenizer } from './vendor/marked.esm.ts'
 import type { Token, TokenizerAndRendererExtension, TokensList } from './vendor/marked.esm.ts'
 import purify from './vendor/purify.es.mts'
 import { decodeHTMLStrict } from './vendor/entities/decode.ts'
+import { manuscriptOf } from './places.ts'
 import { sameEnds } from './same-ends.ts'
 import { isSceneMark } from './types.ts'
 import { bookDefinitions, chapterMarkdown, manuscriptChapters, type Correction, type Definitions } from './references.ts'
@@ -18,7 +19,8 @@ export const isSceneBreak = (line: string) => (former ? formerScene : scene).tes
 // The mark to draw for a scene break, an empty string for a blank space, or
 // nothing for the plain break of the page or book. Without a choice for the
 // manuscript, an ornament stays as typed and typing marks become the plain one.
-export interface Look { sceneBreak?: string }
+// places keeps the links between pages of the app, for the app itself.
+export interface Look { sceneBreak?: string, places?: boolean }
 export const asterisks = '* * *'
 export function breakMark(line: string, {sceneBreak}: Look = {}) {
   if (isSceneMark(sceneBreak)) return sceneBreak === 'blank' ? '' : sceneBreak
@@ -98,16 +100,21 @@ const definition: TokenizerAndRendererExtension = {
   renderer() { return '' },
 }
 
-// Files exported by Wordhoard 1.0.7 and earlier carry corrections that match
-// only the rules which wrote them. Read those files by the same rules.
-export let former = false
-export function formerly<T>(read: () => T) {
-  const before = former
-  former = true
+// Exported files carry corrections that match only the rules which wrote them,
+// so read those files by the same rules: 1 for Wordhoard 1.0.7 and earlier,
+// 2 for the versions up to 1.1.0. Text in the journal itself has no such marks.
+export let rules = 3, former = false
+export function formerly<T>(read: () => T, by = 1) {
+  const before = rules
+  function follow(version: number) {
+    rules = version
+    former = version === 1
+  }
+  follow(by)
   recent = []
   latest = undefined
   try { return read() } finally {
-    former = before
+    follow(before)
     recent = []
     latest = undefined
   }
@@ -187,7 +194,14 @@ const unbrokenBlocks = {paragraph:unbroken(sceneBreaks.blocks.paragraph), blockq
 
 // The Tab key indents a paragraph. Leave a tab before a list marker or
 // any other punctuation to Markdown, which prints it as an example.
-const tabbed = new Anchored(/^\t(?![ \t]*(?:-|\d{1,3}[.)])[ \t])[ \t]*(?:[\p{Pi}\p{Pf}\p{Pd}"'„(¿¡…]|\.{2,}|[*_]*[\p{L}\p{N}])/u)
+const indent = '^\\t(?![ \\t]*(?:-|\\d{1,3}[.)])[ \\t])[ \\t]*'
+const formerTab = new Anchored(new RegExp(indent + /(?:[\p{Pi}\p{Pf}\p{Pd}"'„(¿¡…]|\.{2,}|[*_]*[\p{L}\p{N}])/u.source, 'u'))
+// Speech, a dash or an ellipsis can also be formatted, as in *"Come here,"*.
+// Code has *(p + 1) and *--p too, so there the formatting has to be closed.
+const formatting = /(?:[*_]|==|~~(?!~))/.source, closed = /(?=[^\n]*[^\s*_=~](?:[*_]+|==|~~)(?:[\s.,;:!?…—"”’]|$))/.source
+const tab = new Anchored(new RegExp(indent + '(?:[\\p{Pd}(]|' + formatting + '*(?:' + /[\p{L}\p{N}\p{Pi}\p{Pf}"'„‚¿¡…–—―]|\.{2,}/u.source + ')|' +
+  formatting + '+[(-]' + closed + ')', 'u'))
+const tabbed = (src: string) => (rules < 3 ? formerTab : tab).test(src)
 // "[Anne]: Goodbye." is dialogue, not a link definition. An address has a
 // slash, a hash, a scheme such as mailto: or a dot inside a name.
 export const address = /[/#]|^<?[a-z][a-z\d+.-]+:[^\s>]|[\p{L}\p{N}_-]\.\p{L}{2}|@/iu
@@ -228,7 +242,7 @@ class ManuscriptTokenizer extends Tokenizer {
   // (including a lazy quote), but after a blank line it's genuine code.
   override code(src: string) {
     const last = this.lexer.state.lastToken?.type
-    if (!former && tabbed.test(src)) return
+    if (!former && tabbed(src)) return
     if ((last === 'paragraph' || last === 'text' || last === 'blockquote') && this.scenes.indented.test(src)) return
     return super.code(src)
   }
@@ -560,7 +574,7 @@ export function exportMarkdown(source: string, edits?: Correction[]) {
       if (!former) for (const [i, line] of raw.entries()) if (/^ {0,3}~~~/.test(line)) tildes.add(first + i)
       // Tight lists use text tokens. Only a real line break starts a new
       // prose line, never a newline inside a code span or link destination.
-      if (!former && tabbed.test(token.raw)) tabs.add(first)
+      if (!former && tabbed(token.raw)) tabs.add(first)
       let row = first, leading = true, dated = tabs.has(first)
       for (const part of token.tokens ?? []) {
         if (leading && part.type === 'text') {
@@ -798,6 +812,8 @@ function renderer(reference: (id: string) => string, look?: Look) {
       link({href, tokens}) {
         href = decodeProse(href)
         const label = this.parser.parseInline(tokens)
+        const id = look?.places && manuscriptOf(href)
+        if (id) return `<span class="link" role="link" tabindex="0" data-manuscript="${id}">${label}</span>`
         return safeLink(href) ? `<a href="${escape(href)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label
       },
     },
@@ -828,7 +844,7 @@ export function renderChapters(texts: string[], look: Look = {}) {
 }
 
 function sanitize(html: string) {
-  const attrs = ['target','rel','class','align','start','value','type','disabled','checked','aria-label','dir','data-mark']
+  const attrs = ['target','rel','class','align','start','value','type','disabled','checked','aria-label','dir','data-mark','role','tabindex','data-manuscript']
   // The renderer escapes prose and discards authored attributes. Give
   // each text block its own base direction, including raw HTML blocks.
   html = html.replace(pastedBreak, '\n').replace(/<(p|h[1-6]|li|td|th|pre)(?=[ >])/g, '<$1 dir="auto"')

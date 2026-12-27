@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- iCloud sync is the only thing that connects anywhere. WebKit needs this
+         too, even for a page inside the app. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <key>com.apple.security.files.bookmarks.app-scope</key>
+    <true/>
+    <key>com.apple.security.files.downloads.read-write</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.print</key>
+    <true/>
+    <!-- Sync as in the downloaded app and on the iPhone. The profile has to
+         allow all of this, or macOS won’t open the app. No push. -->
+    <key>com.apple.developer.icloud-container-environment</key>
+    <string>Production</string>
+    <key>com.apple.developer.icloud-container-identifiers</key>
+    <array>
+        <string>iCloud.com.simonilincev.wordhoard</string>
+    </array>
+    <key>com.apple.developer.icloud-services</key>
+    <array>
+        <string>CloudKit</string>
+    </array>
+    <!-- Where the downloaded app keeps this Mac’s name for sync. With both apps
+         on one journal, one Mac stays one device. See KeychainKeys.shared. -->
+    <key>keychain-access-groups</key>
+    <array>
+        <string>74XZC9N7BV.local.wordhoard.desktop</string>
+    </array>
+</dict>
+</plist>

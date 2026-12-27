@@ -2,10 +2,10 @@ import {host} from './host.ts'
 
 // Hovering shows a bar's value on the Mac. A finger can't hover, so there a tap
 // writes the same words under the chart. This loads in the Stats worker too.
-const ios=host.platform==='ios'
-export const valueHint=(text: string)=>ios?`<p class="ins-value" role="status">${text}</p>`:''
+export const iOS=host.platform==='ios'
+export const valueHint=(text: string)=>iOS?`<p class="ins-value" role="status">${text}</p>`:''
 
-const charts='.ins-cadence,.ins-tone .ins-balance,.craft-pov,.book-scenes li,.ins-plot:has(.ins-gap)'
+const charts='.ins-cadence,.ins-tone .ins-balance,.craft-pov,.book-scenes li'
 function words(mark: Element) {
   const title=mark.getAttribute('title')
   if (title!==null) return title
@@ -14,7 +14,7 @@ function words(mark: Element) {
 }
 
 export function showValue(event: MouseEvent) {
-  const touched=ios || typeof PointerEvent!=='undefined' && event instanceof PointerEvent && event.pointerType!=='mouse'
+  const touched=iOS || typeof PointerEvent!=='undefined' && event instanceof PointerEvent && event.pointerType!=='mouse'
   const chart=touched && event.target instanceof Element && event.target.closest(charts)
   if (!chart) return
   // Some bars are only a few points wide. Take the nearest one.

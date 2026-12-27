@@ -1,4 +1,4 @@
-import type { Entry, Entries } from './types.ts'
+import type { Entry, Entries, Project } from './types.ts'
 import { dailyCount, metGoal, shift, hasEntry, monthTitle, fullDate, plural, number } from './journal.ts'
 import { bodyText } from './prose.ts'
 import { escape as esc, icon, btn } from './ui.ts'
@@ -57,10 +57,15 @@ export function progress(entries: Entries, today: string, journal: boolean) {
 export function entryRows(days: Entry[], today: string) {
   return days.map(e => {
     const {count, met} = totals(e, today)
-    const date = fullDate(e.date), excerpt = bodyText(e.text).trim().slice(0, 155)
+    const date = fullDate(e.date), text = bodyText(e.text).trim()
+    // On a narrow page the whole excerpt shows, so don't stop inside a word.
+    // Chinese and Japanese have no spaces between words, so don't go back far.
+    const excerpt = text.length > 155 ? text.slice(0, 156).replace(/\s+\S{0,30}$|.$/su, '') + '…' : text
+    // The row is cut off at the end, so say first that there's more than the page.
+    const books = excerpt && e.projectWords ? plural(e.projectWords, 'word') + ' in manuscripts · ' : ''
     return `<button class="row" data-action="date" data-day="${e.date}">
       ${icon(met ? 'circle-check' : 'notebook-text')}<span><strong>${esc(e.title || date)}</strong>
-      <small>${e.title ? esc(date) + ' · ' : ''}${esc(excerpt) || (e.projectWords ? 'Manuscript writing' : 'Revision day')}</small></span>
+      <small>${e.title ? esc(date) + ' · ' : ''}${books}${esc(excerpt) || (e.projectWords ? 'Manuscript writing' : 'Revision day')}</small></span>
       <span class="meta">${plural(count, 'word')}</span>${icon('chevron-right')}</button>`
   }).join('')
 }
@@ -104,4 +109,25 @@ export function browseJournal(box: HTMLElement, entries: Entries, today: string,
     })
   }
   return true
+}
+
+// The journal knows when a manuscript last changed, not when it was begun.
+// Older versions are thinned out, and a copy from a backup starts without any.
+export const bookOrders = [['recent', 'Newest edits'], ['oldest', 'Oldest edits'], ['title', 'Title A to Z']] as const
+export type BookOrder = typeof bookOrders[number][0]
+export const bookOrder = (kept: unknown): BookOrder => bookOrders.find(([key]) => key === kept)?.[0] ?? 'recent'
+
+// Titles sort by the rules of the writer's language, with "Part 2" before
+// "Part 10". Like Finder and Books, keep a leading "The" where it is.
+// Manuscripts already on screen, listed in shown, keep their places.
+export function sortBooks(books: Iterable<Project>, order: BookOrder, shown: readonly string[] = [], languages?: readonly string[]) {
+  const {compare} = new Intl.Collator(languages && [...languages], {numeric:true})
+  const places = new Map(shown.map((id, i) => [id, i])), place = (p: Project) => places.get(p.id) ?? shown.length
+  const recent = (a: Project, b: Project) => b.updatedAt - a.updatedAt
+  return [...books].sort((a, b) => {
+    if (place(a) !== place(b)) return place(a) - place(b)
+    if (order !== 'title') return order === 'oldest' ? recent(b, a) : recent(a, b)
+    const one = a.title.trim(), two = b.title.trim()
+    return Number(!one) - Number(!two) || compare(one, two) || recent(a, b)
+  })
 }

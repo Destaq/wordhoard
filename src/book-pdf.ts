@@ -10,6 +10,9 @@ export interface PdfOptions {
   author?: string
   large?: boolean
   layout?: PageLayout
+  // Ordinary pages: no title page, contents, or chapters that open partway
+  // down. A page on its own needs no number.
+  plain?: boolean
   load: Load
   draw?: Draw
   progress?: (share: number) => void
@@ -281,7 +284,8 @@ export async function bookPdf(book: Book, options: PdfOptions) {
   function place(flow: Flow, opened: boolean, heads: [string, string], number: (index: number) => string) {
     // A story or a single chapter has nothing to start on a certain side.
     if (options.layout?.chapters && front && facing && (sheets.pages.length - front) % 2) sheets.add()
-    for (const [n, [from, end]] of breakPages(flow.rows, depth, (sheets.pages.length - front) % 2 === 0).entries()) {
+    const pages = breakPages(flow.rows, depth, (sheets.pages.length - front) % 2 === 0), alone = options.plain && pages.length === 1 && book.chapters.length === 1
+    for (const [n, [from, end]] of pages.entries()) {
       const page = sheets.add(), index = sheets.pages.length - 1, x = edge(index)
       let down = 0, top = true
       for (const row of flow.rows.slice(from, end)) {
@@ -300,7 +304,7 @@ export async function bookPdf(book: Book, options: PdfOptions) {
       }
       const label = number(index), shown = opened && !n ? '' : (index - front) % 2 ? heads[0] : heads[1]
       if (shown) center(page, headline(shown), caps(.8), first + head)
-      center(page, label, {size:size * .95}, folio)
+      if (!alone) center(page, label, {size:size * .95}, folio)
     }
   }
 
@@ -329,6 +333,19 @@ export async function bookPdf(book: Book, options: PdfOptions) {
     flow.gap(2)
   }
 
+  function addNotes(flow: Flow) {
+    const hang = size * 1.9
+    for (const [i, spans] of book.notes.entries()) {
+      const at = flow.rows.length
+      flow.blocks([{kind:'text', spans:spans.length ? spans : [{text:'\u200b'}]}], rtl ? 0 : hang, rtl ? hang : 0, {item:true})
+      const [marker] = setter.paragraph([{text:i + 1 + '.'}], {size:size * .92}, {width:hang - size * .5, align:rtl ? 'left' : 'right'})
+      let row = flow.rows[at]
+      if (!row) flow.rows.push(row = {height:1, lines:[], cost:0})
+      if (marker) row.lines.push({line:marker, x:rtl ? measure - hang + size * .5 : 0, down:0})
+      row.target = 'note' + (i + 1)
+    }
+  }
+
   const outline: {title: string, target: string}[] = []
   const named = book.chapters.filter(c => plain(c.title))
   const listed = (book.kind === 'book' || book.kind === 'journal') && named.length > 1 &&
@@ -340,7 +357,7 @@ export async function bookPdf(book: Book, options: PdfOptions) {
   }
   if (book.notes.length) contents.push({title:[{text:names.notes}], target:'notes'})
 
-  if (book.kind === 'book' || book.kind === 'journal') {
+  if ((book.kind === 'book' || book.kind === 'journal') && !options.plain) {
     // Room for the contents has to be known before the text is numbered.
     const rows = listed ? contents.length : 0
     front = 1 + (facing && rows ? 1 : 0) + Math.ceil(rows / per)
@@ -372,30 +389,28 @@ export async function bookPdf(book: Book, options: PdfOptions) {
     outline.push({title:book.title, target:'chapter0'})
   } else for (const [i, chapter] of book.chapters.entries()) {
     const flow = new Flow(setter, size, measure, rtl), name = plain(chapter.title), target = 'chapter' + i
-    const lead = chapter.title[0], match = lead && lead.note === undefined ? numbered.exec(lead.text) : null
+    const lead = chapter.title[0], match = lead && lead.note === undefined && !options.plain ? numbered.exec(lead.text) : null
     const title = match && lead ? [{...lead, text:lead.text.slice(match[0].length)}, ...chapter.title.slice(1)] : chapter.title
     const above = book.source && book.source !== name ? book.source : ''
-    open(flow, title, target, match ? match[1]! : above, story ? author : '', story ? .16 : .2)
+    open(flow, title, target, match ? match[1]! : above, story ? author : '', options.plain ? 0 : story ? .16 : .2)
     flow.blocks(chapter.blocks, 0, 0, {opening:book.kind !== 'journal' && !rtl})
     trim(flow)
-    place(flow, true, book.kind === 'excerpt' ? [author || book.source || name, name] : [book.title, name || book.title], number)
+    // The notes of a single entry or month follow it on the same page.
+    if (options.plain && book.notes.length && book.chapters.length === 1) {
+      const notes = new Flow(setter, size * .92, measure, rtl)
+      addNotes(notes)
+      flow.blocks([{kind:'heading', level:2, spans:[{text:names.notes}]}])
+      for (const row of notes.rows) flow.rows.push(row)
+    }
+    place(flow, true, options.plain ? Array(2).fill(book.source ? book.title : name) as [string, string] : book.kind === 'excerpt' ? [author || book.source || name, name] : [book.title, name || book.title], number)
     outline.push({title:name || book.title, target})
     options.progress?.((i + 1) / total)
     await pause()
   }
-  if (book.notes.length) {
+  if (book.notes.length && !(options.plain && book.chapters.length === 1)) {
     const flow = new Flow(setter, size * .92, measure, rtl)
-    open(flow, [{text:names.notes}], 'notes', '', '', .1)
-    const hang = size * 1.9
-    for (const [i, spans] of book.notes.entries()) {
-      const at = flow.rows.length
-      flow.blocks([{kind:'text', spans:spans.length ? spans : [{text:'\u200b'}]}], rtl ? 0 : hang, rtl ? hang : 0, {item:true})
-      const [marker] = setter.paragraph([{text:i + 1 + '.'}], {size:size * .92}, {width:hang - size * .5, align:rtl ? 'left' : 'right'})
-      let row = flow.rows[at]
-      if (!row) flow.rows.push(row = {height:1, lines:[], cost:0})
-      if (marker) row.lines.push({line:marker, x:rtl ? measure - hang + size * .5 : 0, down:0})
-      row.target = 'note' + (i + 1)
-    }
+    open(flow, [{text:names.notes}], 'notes', '', '', options.plain ? 0 : .1)
+    addNotes(flow)
     place(flow, true, [book.title, names.notes], number)
     outline.push({title:names.notes, target:'notes'})
   }

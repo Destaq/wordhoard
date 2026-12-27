@@ -494,6 +494,7 @@ test('long pauses between sessions shrink to a labeled strip',()=>{
   const {points,gaps}=shortenPauses([...one,[at(329),300],[at(340),500]])
   assert.equal(gaps.length,1)
   assert.equal(gaps[0]?.label,'5 hr 0 min break')
+  assert.deepEqual([gaps[0]?.start,gaps[0]?.end],[at(29),at(329)])
   const width=(points[3]?.[0] ?? 0)-(points[2]?.[0] ?? 0)
   assert.equal(width,40*60000*.05)
   assert.deepEqual(points.map(([,words])=>words),[0,200,300,300,500])

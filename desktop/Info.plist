@@ -11,9 +11,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSPrincipalClass</key>
@@ -27,6 +27,8 @@
     <string>Wordhoard saves your exports and backups in Downloads.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Wordhoard uses the microphone for dictation. Your audio stays on this Mac.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Wordhoard looks for printers on your network when you print.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Wordhoard transcribes your dictation on this Mac.</string>
 </dict>

@@ -55,7 +55,7 @@ export function destinations(entries: Entries, projects: Projects, today: string
 }
 
 export function quickSwitch(entries: Entries, projects: Projects, today: string) {
-  popup('Jump to', `<label for="switch-query">Manuscript, chapter or journal date</label>
+  popup('Open another day or chapter', `<label for="switch-query">Manuscript, chapter or journal date</label>
     <input id="switch-query" type="search" autocomplete="off" autofocus role="combobox" aria-autocomplete="list"
       aria-expanded="true" aria-controls="switch-results" placeholder="Title or date (YYYY-MM-DD)"${asTyped}>
     <div id="switch-results" role="listbox" aria-label="Documents"></div>

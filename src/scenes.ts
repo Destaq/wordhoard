@@ -1,7 +1,8 @@
 import { blocks, inlineStyle } from './blocks.ts'
 import { applySplit, plainWords } from './journal.ts'
-import { breakMark, exportMarkdown, former, formerly, hardBreaks, headingTitle, isSceneBreak, lexMarkdown, orderedMarker, softBreaks } from './markdown.ts'
+import { breakMark, exportMarkdown, formerly, hardBreaks, headingTitle, isSceneBreak, lexMarkdown, orderedMarker, rules, softBreaks } from './markdown.ts'
 import type { Manuscript } from './manuscript.ts'
+import { withoutPlaces } from './places.ts'
 import { bodyText, parsedTokens } from './prose.ts'
 import { bare, scriptRows } from './script.ts'
 import { searchText } from './search-text.ts'
@@ -345,34 +346,44 @@ function flatTitle(text: string, edits: Correction[]) {
 }
 
 // Undo has a part for each kind of change, then the number of the rules that
-// wrote it. Without the number, a file follows the rules of version 1.0.7.
-const rules = '/2'
+// wrote it. Without a number, a file follows the rules of version 1.0.7. The
+// versions up to 1.1.0 know only 2, and lose the fewest marks if it stands last.
+const numbers = ['', '', '/2', '/3/2']
 interface Marked { label: string, kind: string, undo: string, body: string }
 const undoList = (edits: Correction[]) => edits.map(([at, length, raw]) => at + ':' + length + ':' + encodeURIComponent(raw)).join(',')
-function writeMarked(chapters: Marked[], numbered: boolean) {
+function writeMarked(chapters: Marked[], by: number) {
   return chapters.map(({label, kind, undo, body}) => {
-    const changes = numbered ? undo + rules : undo.replace(/\/+$/, '')
+    const changes = by > 1 ? undo + numbers[by] : undo.replace(/\/+$/, '')
     return `${label}${kind}]: #${chapters.length}${changes ? ' "' + changes + '"' : ''}\n\n${body}`
   })
 }
+// Older versions can still open a file that their own rules write the same way.
+function writeOldest(parts: () => Marked[], by: number) {
+  const now = parts(), same = writeMarked(now, 1).join('\n\n')
+  while (by < rules && writeMarked(formerly(parts, by), 1).join('\n\n') !== same) by++
+  return writeMarked(now, by)
+}
 
-// Older versions can still open a file that comes out the same as before.
-export function exportChapters(project: Manuscript, mark = true) {
+// A file never holds a link to another manuscript. Only a version that didn't
+// know such links wrote them out, so places keeps them for checking its files.
+export function exportChapters(project: Manuscript, mark = true, places = false) {
   if (!mark) return chapterParts(project, false).map(c => c.body)
-  // Chapters remember their names, so look up the former ones on a copy.
-  const copy = {...project, chapters:project.chapters.map(c => ({...c}))}
-  const before = writeMarked(formerly(() => chapterParts(copy)), false), now = chapterParts(project)
-  return writeMarked(now, writeMarked(now, false).join('\n\n') !== before.join('\n\n'))
+  // Chapters remember their names, so look up those of other rules on a copy.
+  return writeOldest(() => chapterParts({...project, chapters:project.chapters.map(c => ({...c}))}, true, places), 1)
 }
 
 // A chapter on its own needs no title, only a way back to what was typed.
-export function exportPassage(text: string) {
+export function exportPassage(text: string, places = false) {
   text = text.replaceAll('\0', '')
-  const lines: Correction[] = [], escapes: Correction[] = []
-  const body = hardBreaks(exportMarkdown(softBreaks(text, lines), escapes)), label = unusedLabel([text])
-  if (body === text.replace(/\r\n?/g, '\n') && label === firstLabel) return text
-  const undo = [escapes, [], lines, []].map(undoList).join('/')
-  return writeMarked([{label, kind:'text', undo, body}], true).join('')
+  if (!places) text = withoutPlaces(text)
+  const label = unusedLabel([text])
+  function passage(): Marked {
+    const lines: Correction[] = [], escapes: Correction[] = []
+    const body = hardBreaks(exportMarkdown(softBreaks(text, lines), escapes))
+    return {label, kind:'text', undo:[escapes, [], lines, []].map(undoList).join('/'), body}
+  }
+  if (label === firstLabel && passage().body === text.replace(/\r\n?/g, '\n')) return text
+  return writeOldest(() => [passage()], 2).join('')
 }
 
 // The way back. Anything another app put above the passage stays above it.
@@ -393,11 +404,13 @@ function unusedLabel(texts: string[]) {
   return label
 }
 
-function chapterParts(project: Manuscript, mark = true): Marked[] {
+function chapterParts(project: Manuscript, mark = true, places = false): Marked[] {
   const chapters = project.chapters.map(c => {
+    // Links to other manuscripts only lead anywhere inside the app.
+    const own = places ? c.text : withoutPlaces(c.text)
     // On screen and in print an opening heading of any level is the title.
-    const text = mark || c.title || project.kind === 'script' ? c.text :
-      c.text.replace(anyTitle, (all, before: string, title: string) => isSceneBreak(all.trim()) ? all : before + '##' + title)
+    const text = mark || c.title || project.kind === 'script' ? own :
+      own.replace(anyTitle, (all, before: string, title: string) => isSceneBreak(all.trim()) ? all : before + '##' + title)
     const kind = c.title ? 'title' : openingTitle.test(text) ? 'scene' : 'auto'
     const heading: Correction[] = [], lines: Correction[] = [], labels: Correction[] = []
     let name = kind === 'scene' ? '' : chapterName(project, c)
@@ -406,7 +419,7 @@ function chapterParts(project: Manuscript, mark = true): Marked[] {
       name = headingTitle(flat)
       if (name !== flat) heading.push([name.lastIndexOf('\\'), 1, ''])
     }
-    const body = mark ? softBreaks(c.text, lines) : text
+    const body = mark ? softBreaks(own, lines) : text
     return {kind, text:name ? `## ${name}\n\n${body}` : body, heading, lines, labels}
   })
   if (!mark) return chapters.map(({kind, text}) => ({label:'', kind, undo:'', body:text}))
@@ -456,8 +469,8 @@ function readMarked(source: string, kind: Project['kind'], edited = false): Pass
   source = source.slice(cover?.[0].length ?? 0)
   const label = /^\[wordhoard-chapter(?:-\d+)?:/.exec(source)?.[0]
   if (!label) return
-  const numbered = /^[^\n]*\/2"(?:\n|$)/.test(source)
-  if (!numbered && !former) return formerly(() => readMarked(whole, kind, edited))
+  const by = /^[^\n]*\/3\/2"(?:\n|$)/.test(source) ? 3 : /^[^\n]*\/2"(?:\n|$)/.test(source) ? 2 : 1, numbered = by > 1
+  if (by !== rules) return formerly(() => readMarked(whole, kind, edited), by)
   const soft = (text: string) => numbered ? softBreaks(text) : text
   source = soft(source)
   const parts = source.slice(label.length).split('\n\n' + label)
@@ -484,7 +497,7 @@ function readMarked(source: string, kind: Project['kind'], edited = false): Pass
   // Never let a stale or forged correction replace a writer's edits.
   // Accept it only if exporting the result reproduces the entire body.
   const book: Manuscript = {kind, title:cover?.[1] ?? '', chapters}
-  const again = () => parts[0]?.startsWith('text]') ? exportPassage(chapters[0]?.text ?? '') : exportChapters(book).join('\n\n')
+  const again = () => parts[0]?.startsWith('text]') ? exportPassage(chapters[0]?.text ?? '', true) : exportChapters(book, true, true).join('\n\n')
   if (corrected && soft(again()) !== source) return
   for (const [chapter, title] of automatic) if (title !== chapterName(book, chapter)) chapter.title = title
   // Leave behind the names that were looked up by other rules.

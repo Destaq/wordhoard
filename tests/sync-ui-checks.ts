@@ -127,6 +127,40 @@ const checks: Record<string, () => Promise<void>> = {
     assert.equal(ui.named(names?.names?.[0]?.name ?? ''), '“Chapter 1” in “Rain”')
     assert.equal(ui.readStatus({ entries: [] }), undefined)
   },
+  // Only in the Mac app from the App Store.
+  async 'the downloaded app has the journal, and this one says so'() {
+    const desk = new Desk('mac')
+    desk.write(yesterday, 'Fog.')
+    desk.app = order => order === 'enable' ? { failed: 'otherApp' } : {}
+    await desk.open()
+    await settings(desk)
+    await toggle(desk)
+    await press(desk, '#modal', 'Turn on sync')
+    assert.match(text(desk, '#modal'), /The downloaded Wordhoard has this journal open\. Do this there, or quit it and try again here\. Sync is still off/)
+    assert.equal((desk.page.find('#sync-on') as HTMLInputElement).checked, false)
+    await press(desk, '#modal', 'Keep sync off')
+    await native(desk, { ...good(desk), state: 'otherApp' })
+    const line = 'The downloaded Wordhoard has this journal open, so this app leaves sync to it. When you quit it, this app takes over.'
+    assert.equal(text(desk, '#sync .sync-status'), line)
+    // The download may be in the background, where it sends nothing. What waits is counted, and it says when that goes.
+    await native(desk, { ...good(desk), state: 'otherApp', waiting: 2 })
+    assert.equal(text(desk, '#sync .sync-status'), 'The downloaded Wordhoard has this journal open, so this app leaves sync to it. 2 changes are waiting to go to iCloud. That app sends them the next time you switch to it. When you quit it, this app takes over.')
+    await native(desk, { ...good(desk), state: 'otherApp', waiting: 1 })
+    assert.match(text(desk, '#sync .sync-status'), /1 change is waiting to go to iCloud\. That app sends it the next time/)
+    await native(desk, { ...good(desk), state: 'otherApp' })
+    assert.equal(text(desk, '#sync .sync-status'), line)
+    // A button would do nothing. Turning sync off still works.
+    assert.equal(desk.page.find('[data-action="sync-now"]'), null)
+    assert.equal((desk.page.find('#sync-on') as HTMLInputElement).checked, true)
+    // It is no trouble, so no page says anything.
+    await desk.page.act('', { go: 'write' })
+    await desk.wait(3 * second)
+    assert.equal(desk.page.find('#sync-line'), null)
+    await settings(desk)
+    await native(desk, { state: 'idle' })
+    assert.match(text(desk, '#sync .sync-status'), /^Up to date with iCloud/)
+    assert.ok(button(desk, '#sync', 'Sync now'))
+  },
   async 'turning it on asks first, and again before anything is combined'() {
     const desk = new Desk('iphone')
     desk.write(yesterday, 'Fog.')

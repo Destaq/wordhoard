@@ -1,6 +1,8 @@
 import Foundation
 
 extension WebService {
+    static let keepDrawings = "private, max-age=3600"
+
     /// The fully resolved path, or nil when nothing exists there.
     static func realPath(_ url: URL) -> URL? {
         guard let resolved = realpath(url.path, nil) else { return nil }
@@ -54,6 +56,8 @@ extension WebService {
         }
 
         var headers = ["Accept-Ranges": "bytes"]
+        // Every window with icons asks for the drawings again. They hold nothing private.
+        if mime == "image/svg+xml" { headers["Cache-Control"] = Self.keepDrawings }
         guard let range, let bytes = Self.byteRange(range, size: size) else {
             return try Response(200, handle.readToEnd() ?? Data(), mime, headers: headers)
         }

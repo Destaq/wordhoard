@@ -22,6 +22,7 @@ interface Source {
   manuscript?: {project: Manuscript, only?: number}
 }
 
+export const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const regions = () => typeof navigator === 'undefined' ? 'en-US' : navigator.language || 'en-US'
 
 async function load(path: string) {
@@ -132,19 +133,83 @@ async function make(format: Format, source: Source, {author, size, large, layout
 
 export interface JournalDay { date: string, title?: string, text: string }
 
+const pdfChoice = `<button type="button" id="export-pages" class="menu-btn" autofocus>${icon('printer')}PDF (.pdf)</button>`
+
+// An inch and a quarter at the sides, and a little less above and below.
+export const paperMargins = {top:80, bottom:80, inside:90, outside:90}
+
+// A PDF on ordinary paper, with nothing to fill in. `kept` names the choice
+// that has whatever can't be drawn.
+function pagesPdf(name: string, read: () => Promise<Book>, kept: string) {
+  const button = $<HTMLButtonElement>('#export-pages'), error = $('.export-error', modal), owner = dialogId
+  let working = false
+  const label = (text: string) => { button.lastChild!.textContent = text }
+  button.onclick = async () => {
+    if (working) return
+    working = true
+    error.textContent = ''
+    label('Working…')
+    try {
+      const [{bookPdf}, {canvasDraw}, {paperFor}] = await Promise.all([import('./book-pdf.ts'), import('./pdf.ts'), import('./pdf-pages.ts')])
+      const {file, missing} = await bookPdf(await read(), {plain:true, size:paperFor(regions()), layout:{margins:paperMargins}, load, draw:canvasDraw(),
+        progress:share => label('Working… ' + Math.round(share * 100) + '%')})
+      // Closing the window cancels the export.
+      if (owner !== dialogId || !modal.open) return
+      download(name + '.pdf', new Blob([file], {type:'application/pdf'}))
+      modal.close()
+      if (missing) tell(`Some characters couldn’t be shown in the PDF. Choose ${kept} to keep them all.`, 6000)
+    } catch {
+      if (owner === dialogId) error.textContent = `Couldn’t create the PDF. Try ${kept} instead.`
+    } finally {
+      working = false
+      label('PDF (.pdf)')
+    }
+  }
+}
+
+// Exports the entry as it is when the window opens.
+export function entryMenu({date, title = '', text}: JournalDay, day: string, saveMarkdown: () => void,
+    word: (paper: 'US Letter' | 'A4') => Uint8Array<ArrayBuffer>) {
+  if (!text.trim() && !title) return popup('Export entry', '<p>There’s nothing written on this day yet.</p>')
+  popup('Export entry', `<p class="export-title">${esc(title || day)}</p>
+    <div class="menu-list">
+      ${pdfChoice}
+      <button type="button" id="export-docx" class="menu-btn">${icon('file-text')}Word (.docx)</button>
+      <button type="button" id="export-md" class="menu-btn">${icon('download')}Markdown (.md)</button>
+    </div>
+    <p class="hint">Choose PDF to read, print or send the entry, or Word to edit it in another app. To import it into Wordhoard again, choose Markdown.</p>
+    <p class="export-error" role="alert"></p>`)
+  const name = 'Journal ' + date, owner = dialogId
+  pagesPdf(name, async () => (await import('./book-content.ts')).readEntry(day, title, text, regions()), 'Markdown')
+  $('#export-docx').onclick = async () => {
+    try {
+      const {paperFor} = await import('./pdf-pages.ts')
+      if (owner !== dialogId || !modal.open) return
+      download(name + '.docx', new Blob([word(paperFor(regions()) === 'a4' ? 'A4' : 'US Letter')], {type:wordType}))
+      modal.close()
+    } catch {
+      if (owner === dialogId) $('.export-error', modal).textContent = 'Couldn’t create the Word document. Try Markdown instead.'
+    }
+  }
+  $('#export-md').onclick = () => { saveMarkdown(); modal.close() }
+}
+
 export function journalMenu(title: string, days: readonly JournalDay[], author: string, saveText: () => void,
     month: (date: string) => string, day: (date: string) => string) {
   popup('Export journal', `<p class="export-title">${esc(title)}</p>
     <div class="menu-list">
-      <button type="button" id="export-txt" class="menu-btn" autofocus>${icon('file-down')}Text (.txt)</button>
+      ${pdfChoice}
+      <button type="button" id="export-txt" class="menu-btn">${icon('file-down')}Text (.txt)</button>
       ${bookChoices()}
     </div>
-    <p class="hint">Wordhoard can import the text file again. The book and e-book have a chapter for each month.</p>`)
+    <p class="hint">Choose PDF to read, print or send these days. To import them into Wordhoard again, choose Text. The typeset book and e-book have a chapter for each month.</p>
+    <p class="export-error" role="alert"></p>`)
   $('#export-txt').onclick = () => { saveText(); modal.close() }
   const source: Source = {title, author, script:false, id:'journal/' + title, async book() {
     return (await import('./book-content.ts')).readJournal(title, days.map(d => ({
       month:month(d.date), heading:day(d.date) + (d.title ? ' · ' + d.title : ''), text:d.text,
     })), regions())
   }, texts:() => days.map(d => d.text)}
+  pagesPdf(title, source.book, 'Text')
   for (const format of ['pdf', 'epub'] as const) $('#export-' + format).onclick = () => void bookForm(format, source)
 }

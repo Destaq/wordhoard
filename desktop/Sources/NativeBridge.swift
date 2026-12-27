@@ -10,11 +10,29 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private lazy var spelling = Spelling { [weak self] in self?.send($0) }
     var leaving = false
     var editorReady = false
+    #if STORE
+    var journals: () -> [String: Any] = { [:] }
+    var showJournal: () -> Void = {}
+    var openJournal: (String?) -> Void = { _ in }
+    #else
     var updater: Updater? {
         didSet { updater?.changed = { [weak self] in self?.send(["kind": "updates"]) } }
     }
+    #endif
     // Only in a build with iCloud.
     var sync: SyncRunner?
+    var syncPage: SyncRunner.Page {
+        .init(merge: { [weak self] in await self?.merge() }, send: { [weak self] in self?.send($0) })
+    }
+    #if STORE
+    // For the journal whose page is about to load.
+    var nextSync: SyncRunner?
+    func pageLoaded() {
+        guard let nextSync else { return }
+        sync = nextSync
+        self.nextSync = nil
+    }
+    #endif
     private var pendingToday = false
     lazy var reminders = Reminders(scheduleChanged: { [weak self] in
         self?.send(["kind": "reminders"])
@@ -79,8 +97,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     // WKWebView ignores window.print(), so the page asks the app instead.
     private func printPage() {
-        guard let view, let window = view.window, window.attachedSheet == nil,
-              let info = NSPrintInfo.shared.copy() as? NSPrintInfo else { return }
+        guard let window = view?.window, window.attachedSheet == nil, let job = printJob() else { return }
+        job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    func printJob() -> NSPrintOperation? {
+        guard let view, let info = NSPrintInfo.shared.copy() as? NSPrintInfo else { return nil }
         info.topMargin = 72
         info.bottomMargin = 72
         info.leftMargin = 72
@@ -89,7 +111,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         let job = view.printOperation(with: info)
         // WebKit lays out nothing until its print view has a size.
         job.view?.frame = NSRect(origin: .zero, size: info.paperSize)
-        job.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+        return job
     }
 
     func cancelDictation() {
@@ -150,7 +172,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             result["lock"] = privacy.enabled
             result["delay"] = privacy.delay
             result["dictation"] = Dictation.supported
+            #if STORE
+            result["journal"] = journals()
+            #else
             result["update"] = updater?.values
+            #endif
             result["quotes"] = Quotes.shared.settings
             replyHandler(result, nil)
         }
@@ -158,6 +184,10 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         switch request {
         case .lock, .reminders, .start, .print, .updates, .checkUpdates, .installUpdate, .sync:
             guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
+        #if STORE
+        case .showJournal, .openJournal:
+            guard !privacy.isCovered else { return replyHandler(nil, "Unlock Wordhoard first.") }
+        #endif
         default: break
         }
         switch request {
@@ -176,6 +206,17 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 if action == "showCopy", let copy = await sync.copy() { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
                 replyHandler(await sync.perform(action, choice), nil)
             }
+        #if STORE
+        // The App Store updates this app.
+        case .updates, .checkUpdates, .installUpdate:
+            replyHandler(nil, "Invalid Wordhoard request.")
+        case .showJournal:
+            showJournal()
+            replyHandler(true, nil)
+        case .openJournal(let key):
+            openJournal(key)
+            replyHandler(true, nil)
+        #else
         case .updates(let on):
             updater?.automatic = on
             Task { settings(await reminders.settings()) }
@@ -185,6 +226,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         case .installUpdate:
             replyHandler(true, nil)
             updater?.restart()
+        #endif
         case .print:
             printPage()
             replyHandler(true, nil)

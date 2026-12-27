@@ -6,7 +6,7 @@ import type { Manuscript } from '../src/docx.ts'
 
 for (const name of ['FormData', 'localStorage'] as const) Object.defineProperty(globalThis, name, {value:window[name], configurable:true})
 document.body.innerHTML = '<dialog id="modal"></dialog><p id="toast"></p><p id="status"></p>'
-const {$, modal} = await import('../src/ui.ts'), {exportJournal, exportMenu} = await import('../src/submission.ts')
+const {$, modal} = await import('../src/ui.ts'), {exportEntry, exportJournal, exportMenu} = await import('../src/submission.ts')
 
 test('the Export window saves typeset PDFs and e-books', async t => {
   const saved: {name: string, file: Blob}[] = [], fetched: string[] = []
@@ -86,4 +86,57 @@ test('the Export window saves typeset PDFs and e-books', async t => {
   submit()
   await until(() => saved.length === 5)
   assert.match(readPdf(await last()).pages.at(-1)!.text, /December 2026[^]*Tuesday · Rain[^]*Wet\./)
+
+  // PDF comes first in the journal's window too, and one click saves it.
+  const month = () => exportJournal('Journal, December 2026', [{date:'2026-12-01', title:'Rain', text:'Wet.'}, {date:'2026-12-02', text:'Dry.'}],
+    () => {}, () => 'December 2026', day => day.endsWith('1') ? 'Tuesday' : 'Wednesday')
+  month()
+  assert.deepEqual([...document.querySelectorAll('.menu-list button')].map(b => b.textContent), ['PDF (.pdf)', 'Text (.txt)', 'Typeset book (.pdf)', 'E-book (.epub)'])
+  assert.equal(document.activeElement?.id, 'export-pages')
+  assert.match($('.hint').textContent, /^Choose PDF to read, print or send these days\. To import them into Wordhoard again, choose Text\./)
+  $('#export-pages').click()
+  await until(() => saved.length === 6)
+  assert.equal(saved[5]!.name, 'Journal, December 2026.pdf')
+  const plain = readPdf(await last()).pages
+  assert.deepEqual(plain.map(p => p.lines.map(l => l.text)), [['December 2026', 'Tuesday · Rain', 'Wet.', 'Wednesday', 'Dry.']])
+  assert.deepEqual([plain[0]!.width, plain[0]!.height], [612, 792])
+
+  // An entry is ready with one click as well, under its date.
+  const entry = {date:'2026-12-26', title:'Low tide', text:'The boats *turned*.[^a]\n\n[^a]: Twice.'}
+  let markdown = 0
+  const open = () => exportEntry(entry, 'Saturday, December 26th, 2026', () => { markdown++ })
+  open()
+  assert.equal($('#modal-heading').textContent, 'Export entry')
+  assert.deepEqual([...document.querySelectorAll('.menu-list button')].map(b => b.textContent), ['PDF (.pdf)', 'Word (.docx)', 'Markdown (.md)'])
+  assert.equal(document.activeElement?.id, 'export-pages')
+  assert.ok(!document.querySelector('#modal :is(input,select,form)'))
+  assert.equal($('.hint').textContent, 'Choose PDF to read, print or send the entry, or Word to edit it in another app. To import it into Wordhoard again, choose Markdown.')
+  $('#export-pages').click()
+  // A second click while it works doesn't save a second file.
+  $('#export-pages').click()
+  await until(() => saved.length > 6)
+  await new Promise(done => setTimeout(done, 100))
+  assert.equal(saved.length, 7)
+  assert.equal(saved[6]!.name, 'Journal 2026-12-26.pdf')
+  assert.equal(modal.open, false)
+  assert.deepEqual(readPdf(await last()).pages.map(p => p.lines.map(l => l.text)),
+    [['Saturday, December 26th, 2026', 'Low tide', 'The boats turned.1', 'Notes', 'Twice.', '1.']])
+  open()
+  $('#export-docx').click()
+  await until(() => saved.length === 8)
+  assert.equal(saved[7]!.name, 'Journal 2026-12-26.docx')
+  assert.ok(readZip(await last()).files.get('word/document.xml')!.includes('Low tide'))
+  open()
+  $('#export-md').click()
+  assert.deepEqual([markdown, modal.open], [1, false])
+
+  // Closing the window before the file is ready cancels it.
+  open()
+  $('#export-pages').click()
+  modal.close()
+  await new Promise(done => setTimeout(done, 300))
+  assert.equal(saved.length, 8)
+  exportEntry({date:'2026-12-25', text:' \n'}, 'Friday', () => {})
+  assert.match(modal.textContent, /nothing written on this day yet/)
+  assert.ok(!document.querySelector('#modal .menu-list'))
 })

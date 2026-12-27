@@ -2,6 +2,16 @@ import AppKit
 
 // The text under the version number in About Wordhoard.
 enum About {
+    #if STORE
+    // Nothing here leads to the download, which updates itself.
+    static let links = [
+        ("Website", "https://wordhoard.simonilincev.com"),
+        ("Guide", "https://wordhoard.simonilincev.com/guide"),
+        ("Privacy", "https://wordhoard.simonilincev.com/privacy"),
+        ("Support", "https://wordhoard.simonilincev.com/support"),
+        ("Email", "mailto:support@simonilincev.com"),
+    ]
+    #else
     static let links = [
         ("Website", "https://wordhoard.simonilincev.com"),
         ("Guide", "https://wordhoard.simonilincev.com/guide"),
@@ -9,6 +19,7 @@ enum About {
         ("Source Code", "https://github.com/Destaq/wordhoard"),
         ("Email Support", "mailto:support@simonilincev.com"),
     ]
+    #endif
 
     static var credits: NSAttributedString {
         let center = NSMutableParagraphStyle()

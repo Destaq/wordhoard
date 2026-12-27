@@ -6,6 +6,7 @@ import {
   iso, countWords, plainWords, dailyCount, hasEntry, journalGrowth, manuscriptGrowth, dateOf, daysInMonth, monthShift, monthTitle, calendarLabel,
   shift, fullDate, duration, number, plural, pad, metGoal, streaks
 } from './journal.ts'
+import { focusControl } from './host.ts'
 import { loading as loadingScreen } from './loading.ts'
 import { chapterTitle, formatNames, unitOf, unitTitle } from './scenes.ts'
 import { bodyText } from './prose.ts'
@@ -34,6 +35,7 @@ import {bindDensity, densityChart} from './density-view.ts'
 import {craftReport, entryEchoes} from './craftstats-view.ts'
 import {castList, editChanges, editName, type SaveCast} from './cast-view.ts'
 import {showValue, valueHint} from './chart-values.ts'
+import {bindPace, type Pace} from './pace-view.ts'
 
 const senses = { Sight: SENSORY_SIGHT, Sound: SENSORY_SOUND, Touch: SENSORY_TOUCH, Taste: SENSORY_TASTE, Smell: SENSORY_SMELL }
 const pronouns = { 'I': PRONOUNS.firstSingular, 'We': PRONOUNS.firstPlural, 'You': PRONOUNS.secondPerson, 'He': PRONOUNS.thirdMasculine, 'She': PRONOUNS.thirdFeminine, 'It': PRONOUNS.thirdNeuter, 'They': PRONOUNS.thirdPlural }
@@ -475,8 +477,8 @@ const arrow = (type: string, label: string, disabled=false) =>
 
 // The grid and overlay share a coordinate system, even as the chart resizes.
 // The month has a native button per day underneath, so each value is accessible.
-interface ChartGap {from: number, to: number, label: string}
-function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=[]}: {label: string, ticks: string[], monthly?: boolean, gaps?: ChartGap[]}) {
+interface ChartGap {from: number, to: number, start: number, end: number, label: string}
+function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=[]}: {label: string, ticks: string[], monthly?: boolean, gaps?: (ChartGap & {times: string})[]}) {
   const first=pairs[0], last=pairs.at(-1)
   if (!first || !last) return ''
   const max = pairs.reduce((max,[,y])=>Math.max(max,y),1)
@@ -489,16 +491,10 @@ function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=
     `<circle cx="${x}" cy="${y}" r="3.5" fill="var(--accent)"/>` : '').join('') : ''
   const axes = [0,71,142].map(d=>`<path d="M0 ${149-d}H800" fill="none" stroke="var(--line)" stroke-dasharray="${d?'3 4':'0'}"/>`).join('')
   const percent = (x: number)=>+((x-start)*100/span).toFixed(2)
-  // Hide a label that would run into the previous one or the end times. A
-  // phone shows only the first.
-  let edge = 14, unlabelled = false
-  const breaks = gaps.map(({from,to,label})=>{
-    const at=percent((from+to)/2), room=at-edge>=0 && at<=86
-    if (room) edge=at+14
-    else unlabelled=true
-    return `<span class="ins-gap" style="left:${percent(from)}%;width:${(percent(to)-percent(from)).toFixed(2)}%" title="${label}">${room?`<small>${label}</small>`:''}</span>`
-  }).join('')
-  return `<figure class="ins-chart" role="img" aria-label="${esc(label)}">
+  // bindPace measures these labels and shows the ones with room.
+  const breaks = gaps.map(({from,to,label,times})=>
+    `<span class="ins-gap" style="left:${percent(from)}%;width:${(percent(to)-percent(from)).toFixed(2)}%"><small><span class="ins-long">${label.replace(/ break$/,'<i> break</i>')}</span><span class="ins-times">${times}</span></small></span>`).join('')
+  return `<figure class="ins-chart${monthly?'':' ins-pace'}" role="img" aria-label="${esc(label)}">
     <div class="ins-plot">
       <svg viewBox="0 0 800 150" preserveAspectRatio="none" aria-hidden="true">
         ${axes}
@@ -508,7 +504,7 @@ function lineChart(pairs: [number,number][], {label, ticks, monthly=false, gaps=
       </svg>${breaks}
       <span class="ins-peak">${number(ceiling)}</span>
     </div>
-    <figcaption class="${monthly?'ins-days':''}">${monthly?ticks.join(''):ticks.map(t=>`<span>${t}</span>`).join('')}</figcaption></figure>${unlabelled || gaps.length>1?valueHint('Tap a gap for its length.'):''}`
+    <figcaption class="${monthly?'ins-days':''}">${monthly?ticks.join(''):ticks.map(t=>`<span>${t}</span>`).join('')}</figcaption></figure>`
 }
 
 function distribution(rows: Frequency[], unit = '', examples?: Map<string, string[]>) {
@@ -625,31 +621,50 @@ function habit(state: InsightsState) {
 // A long pause gets a narrow strip of fixed width, so the hours between two
 // sessions don't squeeze the writing itself into the edges of the chart.
 const longPause=20*60000
+// A length stands beside two times without seconds, so it leaves them out too.
+const minute=(ms: number)=>Math.floor(ms/60000)*60000
 export function shortenPauses(samples: TimelinePoint[]) {
   const pauses=samples.map(([t],i)=>t-(samples[i-1]?.[0] ?? t))
   const writing=pauses.reduce((sum,ms)=>sum+(ms>longPause?0:ms),0), long=pauses.filter(ms=>ms>longPause)
   const width=Math.max(writing,60000)*Math.min(.05,.3/Math.max(1,long.length)), gaps: ChartGap[]=[]
   let at=0
-  const points=samples.map<[number,number]>(([,words],i)=>{
+  const points=samples.map<[number,number]>(([t,words],i)=>{
     const ms=pauses[i] ?? 0, from=at
     at+=ms>longPause?width:ms
-    if (ms>longPause) gaps.push({from,to:at,label:duration(ms)+' break'})
+    if (ms>longPause) gaps.push({from,to:at,start:t-ms,end:t,label:duration(minute(t)-minute(t-ms))+' break'})
     return [at,words]
   })
   return {points,gaps}
 }
 
+// Name the offset from UTC on a day when the clocks changed.
+function dayClock(samples: TimelinePoint[]) {
+  const offset=(ms: number)=>new Date(ms).getTimezoneOffset()
+  const changed=offset(samples[0]?.[0] ?? 0)!==offset(samples.at(-1)?.[0] ?? 0)
+  return (ms: number)=>clock(ms)+(changed?utcOffset(offset(ms)):'')
+}
+
 function paceChart(samples: TimelinePoint[]) {
   const first=samples[0], last=samples.at(-1)
   if (!first || !last || samples.length<2) return ''
-  const from=new Date(first[0]).getTimezoneOffset(), to=new Date(last[0]).getTimezoneOffset()
-  const start=clock(first[0])+(from===to?'':utcOffset(from))
-  const end=clock(last[0])+(from===to?'':utcOffset(to))
-  const {points,gaps}=shortenPauses(samples)
-  return lineChart(points,{gaps,
-    label:`Word count from ${start} until ${end}${gaps.length?', with '+plural(gaps.length,'long break')+' shortened':''}. Started at ${first[1]} and finished at ${plural(last[1],'word')}.`,
+  const time=dayClock(samples), {points,gaps}=shortenPauses(samples)
+  const start=time(first[0]), end=time(last[0])
+  const breaks=gaps.map(gap=>({...gap,times:time(gap.start)+' to '+time(gap.end)}))
+  const list=breaks.map(({times,label})=>times+', '+label.replace(/ break$/,'')).join('; ')
+  return lineChart(points,{gaps:breaks,
+    label:`Word count from ${start} until ${end}${gaps.length?', with '+plural(gaps.length,'long break')+' shortened':''}. Started at ${first[1]} and finished at ${plural(last[1],'word')}.${list?` ${breaks.length===1?'Break':'Breaks'}: ${list}.`:''}`,
     ticks:[start,end]
-  })
+  })+valueHint('Touch the chart to see times and word counts.')
+}
+
+export function paceReading(samples: TimelinePoint[]): Pace {
+  const time=dayClock(samples), {points,gaps}=shortenPauses(samples), span=points.at(-1)?.[0] || 1
+  return {points:points.map(([x])=>x/span),
+    breaks:gaps.map(({from,to,start,end,label})=>({from:from/span,to:to/span,ms:end-start,text:`${time(start)} to ${time(end)}, ${label}`})),
+    text:i=>{
+      const [ms,words]=samples[i] ?? [0,0]
+      return time(ms)+', '+plural(words,'word')
+    }}
 }
 
 function sittings(e: Entry) {
@@ -676,7 +691,7 @@ function daily(state: InsightsState) {
       ${arrow('next','Next day',day===today)}</div>${day===today?'':action('now','Today')}</div>`
   if (!e || !journal && !hasEntry(e)) return controls + empty('No writing recorded for this day. '+(day===today?action('write','Write today'):action('habit','Browse the month')))
   const row={count,met,e}
-  const chart=paceChart(timelineSamples(e))
+  const samples=timelineSamples(e), chart=paceChart(samples)
   const stats: [string,string][]=[['Words toward goal',number(row.count)]], details: string[]=[]
   if (e.activeMs>0) stats.push(['Active time',duration(e.activeMs)])
   if (e.activeMs>=60000) {
@@ -684,7 +699,9 @@ function daily(state: InsightsState) {
     details.push('Pace counts only active writing time.')
   }
   if (e.startedAt!=null) {
-    details.unshift('First edit at '+clock(e.startedAt)+'.')
+    // The chart begins with this time, unless the first edits didn't change the count.
+    const start=clock(e.startedAt)
+    if (!chart || clock(samples[0]?.[0] ?? 0)!==start) details.unshift('First edit at '+start+'.')
     if (e.breaks!=null) {
       stats.push(['Breaks',number(e.breaks)])
       details.push('Pauses of three minutes or more count as breaks.')
@@ -1148,6 +1165,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
         if (view.isConnected && view.contains(loading)) view.innerHTML=habit(state)+note('Couldn’t read writing times. Reopen Habit to try again.')
       })
     } else view.innerHTML=views[state.tab](state)
+    if (state.tab==='daily') bindPace(view,paceReading(timelineSamples(entries.get(state.day))))
     const project=projects.get(state.source)
     if (state.tab==='book' && project) fillBook(find('.book-report'),project,state.today,loader.book(project),saveTarget,{esc,note,decimal,fold})
     if (state.tab==='overview') fillOverview()
@@ -1163,7 +1181,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
     if (focus) {
       const control=el.querySelector<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(focus)
       const target=control && !control.disabled?control:el.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
-      target?.focus({preventScroll:true})
+      focusControl(target,{preventScroll:true})
       if (target && target.getBoundingClientRect().top<0) target.scrollIntoView({block:'center'})
     }
   }

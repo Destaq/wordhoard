@@ -196,7 +196,16 @@ test('a former Bear holder sees Rowan once even if a recount precedes the celebr
   await save(0)
   t.mock.timers.tick(1500)
   assert.ok(!document.querySelector('.earned-card'))
+  // On an iPhone it waits until Settings is closed.
+  const {host}=await import('../src/host.ts'), platform=host.platform
+  document.body.insertAdjacentHTML('beforeend','<main class="settings"></main>')
+  host.platform='ios'
   t.mock.timers.tick(1000)
+  t.mock.timers.tick(2500)
+  assert.ok(!document.querySelector('.earned-card'))
+  document.querySelector('main.settings')?.remove()
+  t.mock.timers.tick(2500)
+  host.platform=platform
   const card=document.querySelector('.earned-card')
   assert.equal(card?.querySelector('h2')?.textContent,'Rowan')
   assert.deepEqual(JSON.parse(localStorage.getItem(key)??'[]').sort(),[...saved,'rowan'].sort())

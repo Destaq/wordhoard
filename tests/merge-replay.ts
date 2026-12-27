@@ -6,6 +6,13 @@ import {placedWords, type Places} from '../src/parts.ts'
 import {randomSource} from './credit-seeds.ts'
 import {Cloud, Device, Oracle, type Controls, type Fault} from './merge-devices.ts'
 import type {Chapter, Entry} from '../src/types.ts'
+import {env} from 'node:process'
+
+// The code of an earlier version, from a checkout of it with node_modules. Then
+// every second device hasn't been updated yet:
+//   MERGE_OLD=/full/path/to/it MERGE_RUNS=10000 node --test tests/merge-random.test.ts
+const {Device: Old} = (env.MERGE_OLD ? await import('file://' + env.MERGE_OLD + '/tests/merge-devices.ts') : {Device}) as {Device: typeof Device}
+const isOld = (seed: number, i: number) => (seed >> 2) % 2 === i % 2
 
 const actions = ['type', 'type', 'type', 'append', 'append', 'edit', 'edit', 'insert', 'cut', 'cut', 'paste', 'paste', 'paste', 'remove', 'erase', 'move',
   'split', 'join', 'addChapter', 'deleteChapter', 'reorder', 'rename', 'addBook', 'choose', 'choose', 'midnight', 'late', 'late', 'wake', 'wake', 'closedPage', 'back', 'back', 'back', 'back',
@@ -22,6 +29,16 @@ export function trace(seed: number, devices: number, length: number): Step[] {
     if (random() % 100 < 40) who = random() % devices
     return [who, actions[random() % actions.length] ?? 'sync', random() % 1000, random() % 1000, random() % 1000]
   })
+}
+// Lines that Markdown reads in different ways, some of them only since 1.2.
+export const looks: ((words: string) => string)[] = [String, s => `\t*"${s},"* she said`, s => `\t**${s}**`, s => `\t*${s}* (`, s => `\t==${s}==`, s => `\t‚${s}‘`, s => `\t(${s})`,
+  s => `[${s}](wordhoard:manuscript/0b5f7a3e-1111-4222-8333-abcdefabcdef)`, s => `@December 31, 2026 ${s}`, s => `\t~~${s}~~`, s => `# ${s}`, s => `\t"${s}`, s => `***\n${s}`,
+  s => `\t– ${s}`, s => `| ${s} |`, s => `- ${s}`, s => `[^${s}]: note`, s => `    ${s}`, s => `${s}  `, s => `\t…${s}\t`]
+// Where Markdown would change the text, the app says so and does nothing.
+export function unlessRefused(change: () => void) {
+  try { change() } catch (error) {
+    if (!/^(Move the cursor to the start of another paragraph|Couldn’t join safely)/.test((error as Error).message)) throw error
+  }
 }
 const dayAt = (i: number) => new Date(Date.UTC(2026, 11, 25 + i)).toISOString().slice(0, 10)
 interface Line { start: number, end: number, next: number, text: string }
@@ -50,9 +67,12 @@ function seededIds<Result>(seed: number, run: () => Result): Result {
 
 export function replay(seed: number, count: number, steps: readonly Step[], controls: Controls = {}) {
   return seededIds(seed || 1, () => {
-    const oracle = new Oracle(), cloud = new Cloud(), devices = kinds.slice(0, count).map(kind => new Device(oracle, kind, controls))
+    const oracle = new Oracle(), cloud = new Cloud(), devices = kinds.slice(0, count).map((kind, i) => new (isOld(seed, i) ? Old : Device)(oracle, kind, controls))
     let day = 0, now = Date.UTC(2026, 11, 25, 8), closedTotals = new Map<string, number>()
-    const phrase = (n: number) => Array.from({length: n}, () => oracle.word()).join(' ')
+    const phrase = (n: number) => {
+      const words = Array.from({length: n}, () => oracle.word()).join(' ')
+      return seed % 4 ? (looks[oracle.serial % looks.length] ?? String)(words) : words
+    }
     for (const [who, action, a, b, c] of steps) {
       const device = devices[who % count]
       assert.ok(device)
@@ -120,10 +140,10 @@ export function replay(seed: number, count: number, steps: readonly Step[], cont
         case 'remove': if (line) device.edit(doc, line.start, line.next, '', 'deleteByCut'); break
         case 'split': {
           const at = linesIn(chapter?.text ?? '').slice(1)[b % 3]?.start
-          if (chapter && at !== undefined) device.split(chapter, at)
+          if (chapter && at !== undefined) unlessRefused(() => device.split(chapter, at))
           break
         }
-        case 'join': if (book) device.join(book, b % book.chapters.length); break
+        case 'join': if (book) unlessRefused(() => device.join(book, b % book.chapters.length)); break
         case 'addBook': if (books.length < 3) device.edit(device.addBook().chapters[0] ?? today, 0, 0, phrase(3)); break
         case 'addChapter':
           if (!book) break
@@ -184,8 +204,14 @@ export function replay(seed: number, count: number, steps: readonly Step[], cont
     const check = (when: string) => {
       const [first] = devices
       assert.ok(first)
-      const state = first.state(), text = first.text(), {words, claims} = first.addressed()
-      for (const device of devices.slice(1)) assert.deepEqual(device.state(), state, when + ': devices differ')
+      // The count of an open day is never sent. Until it closes, an earlier version
+      // may count the address in a line that only it reads as code.
+      const state = (device: Device) => {
+        const {docs, days} = device.state()
+        return {docs, days: env.MERGE_OLD ? days.map(day => day[5] ? day : day.with(1, 0)) : days}
+      }
+      const text = first.text(), {words, claims} = first.addressed()
+      for (const device of devices.slice(1)) assert.deepEqual(state(device), state(first), when + ': devices differ')
       const written = new Set(text.match(/w\d+/g))
       for (const [word, good] of oracle.good) if (good) assert.ok(written.has(word), `${when}: lost ${word}`)
       for (const [claim, n] of claims) assert.equal(n, 1, `${when}: ${claim} counted twice`)

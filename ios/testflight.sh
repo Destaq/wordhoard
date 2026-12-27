@@ -6,19 +6,20 @@
 #   ios/testflight.sh check                look inside the .ipa, its iCloud settings included
 #   ios/testflight.sh validate             ask App Store Connect whether it would take the
 #                                          build. Needs the app record
-#   ios/testflight.sh upload "1.0 (1)"     send it to TestFlight. The version and build
+#   ios/testflight.sh upload "1.2 (5)"     send it to TestFlight. The version and build
 #                                          number have to be typed, so it can't happen by accident
 #
 # Signs with the Apple ID in Xcode (Settings, Accounts), team 74XZC9N7BV, and
 # lets Xcode register the App ID and make the profiles. App Store Connect takes
 # each build number once: raise CURRENT_PROJECT_VERSION in the project first.
 # ExportOptions.plist allows internal testers only. Such a build can't go to
-# outside testers or to the App Store.
+# outside testers or to the App Store. For one that can, put STORE=1 in front of
+# every step. It has a file of its own.
 #
 # TestFlight builds always use iCloud's Production environment. The zone below
-# decides where the writing goes. "Trial" is for invented writing, and "Writing"
-# for the real journal. Change it only when Simon has said yes to his real
-# journal. An app that comes from the other zone asks before it connects.
+# decides where the writing goes. "Writing" is for real journals. Up to build 2
+# it was "Trial", for invented writing. An app that comes from the other zone
+# asks before it connects.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -35,10 +36,10 @@ build=$(setting CURRENT_PROJECT_VERSION)
 id=com.simonilincev.wordhoard
 team=74XZC9N7BV
 environment=Production
-zone=Trial
+zone=Writing
 container=iCloud.com.simonilincev.wordhoard
 out="$PWD/ios/build/testflight.noindex" # Spotlight skips this folder.
-name="Wordhoard-$version-$build"
+name="Wordhoard-$version-$build${STORE:+-store}"
 archive="$out/$name.xcarchive"
 exported="$out/$name"
 ipa="$exported/Wordhoard.ipa"
@@ -65,6 +66,7 @@ send() {
     local options="$out/options.plist" folder="$1"
     shift
     cp ios/ExportOptions.plist "$options"
+    [[ -z "${STORE:-}" ]] || plutil -replace testFlightInternalTestingOnly -bool NO "$options"
     while [[ $# -gt 1 ]]; do plutil -replace "$1" -string "$2" "$options"; shift 2; done
     rm -rf "$folder"
     xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" \
@@ -105,6 +107,20 @@ LIST
     cmp -s ios/PrivacyInfo.xcprivacy "$app/PrivacyInfo.xcprivacy" || plutil -lint -s "$app/PrivacyInfo.xcprivacy" &&
         [[ "$(plutil -convert json -o - "$app/PrivacyInfo.xcprivacy")" == "$(plutil -convert json -o - ios/PrivacyInfo.xcprivacy)" ]] &&
         ok "privacy manifest" || no "the privacy manifest is missing or different"
+    # Apple wants a reason for each of these. The upload doesn't always say so.
+    { nm -um "$app/Wordhoard"; strings - "$app/Wordhoard"; } >"$work/names" 2>/dev/null
+    got=""
+    while read -r category names; do
+        grep -qE "(^|[ ])($names)( |$)" "$work/names" || continue
+        grep -q "NSPrivacyAccessedAPICategory$category<" ios/PrivacyInfo.xcprivacy || got+=" $category"
+    done <<'LIST'
+ActiveKeyboards activeInputModes
+UserDefaults standardUserDefaults|_OBJC_CLASS_\$_NSUserDefaults
+SystemBootTime systemUptime|_mach_absolute_time
+DiskSpace _f?statv?fs|volumeAvailableCapacity.*|systemFreeSize
+FileTimestamp NSURLContentModificationDateKey|NSURLCreationDateKey|fileModificationDate|_f?stat
+LIST
+    [[ -z "$got" ]] && ok "a reason for each API that needs one" || no "the privacy manifest gives no reason for:$got"
     got=$(lipo -archs "$app/Wordhoard")
     [[ "$got" == arm64 ]] && ok "architecture $got" || no "architectures: $got"
 
@@ -177,5 +193,5 @@ case "${1:-}" in
         check
         send "$out/upload" destination upload
         echo "Uploaded Wordhoard $version ($build). App Store Connect emails when it's ready, usually after 5 to 30 minutes." ;;
-    *) sed -n '2,23s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,24s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

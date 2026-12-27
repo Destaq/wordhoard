@@ -85,7 +85,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
   const old:Project={...book,revision:1,chapters:[{...chapter,text:'Old version'}]}
   const books=new Map([[book.id,book]]), days=new Map([[day.date,day]])
   const state={
-    journalId, rejected:0, reject:false, offline:startup==='retry', loseReply:false, pause:Promise.resolve(), backupWarning:'', readOnly:false, damagedDraft:false,
+    journalId, rejected:0, reject:false, offline:startup==='retry', loseReply:false, pause:Promise.resolve(), backupWarning:'', readOnly:false, newer:false, damagedDraft:false,
     settingsPause:Promise.resolve(), draftPause:Promise.resolve(), goal:750, failGoal:false, interruptAt:0, concurrentText:'',
     badgePause:Promise.resolve(), badgeOffline:false, earned:{} as Record<string,string>,
     storageFull:false, rejectImport:false, commit:undefined as (()=>void)|undefined, lateCommitted:false,
@@ -108,7 +108,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
   const main=Object.assign(new Control(),{append})
   const document=Object.assign(doc,{
     documentElement:new Control(),body:new Control(),fonts:{ready:Promise.resolve()},
-    createElement:()=>Object.assign(new Control(),{append}),createDocumentFragment:()=>({append(){}}),getSelection:()=>null,
+    createElement:()=>Object.assign(new Control(),{append,content:new Control()}),createDocumentFragment:()=>({append(){}}),getSelection:()=>null,
     querySelector(selector:string){
       if(selector==='[data-action="reopen"]' && !main.innerHTML.includes('data-action="reopen"'))return null
       if(selector==='#mast')return mast
@@ -116,7 +116,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
       if(selector==='#toast')return toast
       if(selector==='#tool-prompt-list')return prompts
       if(selector==='#source')return source
-      if(selector==='#export-txt')return textChoice
+      if(selector==='#export-txt' || selector==='#export-md')return textChoice
       return selector==='#results'?results:selector==='#goal'?goal:selector==='#change-status'?status:selector==='#file'?file:selector==='#import-result'?progress:selector==='#main'?main:selector==='#modal'?modal:selector==='#title'?title:
         selector==='#editor'?(editor.id?editor:null):new Control()
     },
@@ -191,6 +191,7 @@ async function writer(t:TestContext,startup?:'link'|'retry'|'replacement'){
         return Response.json({goal,entry:days.get(date)??null})
       }
       if(init.method==='PUT'){
+        if(state.newer)return Response.json({error:'A newer Wordhoard has changed this journal, so this version can’t save in it. Update Wordhoard, then open it again.'},{status:500})
         if(state.readOnly)return Response.json({error:'journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard.'},{status:500})
         if(state.reject){state.rejected++;return Response.json({error:'Rejected'}, {status:400})}
         state.writes.push(String(init.body))
@@ -1925,6 +1926,18 @@ test('journal and monthly text exports read another tab’s edits without changi
   }
 })
 
+test('a day with only a title is in the exported journal',async t=>{
+  const w=await writer(t)
+  await w.click('settings')
+  const date=shift(w.day.date,-1)
+  w.days.set(date,{...blankEntry(date),title:'Too tired to write',revision:1})
+  w.days.set(shift(date,-1),{...blankEntry(shift(date,-1)),revision:1})
+  await w.click('all-text')
+  textChoice.onclick()
+  const days=parseFile('journal.txt',await w.state.backup?.text()??'')
+  assert.deepEqual(days.map(d=>[d.date,d.title,d.text]),[[date,'Too tired to write',''],[w.day.date,undefined,w.day.text]])
+})
+
 test('a hidden NUL from an old paste never stops an export from being imported again',async t=>{
   const w=await writer(t)
   w.days.set(w.day.date,{...w.day,revision:2,text:'pasted\0words'})
@@ -1942,9 +1955,11 @@ test('a hidden NUL from an old paste never stops an export from being imported a
 test('a day downloaded as Markdown keeps the title the writer gave it',async t=>{
   const w=await writer(t)
   await w.click('export-one')
+  textChoice.onclick()
   assert.equal(await w.state.backup?.text(),'Private journal')
   w.days.set(w.day.date,{...w.day,title:'The funeral',revision:2})
   await w.click('export-one')
+  textChoice.onclick()
   assert.equal(await w.state.backup?.text(),'# The funeral\n\nPrivate journal')
 })
 
@@ -2262,6 +2277,15 @@ test('a read-only journal explains why the live save failed',async t=>{
   w.type(w.editor,' one')
   await w.click('save')
   assert.match(w.status.innerHTML,/journal.sqlite3 is read-only/)
+  assert.equal(w.store.dirty(),true)
+})
+
+test('a journal changed by a newer Wordhoard says to update',async t=>{
+  const w=await writer(t)
+  w.state.newer=true
+  w.type(w.editor,' one')
+  await w.click('save')
+  assert.match(w.status.innerHTML,/Update Wordhoard/)
   assert.equal(w.store.dirty(),true)
 })
 

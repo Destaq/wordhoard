@@ -98,6 +98,7 @@ struct SyncDevice: Sendable {
             try store.receive(page, after: store.state().token)
             _ = try store.sortInbox()
         case "sort": _ = try store.sortInbox()
+        case "count": try store.countWaiting()
         // A file for another device, and one from it.
         case "handoff":
             let (data, left) = try store.writeHandoff(writer: request["writer"] as! String)

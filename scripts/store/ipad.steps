@@ -1,0 +1,86 @@
+# The iPad's pictures, held sideways. See iphone.steps.
+== journal
+turn sideways
+sleep 2
+scroll -1800
+sleep 2
+picture journal
+== badges
+turn sideways
+sleep 2
+tap Badges
+sleep 5
+tap Earned
+sleep 2
+# This stops at another place now and then. Look at the picture: “Writing habits” belongs at the top,
+# with nothing cut off above or below. If it isn’t, ONLY=badges takes just this one again.
+place 90 Writing habits
+sleep 3
+picture badges
+== draft
+turn sideways
+sleep 2
+tap Library
+sleep 2
+tap Getting the Mail
+sleep 4
+tapat 1061 120
+sleep 4
+tapat 688 480
+sleep 3
+picture draft
+== novel
+turn sideways
+sleep 2
+tap Library
+sleep 1
+tapat 1172 60
+sleep 2
+type Hail
+return
+sleep 4
+# “Hail” just below the header, and no line cut in two at the bottom.
+scroll 88
+sleep 2
+picture novel
+tapat 939 62
+sleep 3
+picture outline
+tapat 269 70
+sleep 2
+tapat 1018 62
+sleep 10
+tap Cast
+sleep 2
+# “place” goes too far here, past the heading.
+place 70 Cast
+sleep 3
+scroll -130
+sleep 2
+# Down in the table, to chapters in which more of them are named. “Lena” belongs right under the names, and
+# “Cast” near the top. Look at the picture, and correct the last numbers if not.
+drag 900 440 -240
+sleep 2
+drag 900 440 -240
+sleep 2
+drag 900 440 -44
+sleep 2
+picture cast
+== paper
+turn sideways
+sleep 2
+# “Today”, above the novel, where the app opens again.
+tapat 290 62
+sleep 3
+tap Settings
+sleep 3
+choose Paper = Night
+sleep 2
+tap Wordhoard, go to today
+sleep 3
+== night
+turn sideways
+sleep 2
+scroll -1800
+sleep 2
+picture night

@@ -163,11 +163,16 @@ export function namesFor(language: string) {
   return {contents, notes}
 }
 
+// Addresses stay as they were typed, or they'd lead nowhere. While the text
+// around one is set, a rare letter stands for it, and for itself.
+const stand = 'ʘ', addresses = /(?:\b[a-z][a-z\d+]{0,20}:\/\/|\bwww\.)(?:[^\s\0<>"]|"(?=[\p{L}\p{N}&=]))*[^\s\0<>"'.,;:!?)\]}]|\b\w[\w.+'-]{0,63}@\w[\w-]{0,63}(?:\.\w[\w-]{0,63}(?<=\w))+|ʘ/giu
+
 // Set typewriter quotes, dashes and dots the way a book prints them. Changing
 // only the copy being exported leaves the writer's own text alone.
 export function typeset(parts: readonly string[], language: string) {
   if (!parts.length) return []
-  const text = parts.map(part => part.replaceAll('\0', '')).join('\0'), [open, close, openInner, closeInner] = quoteMarks(language)
+  const kept: string[] = []
+  const text = parts.map(part => part.replaceAll('\0', '')).join('\0').replace(addresses, address => { kept.push(address); return stand }), [open, close, openInner, closeInner] = quoteMarks(language)
   let double = false, single = false
   const beside = (at: number, step: number) => {
     let i = at + step
@@ -193,5 +198,6 @@ export function typeset(parts: readonly string[], language: string) {
     // Keep marks with their word, so none starts a line on its own.
     .replace(/(?<=«) | (?=[»!?;:](?:[\s\0”"]|$))/g, '\xa0')
     .replace(tight ? /(?<=(?:^|[\s\0(„])[ksvzouaiKSVZOUAIw]) (?=\S)/g : /(?!)/g, '\xa0')
+    .replaceAll(stand, () => kept.shift() ?? '')
     .split('\0')
 }

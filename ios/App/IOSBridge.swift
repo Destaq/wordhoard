@@ -12,6 +12,7 @@ final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
     // The page asks for the settings once it listens to the app.
     var ready: (() -> Void)?
     var sync: SyncRunner?
+    let spelling = Spelling()
 
     init(files: RecoveryFiles, reminders: Reminders, lock: FaceLock) {
         (self.files, self.reminders, self.lock) = (files, reminders, lock)
@@ -69,6 +70,10 @@ final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
                     settings(await reminders.settings())
                 } catch { reply(nil, error.localizedDescription) }
             }
+        case .spelling(let texts): Task { reply(await spelling.check(texts), nil) }
+        case .misspelling(let text, let range):
+            spelling.select(text, range)
+            reply(true, nil)
         case .sync(let action, let choice):
             guard let sync else { return reply(nil, "Not available on this device.") }
             guard !lock.isClosed || action == "status" else { return reply(nil, FaceLock.Problem.locked.localizedDescription) }

@@ -17,6 +17,13 @@ export const program = env.SYNC_DEVICE ?? fileURLToPath(new URL('../desktop/buil
 // Needs desktop/build.sh --test first, like tests/test_native_store.py.
 export const skip = !existsSync(program)
 
+// Some devices with an earlier version, from a checkout of it with node_modules
+// and its own desktop/build.sh --test. By default the Mac is the old one:
+//   SYNC_OLD=/full/path/to/it SYNC_OLD_ON=iphone,ipad SYNC_RUNS=100 node --test tests/sync-store-random.test.ts
+export const older = env.SYNC_OLD
+export const { mergePage: olderPage } = (older ? await import('file://' + older + '/tests/sync-page.ts') : { mergePage }) as { mergePage: typeof mergePage }
+const isOlder = (kind: DeviceKind) => !!older && (env.SYNC_OLD_ON ?? 'mac').split(',').includes(kind)
+
 /** A journal as it is now. Node 25 doesn't copy a folder's permissions, and the app opens only a private one. */
 export function copyHome(from: string, to: string) {
   cpSync(from, to, { recursive: true })
@@ -81,6 +88,7 @@ export class SyncDevice {
   readonly writer = crypto.randomUUID()
   // The program and what comes after the journal's folder. tests/icloud-trial.ts has its own.
   program = program
+  combines = mergePage
   args: string[]
   zone: string
   now: number
@@ -88,6 +96,10 @@ export class SyncDevice {
     this.folder = folder
     this.name = name
     this.kind = kind
+    if (older && isOlder(kind)) {
+      this.program = join(older, 'desktop/build/tests')
+      this.combines = olderPage
+    }
     this.home = join(folder, name)
     this.clock = join(folder, name + '.clock.json')
     this.args = ['--clock', this.clock, '--fake-cloud', join(folder, 'cloud'), '--device', name]
@@ -129,7 +141,7 @@ export class SyncDevice {
       this.merges++
       await this.onMerge?.()
       let answer: string
-      try { ({ answer } = await mergePage(this.send, this.kind, this.tamper)) }
+      try { ({ answer } = await this.combines(this.send, this.kind, this.tamper)) }
       catch (error) {
         if (!this.child) return
         throw error

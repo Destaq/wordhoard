@@ -235,18 +235,20 @@ export class Setter {
         if (part === '\n') { penalty(-never, false, look); continue }
         if (part === ' ' || part === '\t') { glue(look); continue }
         if (part === '\xa0' || part === '\u202f') { glue(look, true); continue }
+        // A hyphen at the end of a line would look like part of an address.
+        const whole = look.code || /:\/\/|\bwww\.|\w@\w/i.test(part)
         for (const word of this.divide(part)) {
           // A word drawn by the system has no smaller parts to break at.
           const too = this.measure(word.text, look) > limit
           if (word.join) penalty(word.join === 'dash' ? 20 : 0, false, look)
           else if (word.cjk) items.push({kind:'glue', width:0, stretch:look.size * .06, shrink:look.size * .01, look})
           const breaks: number[] = []
-          if (hyphenate && !look.code && !look.caps && !too && word.text.length > 4 && !/\p{L}[-‐–]|[-‐–]\p{L}/u.test(word.text))
+          if (hyphenate && !whole && !look.caps && !too && word.text.length > 4 && !/\p{L}[-‐–]|[-‐–]\p{L}/u.test(word.text))
             for (const m of word.text.matchAll(/(?<![\p{L}\p{M}\p{N}'’])\p{L}{5,}(?![\p{L}\p{M}\p{N}'’])/gu)) {
               if (!m.index && joined(index, -1) || m.index + m[0].length === part.length && joined(index, 1)) continue
               for (const at of this.hyphens(m[0])) breaks.push(m.index + at)
             }
-          const long = too && !look.code && /^[^\p{L}]*(\p{L}{5,})[^\p{L}\p{N}]*$/u.exec(word.text)
+          const long = too && !whole && /^[^\p{L}]*(\p{L}{5,})[^\p{L}\p{N}]*$/u.exec(word.text)
           const proper = new Set(long ? this.hyphens(long[1]!).map(at => at + word.text.indexOf(long[1]!)) : [])
           // Never split an emoji made of several, such as a family.
           if (too) for (const {index} of this.graphemes.segment(word.text)) if (index) breaks.push(index)

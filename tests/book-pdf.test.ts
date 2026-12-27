@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
 import { binary, load, readPdf } from './pdf-text.ts'
-import { plain, readBook, readJournal } from '../src/book-content.ts'
+import { plain, readBook, readEntry, readJournal } from '../src/book-content.ts'
 import { bookPdf } from '../src/book-pdf.ts'
 import type { Manuscript } from '../src/docx.ts'
 import { hyphenator, namesFor, typeset } from '../src/language.ts'
@@ -149,6 +149,83 @@ test('a journal has a chapter for each month and keeps each day’s notes', asyn
   assert.equal(journal.notes.length, 2)
   const all = readPdf((await bookPdf(journal, {size:'a5', load})).file).pages.map(p => p.text).join('\n')
   for (const part of ['Monday, November 30th, 2026', 'Snow.', 'First.', 'Second.']) assert.ok(all.includes(part), part)
+})
+
+const entry = async (title: string, text: string, size: SizeName = 'letter') =>
+  readPdf((await bookPdf(readEntry('Saturday, December 26th, 2026', title, text, 'en-US'), {plain:true, size, load})).file)
+
+test('an entry is on ordinary pages under its date and title', async () => {
+  const {pages, raw} = await entry('Part 2: Low tide', 'The harbour was quiet.')
+  assert.deepEqual(pages.map(p => p.lines.map(l => l.text)), [['Saturday, December 26th, 2026', 'Part 2: Low tide', 'The harbour was quiet.']])
+  assert.deepEqual([pages[0]!.width, pages[0]!.height], [612, 792])
+  assert.ok(pages[0]!.lines[0]!.y > 680, 'at the top of the page')
+  assert.match(raw, /\/PageLayout\/OneColumn/)
+  // Without a title of its own, the date is the title and isn't repeated.
+  assert.deepEqual((await entry('', 'Fog.', 'a4')).pages.map(p => [p.width, ...p.lines.map(l => l.text)]), [[595.28, 'Saturday, December 26th, 2026', 'Fog.']])
+
+  const long = (await entry('Low tide', prose(90))).pages, body = (page: typeof long[number]) => page.lines.filter(l => l.y > 80 && l.y < 700)
+  assert.ok(long.length > 5)
+  // Every page has the same margins, and later ones say which day they're from.
+  const lefts = long.map(p => Math.min(...body(p).map(l => l.x)))
+  assert.ok(lefts.every(x => Math.abs(x - lefts[0]!) < 1), lefts.join())
+  for (const [i, page] of long.entries()) {
+    assert.equal(page.lines.some(l => l.text === 'Saturday, December 26th, 2026 · Low tide'), i > 0)
+    assert.equal(page.lines.at(-1)!.text, String(i + 1))
+  }
+})
+
+test('nothing written is left out of an entry’s PDF', async () => {
+  const words = Array.from({length:6000}, (_, i) => 'word' + i), rest = 'The *quay*.[^a]\nA second line.\n\n| Boat | Paint |\n|---|--:|\n| Heron | blue |\n| Auk |\n\n' +
+    '- [x] rope\n  1. tar\n\n> Said nobody.\n\n```\n  knots = 4\n```\n\n![A sketch of the slip](https://example.org/a.png) <!-- typed --> <u>raw</u>\n\n' +
+    'https://example.org/' + 'tide'.repeat(80) + 'end\n\nLast words.\n\n[^a]: At *dawn*.\n[^b]: Never mentioned.'
+  const {pages} = await entry('Low tide', words.join(' ') + '\n\n' + rest)
+  const all = pages.map(p => p.lines.map(l => l.text).join('\n')).join('\n').replaceAll('\xad', '').replace(/-\n/g, ''), joined = all.replace(/\s+/g, '')
+  const seen = new Set(joined.match(/word\d+/g)), missing = words.filter(word => !joined.includes(word))
+  assert.ok(seen.size > 5900)
+  // A word at the foot of a page can go on after the number and running head.
+  assert.ok(missing.length < pages.length, missing.join())
+  for (const part of ['quay', 'A second line.', 'Boat', 'Paint', 'Heron', 'blue', 'Auk', 'rope', 'tar', 'Said nobody.', 'knots = 4', 'A sketch of the slip', 'typed', 'raw', 'Last words.', 'Notes', 'At dawn.', 'Never mentioned.'])
+    assert.ok(all.includes(part), part)
+  assert.ok(joined.includes('tide'.repeat(80) + 'end'))
+  // What the typeface lacks is drawn, and counted if even that fails.
+  const text = '日記 العربية עברית 한국어 🐑', drawn: string[] = [], day = readEntry('Saturday', '', text, 'en-US')
+  const draw = (text: string) => { drawn.push(text); return {width:200, left:0, bottom:0, columns:8, rows:1, ink:new Uint8Array(1)} }
+  assert.equal((await bookPdf(day, {plain:true, size:'a4', load, draw})).missing, 0)
+  assert.ok(['日', '🐑'].every(letter => drawn.join('').includes(letter)), drawn.join())
+  const without = await bookPdf(day, {plain:true, size:'a4', load})
+  assert.ok(without.missing > 0)
+  assert.match(readPdf(without.file).pages[0]!.text, /日記.*🐑/)
+})
+
+test('the PDF keeps every address as it was typed, and prints the title like the text', async () => {
+  const typed = [`http://a.org/new--plan/it's?q="z"&n=1...2`, `https://b.org/a'b--c`, 'www.c.org/one--two', 'mara--vane@d.org']
+  const text = `"See ${typed[0]} now," she said -- ${typed[2]}, ${typed[3]} and <${typed[1]}>. [Ivo's "plan"](http://e.org/a--b) isn't "it".`
+  const {pages, raw} = await entry(`Ivo's "new" boat`, text), all = pages.map(p => p.lines.map(l => l.text).join('')).join('')
+  for (const address of typed) assert.ok(all.includes(address), address + ' in ' + all)
+  for (const part of ['“See ', 'now,” she said — ', 'Ivo’s “plan” isn’t “it”.', 'Ivo’s “new” boat']) assert.ok(all.includes(part), part + ' in ' + all)
+  assert.match(raw, /\/URI\(http:\/\/e\.org\/a--b\)/)
+  assert.deepEqual(typeset(['"See http://a.org/it\'s"--she said "no"...'], 'en-US'), ['“See http://a.org/it\'s”—she said “no”…'])
+  // Looking for them stays quick in a long text without spaces.
+  const started = performance.now()
+  typeset(["a.b-c'd".repeat(30_000)], 'en-US')
+  assert.ok(performance.now() - started < 5000)
+  // Nor does a line end inside one with a hyphen that isn't in it.
+  const long = 'http://harbourauthority.org/extraordinary/tidetables/december'
+  for (let n = 1; n < 12; n++) {
+    const lines = (await entry('', 'The tide ' + 'went '.repeat(n) + long + ' and it stayed out until the boats came back in the evening.')).pages[0]!.lines
+    assert.ok(lines.map(l => l.text).join('').includes(long), lines.map(l => l.text).join('\n'))
+  }
+  const month = readJournal('Journal', [{month:'December 2026', heading:`Tuesday · Ivo's "new" boat`, text:'Fog.'}], 'en-US').chapters[0]!.blocks[0]!
+  assert.equal(month.kind === 'heading' && plain(month.spans), 'Tuesday · Ivo’s “new” boat')
+})
+
+test('a journal on ordinary pages has no cover, and starts each month at the top', async () => {
+  const days = [['November 2026', 'Monday, November 30th, 2026 · Rain'], ['December 2026', 'Tuesday, December 1st, 2026']] as const
+  const read = (some: typeof days[number][]) => readJournal('Journal', some.map(([month, heading], i) => ({month, heading, text:`Day ${i}.[^1]\n\n[^1]: Note ${i}.`})), 'en-US')
+  const two = readPdf((await bookPdf(read([...days]), {plain:true, size:'letter', load})).file).pages.map(p => p.lines.map(l => l.text))
+  assert.deepEqual(two, [['November 2026', days[0][1], 'Day 0.1', '1'], ['December 2026', days[1][1], 'Day 1.2', '2'], ['Notes', 'Note 0.', '1.', 'Note 1.', '2.', '3']])
+  const one = readPdf((await bookPdf(read([days[1]]), {plain:true, size:'letter', load})).file).pages.map(p => p.lines.map(l => l.text))
+  assert.deepEqual(one, [['December 2026', days[1][1], 'Day 0.1', 'Notes', 'Note 0.', '1.']])
 })
 
 test('a very long book is quick to set', async () => {

@@ -5,6 +5,7 @@ import UIKit
 final class WriterController: UIViewController {
     private let open: @Sendable () throws -> WebService
     private let offscreen: Bool
+    private let cloud: (@Sendable () -> any Cloud)?
     private let home: URL
     private let reminders: Reminders, lock: FaceLock
     private(set) var web: WebHost?
@@ -13,9 +14,11 @@ final class WriterController: UIViewController {
     private var keyboardUp = false
 
     init(offscreen: Bool = false, home: URL = DataFolder.home, reminders: Reminders, lock: FaceLock,
-         open: @escaping @Sendable () throws -> WebService = { try WebService(publicRoot: WebService.assets(), syncs: SyncBuild.place != nil) }) {
+         open: @escaping @Sendable () throws -> WebService = { try WebService(publicRoot: WebService.assets(), syncs: SyncBuild.place != nil) },
+         cloud: (@Sendable () -> any Cloud)? = nil) {
         self.open = open
         self.offscreen = offscreen
+        self.cloud = cloud
         self.home = home
         (self.reminders, self.lock) = (reminders, lock)
         super.init(nibName: nil, bundle: nil)
@@ -45,7 +48,7 @@ final class WriterController: UIViewController {
             do {
                 let service = try await Task.detached(operation: open).value
                 contentUnavailableConfiguration = nil
-                show(try WebHost(service, reminders: reminders, lock: lock, offscreen: offscreen))
+                show(try WebHost(service, reminders: reminders, lock: lock, offscreen: offscreen, cloud: cloud))
             } catch {
                 showProblem(Self.message(for: error))
             }

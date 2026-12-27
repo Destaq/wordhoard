@@ -24,9 +24,13 @@ Start a manuscript from a Word, OpenDocument, RTF, HTML, Markdown or text
 file under **New project**. Scripts can also start from a Fountain file.
 **Export** in a manuscript’s options saves a book or story as PDF, ePub, Word or
 Markdown, and a script as PDF, ePub, Word or Fountain. To change
-the margins and line spacing in a book, story or journal PDF, open **Page
-layout**. To save a manuscript as a web page, choose **Read manuscript**, then
+the margins and line spacing in a book or story PDF, or in a journal typeset
+as a book, open **Page layout**. To save a manuscript as a web page, choose **Read manuscript**, then
 **Download HTML**.
+
+To save the open journal entry as PDF, Word or Markdown, choose **Export this
+entry…** in the writing options. **Export journal** in a month’s window or in
+Settings saves many days as PDF, text, a typeset book or an ePub.
 
 Choose **New chapter** at the end of the manuscript to add one. Wordhoard
 uses its first heading as the name. Click the chapter’s title to rename it. The chapter list also has **Turn scenes into chapters** and **Join with
@@ -154,8 +158,10 @@ Settings → Keyboard → Text Input, and straight when it's off. Substitutions 
 Smart Quotes in the right-click menu overrules it for Wordhoard. WebKit only
 changes quotes in some places, so the app switches that off for itself and
 the page does it for every quote. Undo right after a quote gives the straight
-one back, except in titles. Pasted and imported text keeps its quotes. Make
-quotes consistent… in the writing options changes the ones already there.
+one back, except in titles. Pasted and imported text keeps its quotes. To
+change the quotes and apostrophes already there, choose **Change straight
+quotes to curly…** in the writing options, or **Change curly quotes to
+straight…** if you type straight ones.
 
 ## How the page loads
 
@@ -265,7 +271,7 @@ desktop/build/Wordhoard.app/Contents/MacOS/Wordhoard
 6. Check controls with VoiceOver, keyboard focus and the three paper themes,
    including a narrow layout at 375 CSS pixels using page zoom. Confirm
    that browser Settings and the browser toolbar have no Mac controls.
-7. Enter `[Email](mailto:me@example.org)` and open Reading view. Check that
+7. Enter `[Email](mailto:me@example.org)` and choose **Read without editing**. Check that
    “Email” appears as plain text. Only HTTP and HTTPS links are clickable.
 8. Choose **Copy summary** when sharing a profile. If WebKit blocks the
    command, the summary stays selected so you can press ⌘C. Verify that
@@ -320,7 +326,8 @@ desktop/build.sh --universal --test \
   container `iCloud.com.simonilincev.wordhoard`. The script checks the profile
   first, because macOS won't open an app that claims more than its profile
   allows. In the Xcode project the same switch is `WORDHOARD_ICLOUD`, which is
-  `off`. `Development` or `Production` turns it on.
+  `off`. `Development` or `Production` turns it on. The Mac app for the App
+  Store has sync too, see `Store/README.md`.
 - `--trial-production <provisioning-profile>` builds "Wordhoard Trial" instead,
   to try sync with invented writing. It uses iCloud’s Production environment,
   like an iPhone app from TestFlight, and needs `--sign` with a Developer ID
@@ -352,7 +359,7 @@ Once the release commit is on GitHub, upload both files together. Replace the
 version number, and put the release notes in `notes.md`.
 
 ```sh
-gh release create v1.0.9 --target main --title "Wordhoard 1.0.9" --notes-file notes.md \
+gh release create v1.2.0 --target main --title "Wordhoard 1.2.0" --notes-file notes.md \
   desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
 npm run downloads
 ```

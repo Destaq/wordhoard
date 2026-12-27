@@ -3,11 +3,12 @@ import {installHost, native} from './ios-host.ts'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {isRecord, type Project} from '../src/types.ts'
+import {load} from './pdf-text.ts'
 
 for (const name of ['FormData', 'localStorage', 'CustomEvent'] as const) Object.defineProperty(globalThis, name, {value:window[name], configurable:true})
 document.body.innerHTML = '<main id="main"></main><dialog id="modal"></dialog><p id="toast"></p><p id="status"></p>'
 installHost()
-const {$, modal, read} = await import('../src/ui.ts'), {exportMenu} = await import('../src/submission.ts')
+const {$, modal, read} = await import('../src/ui.ts'), {exportEntry, exportMenu} = await import('../src/submission.ts')
 
 test('an export is remembered only once the file has gone somewhere', async t => {
   const saved: string[] = [], create = URL.createObjectURL, click = window.HTMLAnchorElement.prototype.click
@@ -31,6 +32,16 @@ test('an export is remembered only once the file has gone somewhere', async t =>
     assert.equal(isRecord(kept) ? kept.author : undefined, author)
   }
   assert.deepEqual(saved, ['Low water.epub', 'Low water.epub'])
+
+  // A day goes straight to the share sheet, with nothing to fill in.
+  const fetched = globalThis.fetch
+  t.after(() => { globalThis.fetch = fetched })
+  globalThis.fetch = (async (path: string) => new Response(await load(path.slice(1)))) as typeof fetch
+  exportEntry({date:'2026-12-26', text:'Fog.'}, 'Saturday', () => {})
+  assert.ok(!document.querySelector('#modal :is(input,select,form)'))
+  $('#export-pages').click()
+  await until(() => saved.length === 3)
+  assert.equal(saved[2], 'Journal 2026-12-26.pdf')
 })
 
 test('advice about other apps names the menus on this device', async () => {

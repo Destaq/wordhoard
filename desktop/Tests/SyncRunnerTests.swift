@@ -52,6 +52,168 @@ func testSyncRunner(in folder: URL, root: URL) async throws {
     try await testTruth(in: folder, root: root)
     try await testNewPlace(in: folder, root: root)
     try await testOtherAccount(in: folder, root: root)
+    try await testOtherApp(in: folder, root: root)
+}
+
+/// What the store app sees of the download on the same Mac.
+private final class Beside: OtherApp {
+    private let open = OSAllocatedUnfairLock(initialState: false)
+    @MainActor private var changed: (@MainActor () -> Void)?
+    var syncs: Bool { open.withLock { $0 } }
+    // What the next look finds, if nothing told that it has changed.
+    @MainActor var unseen: Bool?
+    @MainActor func look() {
+        guard let unseen else { return }
+        self.unseen = nil
+        set(unseen)
+    }
+    @MainActor func watch(_ changed: (@MainActor () -> Void)?) { self.changed = changed }
+    @MainActor func set(_ now: Bool) { open.withLock { $0 = now }; changed?() }
+    @MainActor var isWatched: Bool { changed != nil }
+}
+
+/// The app from the App Store and the download, both on one journal. Only one
+/// of them syncs at a time, and nothing waits for longer than that.
+@MainActor
+private func testOtherApp(in folder: URL, root: URL) async throws {
+    let place = folder.appending(component: "runner-beside")
+    try FakeCloud.create(place, zone: false)
+    let download = try RunningApp(folder, root, place, "download"), beside = Beside(), me = download.phone.writer
+    let service = try WebService(home: download.phone.folder, publicRoot: root, keepsOriginals: false, syncs: true, clock: download.phone.journal.clock)
+    var events = [SyncRecord](), merges = 0
+    let store = SyncRunner(service, page: .init(merge: { merges += 1; return nil }, send: { events.append(SyncRecords.parse($0["status"]!)!) }),
+                           clock: download.phone.journal.clock, writer: { _ in me }, other: beside) { FakeCloud(folder: place, device: "store") }
+    func quiet() async throws { while !store.isQuiet || !download.runner.isQuiet { try await Task.sleep(for: .milliseconds(5)) } }
+    func sent() throws -> Int? {
+        try (FakeCloud.records(place)["day." + tenth]?["envelope"] as? String).flatMap { SyncRecords.parse($0) }.flatMap { ($0["body"] as? SyncRecord)?["text"] as? String }?
+            .split(separator: " ").count
+    }
+
+    func faults() throws -> Int {
+        (try JSONSerialization.jsonObject(with: Data(contentsOf: place.appending(component: "faults.json"))) as? [SyncRecord])?.count ?? 0
+    }
+
+    // The download is open. Nothing that needs iCloud starts here, and it says why.
+    beside.set(true)
+    try download.phone.write(tenth, 5)
+    for (action, choice) in [("enable", nil), ("choose", "upload"), ("resume", nil)] {
+        let answer = await store.perform(action, choice)
+        precondition(answer["failed"] as? String == "otherApp" && answer["enabled"] as? Bool == false, "\(answer)")
+    }
+    try syncCheck(FakeCloud.records(place).isEmpty && !download.phone.journal.state().enabled)
+    // It's turned on in the download, for both. This one only says who syncs.
+    _ = await download.runner.perform("enable")
+    try await quiet()
+    try syncCheck(sent() == 5)
+    let seq = try sequence(place)
+    try download.phone.write(tenth, 6)
+    let pass = await store.pass(.manual)
+    store.pageOpened()
+    try await quiet()
+    precondition(pass == nil && events.last?["state"] as? String == "otherApp" && events.last?["enabled"] as? Bool == true)
+    try syncCheck(sequence(place) == seq)
+    // It looks again now and then, but asks iCloud nothing.
+    precondition(store.schedule.next?.why == .timer && !store.schedule.hasEdits)
+    // What was saved here is counted in the journal, so neither app calls it up to date.
+    precondition(events.last?["waiting"] as? Int ?? 0 > 0, "\(events.last ?? [:])")
+    let told = await download.runner.perform("status")
+    precondition(told["state"] as? String == "idle" && told["waiting"] as? Int ?? 0 > 0, "\(told)")
+
+    // The download turns sync off. Nobody syncs then, and this one must not say so.
+    _ = await download.runner.perform("disable")
+    await store.pass(.timer)
+    try await quiet()
+    precondition(events.last?["enabled"] as? Bool == false && events.last?["state"] as? String == "off", "\(events.last ?? [:])")
+    _ = try download.phone.journal.enable(library: download.phone.journal.state().library, account: download.phone.journal.state().account, writer: me)
+    await store.finish()
+
+    // It takes over as soon as the other is gone, whatever is written then.
+    beside.set(false)
+    try await quiet()
+    try syncCheck(sent() == 6 && events.last?["state"] as? String == "idle", "\(events.last ?? [:])")
+    // And turns it off and on for both.
+    var answer = await store.perform("disable")
+    try syncCheck(answer["enabled"] as? Bool == false && !download.phone.journal.state().enabled)
+    let off = await download.runner.pass(.timer)
+    precondition(off == nil)
+    answer = await store.perform("enable")
+    try await quiet()
+    try syncCheck(answer["failed"] == nil && download.phone.journal.state().enabled)
+
+    // The download starts in the middle of a pass. No request follows the one
+    // that is under way, and how it ended is no news for the download.
+    for call in ["account", "changes"] {
+        try download.phone.write(tenth, call == "account" ? 7 : 8)
+        let before = try sequence(place), until = "go-" + call
+        try FakeCloud.add(place, faults: [["device": "store", "call": call, "kind": "held", "data": ["until": until]]])
+        let under = Task { await store.pass(.manual) }
+        while try faults() > 0 { try await Task.sleep(for: .milliseconds(5)) }
+        beside.set(true)
+        try Data().write(to: place.appending(component: until))
+        _ = await under.value
+        try await quiet()
+        try syncCheck(sequence(place) == before && events.last?["state"] as? String == "otherApp", call)
+        let noted = try download.phone.journal.syncStatus()["state"] as? String
+        precondition(!["waiting", "offline"].contains(noted))
+        // The other one is killed before it did anything. No minute passes.
+        beside.set(false)
+        try await quiet()
+        try syncCheck(sent() == (call == "account" ? 7 : 8), call)
+    }
+
+    // It starts while sync is being turned on here. iCloud can be reached, so that isn't the reason.
+    _ = await store.perform("disable")
+    try await quiet()
+    try FakeCloud.add(place, faults: [["device": "store", "call": "account", "kind": "held", "data": ["until": "go-enable"]]])
+    let turning = Task { answer = await store.perform("enable") }
+    while try faults() > 0 { try await Task.sleep(for: .milliseconds(5)) }
+    beside.set(true)
+    try Data().write(to: place.appending(component: "go-enable"))
+    await turning.value
+    try syncCheck(answer["failed"] as? String == "otherApp" && !download.phone.journal.state().enabled, "\(answer)")
+    beside.set(false)
+    _ = await store.perform("enable")
+    try await quiet()
+
+    // It came without a word from macOS. The next pass and the switch find it.
+    try download.phone.write(tenth, 9)
+    let still = try sequence(place)
+    beside.unseen = true
+    let unannounced = await store.pass(.manual)
+    try syncCheck(unannounced == nil && sequence(place) == still)
+    beside.set(false)
+    try await quiet()
+    try syncCheck(sent() == 9)
+    _ = await store.perform("disable")
+    beside.unseen = true
+    answer = await store.perform("enable")
+    try syncCheck(answer["failed"] as? String == "otherApp" && !download.phone.journal.state().enabled)
+    beside.set(false)
+    _ = await store.perform("enable")
+    try await quiet()
+    try download.phone.write(tenth, 8)
+    _ = await store.pass(.manual)
+    try await quiet()
+    try syncCheck(sent() == 8)
+
+    // The app opens another journal. The last words of this one still go out, and
+    // the page, which shows the next one by then, isn't asked and hears nothing.
+    let key = "4a7b315f-70de-4b87-912d-000000000001"
+    var page = SyncPhone.page(9, key: key, day: tenth)
+    (page["revision"], page["pageWords"], page["peakWords"]) = (try download.phone.entry(tenth)?["revision"], 9, 9)
+    page["live"] = [key: (0..<9).map { $0 * 5 }]
+    let data = try JSONSerialization.data(withJSONObject: page)
+    let reply = service.respond(to: Request(method: "PUT", target: "/api/entries/" + tenth, headers: [("Content-Type", "application/json"),
+                                                                                                       ("Content-Length", String(data.count))]), body: data)
+    precondition(reply.status == 200)
+    while !store.schedule.hasEdits { try await Task.sleep(for: .milliseconds(5)) }
+    let heard = events.count, asked = merges
+    await store.retire()
+    try syncCheck(sent() == 9)
+    beside.set(true)
+    beside.set(false)
+    try await quiet()
+    precondition(!beside.isWatched && events.count == heard && merges == asked && store.schedule.next == nil)
 }
 
 private func testSyncSchedule() throws {

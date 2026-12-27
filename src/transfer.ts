@@ -3,6 +3,7 @@ import type { Backup, BackupHistory, Chapter, Credit, DatedChapter, DayDraft, Ea
 import { blankEntry, countWords, dailyCount, fullDate, GOAL, recordImport, writingToday } from './journal.ts'
 import { rangeKeys, validTokens, validRanges, validOrigins, validSources, validIds, validWordSet } from './origins.ts'
 import { fitWriting, requestLimit } from './credit-size.ts'
+import { withoutPlaces } from './places.ts'
 import { importPassage } from './scenes.ts'
 
 function checkedDate(date: unknown) {
@@ -527,7 +528,7 @@ export function exportText(entries: Entry[]) {
     `=== WORDS: ${countWords(entry.text)} ===`,
     `=== MINUTES: ${Math.round(entry.activeMs / 60000)} ===`,
     '=== BODY ===',
-    entry.text.replace(/^(?=[ \t]*={3,}|\\)/gm, '\\'),
+    withoutPlaces(entry.text).replace(/^(?=[ \t]*={3,}|\\)/gm, '\\'),
   ].join('\n')).join('\n\n')
 }
 

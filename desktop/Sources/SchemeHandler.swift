@@ -3,10 +3,27 @@ import WebKit
 @MainActor
 final class SchemeHandler: NSObject, WKURLSchemeHandler {
     static let url = URL(string: "wordhoard://app/")!
-    private let service: WebService
+    private(set) var service: WebService
+    // Tells the store app when the open journal last changed.
+    private var saved: ((Int) -> Void)?
+    // The store app can open another journal while it runs. A copy has the same
+    // ID, so the page's own check doesn't tell the two apart. Refuse everything
+    // from the old page until the new one has taken its place.
+    private var waitingForPage = false
     private var active: [ObjectIdentifier: any WKURLSchemeTask] = [:]
 
     init(_ service: WebService) { self.service = service }
+
+    func watch(_ saved: @escaping (Int) -> Void) { self.saved = saved }
+
+    func open(_ service: WebService, _ saved: @escaping (Int) -> Void) {
+        self.service = service
+        self.saved = saved
+        waitingForPage = true
+    }
+
+    // WebKit reports a new page before that page can ask for anything.
+    func pageLoaded() { waitingForPage = false }
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         let request = task.request
@@ -17,8 +34,14 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
         }
         let id = ObjectIdentifier(task)
         active[id] = task
-        Task { [service] in
-            let response = await Task.detached { await service.respond(to: request) }.value
+        if waitingForPage, url.path.hasPrefix("/api/") { return finish(task, url, .differentJournal) }
+        let watched = saved != nil
+        Task { [service, saved] in
+            let (response, changed) = await Task.detached {
+                let response = await service.respond(to: request)
+                return (response, watched ? response.changed(by: request) : nil)
+            }.value
+            if let changed { saved?(changed) }
             finish(task, url, response)
         }
     }
@@ -40,6 +63,15 @@ final class SchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
         active[ObjectIdentifier(task)] = nil
+    }
+}
+
+extension Response {
+    // When the page or manuscript that this request saved was changed.
+    fileprivate func changed(by request: URLRequest) -> Int? {
+        guard status == 200, request.httpMethod == "PUT",
+              let record = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return record["updatedAt"] as? Int
     }
 }
 
@@ -80,6 +112,11 @@ func configureWebView(_ configuration: WKWebViewConfiguration, service: WebServi
     configuration.websiteDataStore = offscreen ? .nonPersistent() : .default()
     configuration.mediaTypesRequiringUserActionForPlayback = []
     if offscreen { configuration.preferences.inactiveSchedulingPolicy = .none }
+    #if STORE
+    // It only ever shows its own pages. Without this WebKit tries to fetch
+    // Safari's list of dangerous websites.
+    configuration.preferences.isFraudulentWebsiteWarningEnabled = false
+    #endif
     if url == SchemeHandler.url {
         configuration.setURLSchemeHandler(SchemeHandler(service), forURLScheme: "wordhoard")
     } else {

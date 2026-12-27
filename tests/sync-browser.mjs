@@ -55,6 +55,46 @@ for (const name of (process.env.ENGINES ?? 'chromium').split(',')) {
   // The page's own clock stands still in between.
   const merge = page => page.evaluate(() => window.wordhoard.merge())
 
+  test(name + ': a change from another device moves no row of the Library and takes no focus', async () => {
+    const desk = new Desk()
+    desk.writeBook('One.', 'Two.')
+    const [[, rain]] = desk.books
+    for (let i = 1; i <= 40; i++) {
+      const id = '00000000-0000-4000-8000-0000000004' + String(i).padStart(2, '0')
+      desk.books.set(id, {...structuredClone(rain), id, title:'Book ' + String(i).padStart(2, '0'), updatedAt:desk.time - i * 1000, chapters:[{id:id.replace('00004', '00005'), title:'', text:'One.'}]})
+    }
+    rain.updatedAt = desk.time - 20.5 * 1000
+    const page = await open(desk)
+    await page.click('nav [data-go=library]')
+    const titles = () => page.locator('.book-row strong').allTextContents()
+    for (const order of ['title', 'recent']) {
+      await page.selectOption('#library-order', order)
+      const before = await titles(), at = before.findIndex(title => title.startsWith('Rain')), menu = await page.locator('#library-order').elementHandle()
+      const near = page.locator('.book-row').nth(at - 1).locator('.row')
+      await near.evaluate(el => { el.scrollIntoView({block:'center'}); el.focus() })
+      await rest(page, 2 * minute)
+      const place = () => page.evaluate(() => [scrollY, document.activeElement.dataset.id, document.activeElement.getBoundingClientRect().top])
+      const was = await place()
+      assert.ok(was[0] > 300, String(was))
+      desk.bookFrom('iphone', project => { project.title = order === 'title' ? 'Rain again' : 'Rain at last' })
+      assert.equal(await merge(page), 'applied')
+      const now = await titles()
+      assert.notDeepEqual(now, before)
+      assert.deepEqual(now.with(at, before[at]), before, order)
+      assert.deepEqual(await place(), was, order)
+      assert.ok(await menu.evaluate(menu => menu.isConnected))
+      // The same with the menu in use.
+      await menu.focus()
+      await rest(page, 2 * minute)
+      desk.bookFrom('iphone', project => { project.title += '!' })
+      assert.equal(await merge(page), 'applied')
+      assert.ok(await menu.evaluate(menu => document.activeElement === menu))
+      await page.click('[data-shelf=projects]')
+      await page.waitForFunction(() => !document.querySelector('.none'))
+    }
+    await page.context().close()
+  })
+
   test(name + ': paragraphs arrive above the caret of the same page', async () => {
     const desk = new Desk()
     desk.write('2027-01-08', text(0, 120))

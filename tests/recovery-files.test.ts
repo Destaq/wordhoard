@@ -7,6 +7,8 @@ import type {Entry, Project} from '../src/types.ts'
 installHost()
 for (const name of ['Event', 'CustomEvent', 'localStorage'] as const)
   Object.defineProperty(globalThis, name, {value: window[name], configurable: true})
+// Newer Node versions have these locks. A killed page would release them, but the pages here share one process.
+if (navigator.locks) Object.defineProperty(navigator, 'locks', {value: undefined, configurable: true})
 Object.defineProperty(document, 'querySelector', {value: () => document.createElement('dialog'), configurable: true})
 type Store = typeof import('../src/store.ts')
 const {blankEntry, dailyCount, iso, recordEdit, recordManuscriptEdit, shift} = await import('../src/journal.ts')

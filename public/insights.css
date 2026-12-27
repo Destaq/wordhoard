@@ -197,25 +197,48 @@
   font-size: .8rem;
   color: var(--muted);
 }
+.ins-pace { touch-action:pan-y pinch-zoom; -webkit-user-select:none; user-select:none; }
+.ins-pace figcaption { align-items:flex-start; }
+.ins-pace:focus-visible { outline:2px solid var(--accent); outline-offset:.5rem; border-radius:.2rem; }
 .ins-gap {
   position:absolute;
   inset-block:0;
   background:repeating-linear-gradient(115deg,transparent 0 4px,var(--line) 4px 5px),var(--paper);
 }
+.ins-gap.picked { background:repeating-linear-gradient(115deg,transparent 0 4px,color-mix(in srgb,var(--muted) 60%,var(--paper)) 4px 5px),var(--paper); }
+/* Under the start and end times. pace-view.ts decides which have room. */
 .ins-gap small {
   position:absolute;
-  top:calc(100% + .35rem);
-  left:50%;
-  transform:translateX(-50%);
+  top:calc(100% + 1.75rem);
+  visibility:hidden;
   white-space:nowrap;
+  text-align:center;
   font-size:.8rem;
+  line-height:1.2rem;
   color:var(--muted);
+}
+.ins-gap small span { display:block; width:max-content; margin-inline:auto; }
+.ins-gap small i { font-style:normal; white-space:pre; }
+.ins-gap .fits { visibility:visible; }
+.ins-gap .fits:not(.timed) .ins-times, .brief .ins-gap i { display:none; }
+.ins-gap.picked small { color:var(--ink); }
+.ins-rule { position:absolute; inset-block:0; width:1px; margin-left:-.5px; background:var(--muted); pointer-events:none; }
+.ins-reading {
+  position:absolute;
+  bottom:calc(100% + .1rem);
+  width:max-content;
+  background:var(--paper);
+  font-size:.875rem;
+  line-height:1.2rem;
+  text-wrap:balance;
+  text-align:center;
+  pointer-events:none;
 }
 .ins-chart figcaption {
   position:relative;
   display:flex;
   justify-content:space-between;
-  height: 1.7rem;
+  height:calc(1.7rem + var(--lines,0)*1.2rem);
   font-size:.8rem;
   color:var(--muted);
   padding-top:.35rem;
@@ -473,8 +496,6 @@
 .ins-balance b { position:absolute; top:calc(100% + .4rem); left:50%; transform:translateX(-50%); font-weight:400; }
 @media(hover:hover){.ins-balance span:hover i{opacity:.7;}}
 .ins-calendar+.ins-note{margin-bottom:1rem}
-/* Two break labels rarely fit side by side on a phone. */
-@container stats (max-width: 32rem) { .ins-gap~.ins-gap small { display:none; } }
 
 /* Correcting the cast */
 .cast-changes { margin:1rem 0 0; }

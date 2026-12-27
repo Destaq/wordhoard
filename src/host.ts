@@ -5,6 +5,8 @@ export interface Host {
   idiom: 'phone' | 'pad' | 'desktop'
   // Shown in Settings. The Mac app has its About window.
   version?: string
+  // The Mac app from the App Store.
+  store?: boolean
   // settings: the reminders and the lock.
   can: { sync: boolean, dictation: boolean, print: boolean, sounds: boolean, settings: boolean }
 }
@@ -17,9 +19,9 @@ declare global {
 export function readHost(): Host {
   const given: unknown = typeof window === 'undefined' ? undefined : window.wordhoardHost
   if (isRecord(given) && (given.platform === 'ios' || given.platform === 'mac' || given.platform === 'web')) {
-    const {platform, idiom, version} = given, can = isRecord(given.can) ? given.can : {}
+    const {platform, idiom, version, store} = given, can = isRecord(given.can) ? given.can : {}
     return {platform, idiom: platform !== 'ios' ? 'desktop' : idiom === 'pad' ? 'pad' : 'phone',
-      ...(typeof version === 'string' && version ? {version} : {}),
+      ...(typeof version === 'string' && version ? {version} : {}), ...(store === true ? {store} : {}),
       can: {sync: can.sync === true, dictation: can.dictation === true, print: can.print === true, sounds: can.sounds === true,
         settings: can.settings === true}}
   }
@@ -39,6 +41,13 @@ export function tellHost(message: Record<string, unknown>) {
 export function device() {
   if (ios) return host.idiom === 'pad' ? 'this iPad' : 'this iPhone'
   return host.platform === 'mac' ? 'this Mac' : 'this browser'
+}
+/** Keep the reader's place at a control. On an iPhone or iPad, a menu or a date that
+ *  gets focus from the page opens by itself, so its label takes the focus. */
+export function focusControl(control: HTMLElement | null | undefined, options?: FocusOptions) {
+  const label = ios && control?.matches('select,input[type=date]') ? control.closest('label') : null
+  if (label) label.tabIndex = -1
+  ;(label ?? control)?.focus(options)
 }
 // In the title of a chapter kept beside another, for any device to read.
 export const madeOn = { iphone: 'iPhone', ipad: 'iPad', mac: 'Mac', web: 'web' }

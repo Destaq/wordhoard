@@ -61,25 +61,31 @@ enum DataFolder {
         return true
     }
 
+    // Column name, declared type and position in the primary key (0 for non-keys).
+    static let tables = [
+        "entries": ["day TEXT 1", "body TEXT 0"],
+        "revisions": ["day TEXT 1", "revision INTEGER 2", "body TEXT 0"],
+        "settings": ["name TEXT 1", "value INTEGER 0"],
+        "projects": ["id TEXT 1", "body TEXT 0"],
+        "day_drafts": ["day TEXT 1", "projectId TEXT 2", "chapterId TEXT 3", "body TEXT 0"],
+        "project_revisions": ["id TEXT 1", "revision INTEGER 2", "body TEXT 0"],
+    ]
+
+    static func columns(_ db: SQLite, _ table: String) throws -> [String] {
+        var columns = [String]()
+        try db.run("""
+            SELECT CASE WHEN hidden=0 THEN name||' '||type||' '||pk END
+            FROM pragma_table_xinfo(?) ORDER BY cid
+            """, [table]) {
+            columns.append($0)
+        }
+        return columns
+    }
+
     static func checkJournalSchema(_ db: SQLite, at path: String, opening: Bool = true) throws {
-        // Column name, declared type and position in the primary key (0 for non-keys).
-        let tables = [
-            "entries": ["day TEXT 1", "body TEXT 0"],
-            "revisions": ["day TEXT 1", "revision INTEGER 2", "body TEXT 0"],
-            "settings": ["name TEXT 1", "value INTEGER 0"],
-            "projects": ["id TEXT 1", "body TEXT 0"],
-            "day_drafts": ["day TEXT 1", "projectId TEXT 2", "chapterId TEXT 3", "body TEXT 0"],
-            "project_revisions": ["id TEXT 1", "revision INTEGER 2", "body TEXT 0"],
-        ]
         let failure = Failure("Unrecognized journal database at \(path).")
         for (table, expected) in tables {
-            var columns = [String]()
-            try db.run("""
-                SELECT CASE WHEN hidden=0 THEN name||' '||type||' '||pk END
-                FROM pragma_table_xinfo(?) ORDER BY cid
-                """, [table]) {
-                columns.append($0)
-            }
+            let columns = try columns(db, table)
             if opening && columns.isEmpty && table != "entries" { continue } // Older journals may only have entries.
             guard columns == expected else { throw failure }
         }

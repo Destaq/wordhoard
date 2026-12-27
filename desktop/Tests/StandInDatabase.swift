@@ -1,5 +1,8 @@
 import CloudKit
 import Foundation
+#if os(iOS)
+@testable import Wordhoard // The Mac's tests are one program with the app.
+#endif
 
 /// Apple's side of iCloud, in memory. It holds real records, tags and tokens,
 /// so the code that talks to CloudKit runs whole, and any call can fail. Its

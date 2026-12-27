@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
 import { blankEntry, iso } from '../src/journal.ts'
+import { markdown } from '../src/markdown.ts'
 import type { Entry, ProjectUpdate } from '../src/types.ts'
 import { zip } from '../src/zip.ts'
 
@@ -104,4 +105,11 @@ test('an imported book has no empty lines at the edges of its chapters', async t
   // Spaces at the start of the first line stay, and so does an empty chapter.
   assert.deepEqual(await bring('book', 'indent.md', '## Crows\n\n   Rain.\n\n## Kites\n\n## Gulls\n\n~~~\n## Code\n~~~\n'),
     [{title:'Crows', text:'   Rain.'}, {title:'Kites', text:''}, {title:'Gulls', text:'~~~\n## Code\n~~~'}])
+  // A novel in which every paragraph starts with a tab, and some with formatted speech.
+  const lines = ['*"Come here,"* she said.', 'Nobody came.', '**“Emma?”** The barn was dark.', '*...and then it rained.*', '*—No.*', '(She laughed.)', 'By noon it stopped.']
+  const chapter = lines.map(line => '\t' + line).join('\n\n')
+  const novel = await bring('book', 'tabs.md', ['Crows', 'Kites'].map(name => `## ${name}\n\n${chapter}\n\n***\n\n${chapter}\n`).join('\n'))
+  assert.deepEqual(novel, ['Crows', 'Kites'].map(title => ({title, text:chapter + '\n\n***\n\n' + chapter})))
+  const html = markdown(novel[0]?.text ?? '')
+  assert.deepEqual([html.match(/<p /g)?.length, html.match(/<hr/g)?.length, html.includes('<pre')], [lines.length * 2, 1, false])
 })

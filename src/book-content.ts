@@ -30,7 +30,7 @@ export interface BookChapter { title: Span[], blocks: Block[], part?: number }
 export interface Book {
   title: string
   cover: Span[]
-  // The book an exported chapter comes from.
+  // The book an exported chapter comes from, or the date of a journal entry.
   source?: string
   kind: 'book' | 'story' | 'excerpt' | 'journal'
   language: string
@@ -221,7 +221,7 @@ export function readJournal(title: string, days: readonly {month: string, headin
   for (const day of days) {
     let month = chapters.at(-1)
     if (!month || plain(month.title) !== day.month) chapters.push(month = {title:[{text:day.month}], blocks:[]})
-    month.blocks.push({kind:'heading', level:0, spans:[{text:day.heading}]})
+    month.blocks.push({kind:'heading', level:0, spans:[{text:typeset([day.heading], language)[0]!}]})
     // Each day has notes of its own, so read the days one at a time.
     const {bodies, notes:own} = renderChapters([day.text]), before = notes.length
     for (const block of polish(readBlocks(element(bodies[0] ?? '')), language)) {
@@ -231,6 +231,13 @@ export function readJournal(title: string, days: readonly {month: string, headin
     for (const html of own) notes.push(inline(html))
   }
   return {title, cover:[{text:title}], kind:'journal', language, chapters, notes}
+}
+
+// One day on its own, with the date above its title.
+export function readEntry(date: string, title: string, text: string, locale?: string): Book {
+  const {language, chapters, notes} = readJournal(date, [{month:date, heading:'', text}], locale), name = typeset([title], language)[0]!
+  const blocks = chapters[0]!.blocks.slice(1)
+  return {title:date + (name ? ' · ' + name : ''), cover:[], source:date, kind:'journal', language, chapters:[{title:[{text:name || date}], blocks}], notes}
 }
 
 function renumber(blocks: Block[], by: number) {

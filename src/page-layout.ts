@@ -1,3 +1,4 @@
+import { focusControl } from './host.ts'
 import { marginProblems, pageShape, readLayout, sizes, usesInches, type Margins, type PageLayout, type Side, type SizeName } from './pdf-pages.ts'
 import { $ } from './ui.ts'
 
@@ -130,7 +131,7 @@ export function watchLayout(form: HTMLFormElement, {kept, size, region, chapters
     if (recto) recto.checked = false
     check()
     draw()
-    margins.focus()
+    focusControl(margins)
   }
   show()
   draw()

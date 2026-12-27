@@ -7,7 +7,8 @@ export function setupFocusRings() {
   const root = document.documentElement
   // Listen first, so a handler that moves focus and stops the event still counts.
   document.addEventListener('keydown', ev => {
-    if (!moves.has(ev.key) || ev.metaKey || ev.ctrlKey || ev.altKey) return
+    // On a Mac, Option-Tab reaches the buttons and menus that Tab passes over.
+    if (!moves.has(ev.key) || ev.metaKey || ev.ctrlKey || ev.altKey && ev.key !== 'Tab') return
     // Arrow keys in a text field move the caret, not the focus.
     if (ev.key !== 'Tab' && ev.target instanceof Element && ev.target.closest(fields)) return
     root.dataset.keys = ''

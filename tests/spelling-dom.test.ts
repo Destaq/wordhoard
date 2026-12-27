@@ -6,11 +6,30 @@ import { clearMatch, paintMatch } from '../src/highlight.ts'
 import { blankEntry, dailyCount, recordEdit } from '../src/journal.ts'
 
 // Just the CSS highlights, which Happy DOM doesn't have.
-class Marks extends Set<Range> { priority = 0 }
+class Marks extends Set<AbstractRange> { priority = 0 }
+// Happy DOM doesn't have this one either.
+class Fixed {
+  startContainer: Node
+  startOffset: number
+  endContainer: Node
+  endOffset: number
+  constructor(range: StaticRangeInit) {
+    this.startContainer = range.startContainer
+    this.startOffset = range.startOffset
+    this.endContainer = range.endContainer
+    this.endOffset = range.endOffset
+  }
+  toString() {
+    const range = document.createRange()
+    range.setStart(this.startContainer, this.startOffset)
+    range.setEnd(this.endContainer, this.endOffset)
+    return String(range)
+  }
+}
 const highlights = new Map<string, Marks>()
 Object.assign(globalThis, {
-  Highlight: class extends Marks { constructor(...ranges: Range[]) { super(ranges) } },
-  CSS: {highlights}, innerHeight: 800,
+  Highlight: class extends Marks { constructor(...ranges: AbstractRange[]) { super(ranges) } },
+  StaticRange: Fixed, CSS: {highlights}, innerHeight: 800,
   requestAnimationFrame: (run: () => void) => setTimeout(run, 0),
   cancelAnimationFrame: (id: number) => clearTimeout(id),
   CustomEvent: window.CustomEvent,
@@ -149,6 +168,25 @@ test('a misspelled word keeps its mark while the writer types after it', async t
   }
 })
 
+test('only the marks in a line being composed in have to be followed, which makes WebKit slower', async t => {
+  const {editor, spelling} = setup(t, 'A wierd night\n\nThe hosue')
+  const live = () => [...highlights.get('spelling') ?? []].filter(mark => !(mark instanceof Fixed)).map(String)
+  spelling.show(true)
+  await wait()
+  assert.deepEqual(words(), ['hosue', 'wierd'])
+  assert.deepEqual(live(), [])
+  editor.focus()
+  editor.setSelectionRange(2)
+  editor.dispatchEvent(new window.Event('compositionstart', {bubbles:true}) as unknown as Event)
+  assert.deepEqual(live(), ['wierd'])
+  await wait()
+  assert.deepEqual(words(), ['hosue', 'wierd'])
+  editor.dispatchEvent(new window.Event('compositionend', {bubbles:true}) as unknown as Event)
+  await wait()
+  assert.deepEqual(words(), ['hosue', 'wierd'])
+  assert.deepEqual(live(), [])
+})
+
 test('a word before a double hyphen is finished', async t => {
   const {editor, spelling, type} = setup(t, 'End ')
   spelling.show(true)
@@ -252,9 +290,12 @@ test('a correction from the menu is one undo step and keeps the words of the day
   assert.equal(dailyCount(entry), 6)
   spelling.show(true)
   await wait()
-  const [first] = highlights.get('spelling') ?? []
-  assert.ok(first)
-  first.getClientRects = () => [{left:10, right:50, top:10, bottom:30}] as unknown as DOMRectList
+  // Where the first word lies.
+  const ranges = Object.getPrototypeOf(document.createRange()) as Range, rects = ranges.getClientRects
+  ranges.getClientRects = function() {
+    return (this.startOffset === 4 ? [{left:10, right:50, top:10, bottom:30}] : []) as unknown as DOMRectList
+  }
+  t.after(() => { ranges.getClientRects = rects })
   const rightClick = (on: Element, x = 20) => {
     on.dispatchEvent(new window.MouseEvent('contextmenu', {clientX:x, clientY:20, bubbles:true}) as unknown as Event)
     return menus.at(-1)

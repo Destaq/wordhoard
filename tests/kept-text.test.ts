@@ -4,7 +4,7 @@ import test from 'node:test'
 import './dom.mjs'
 import { everyExport, script, story } from './every-export.ts'
 import { countWords } from '../src/journal.ts'
-import { exportMarkdown, htmlDocument, markdown } from '../src/markdown.ts'
+import { exportMarkdown, formerly, htmlDocument, lexMarkdown, markdown } from '../src/markdown.ts'
 import { markedChapters } from '../src/scenes.ts'
 import { Marked } from '../src/vendor/marked.esm.ts'
 
@@ -169,4 +169,34 @@ test('a divider with words between tildes stays in every export, along with the 
     assert.match(page.textContent ?? '', /~~~ ?(?:Three days later|Later)/)
     assert.equal(markedChapters(all.markdown ?? '', 'story')?.[0]?.text, text)
   }
+})
+
+test('a tabbed paragraph that opens with formatted speech is prose, and so are those after it', async () => {
+  const lines = ['*"Come here,"* she said.', "**'Come here,'** she said.", '*“Come here,”* she said.', '**‘Come here,’** she said.', '_"Come here,"_ she said.',
+    '__“Come here,”__ she said.', '***"Come here,"*** she said.', '*…and then nothing.*', '**...and then nothing.**', '*—No,* he said.', '_– No,_ he said.', '*--No,* he said.',
+    '*(He sighed.)* No.', '=="Come here,"== she said.', '~~Come~~ Go away.', '*„Komm her“,* sagte sie.', '*«Viens,»* dit-elle.', '*¿Vienes?*']
+  for (const line of lines) {
+    const page = document.createElement('article')
+    page.innerHTML = markdown('One.\n\n\t' + line + '\n\n\tShe *did* wait.\n\n***\n\nEnd.')
+    assert.deepEqual([...page.children].map(el => el.localName), ['p', 'p', 'p', 'hr', 'p'], line)
+    assert.equal(page.children[1]?.textContent, line.replace(/[*_~]|==/g, ''))
+    assert.equal(elsewhere('One.\n\n\t' + line + '\n\n\tShe waited.').querySelectorAll('pre').length, 0, line)
+    assert.equal(countWords('\t' + line), countWords(line), line)
+  }
+  const all = await everyExport(story(lines.slice(0, 7).map(line => '\t' + line).join('\n\n')))
+  assert.doesNotMatch(all.xml.html + all.xml.epub, /<pre|<code/)
+  assert.doesNotMatch(all.xml.word, /Courier/)
+})
+
+test('code, lists and scene breaks behind a tab are what they were', () => {
+  const kinds = (text: string) => lexMarkdown(text).map(token => token.type)
+  for (const line of ['* item', '*  "item"', '- "item"', '1. "item"', '***', '* * *', '*', '**', '_', '_ _ _', '___', '---', '~~~', '~~~js', '~~~~js', '==', '== 5', '⁂', '#', '<b>',
+    '*(p + 1) = 0;', '*(int*)p = 1;', '*--p = *q;', '*--sp = a*b;', '**(p) = 1;', '_("Hello")', '/* "x" */', '// "x"', '#define A', '{ return; }', '[x]', '> "Come"']) {
+    for (const before of ['', 'One.\n\n', 'One.\n', '- One.\n\n', '> One.\n\n']) {
+      const text = before + '\t' + line + '\n\n\tTwo.'
+      assert.deepEqual(kinds(text), formerly(() => kinds(text), 2), JSON.stringify(text))
+    }
+    if (!/^---$/.test(line)) assert.match(markdown('\t' + line), /<pre/, line)
+  }
+  assert.match(markdown('    *"Come here,"* she said.'), /<pre/)
 })

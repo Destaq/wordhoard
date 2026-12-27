@@ -1,0 +1,94 @@
+# The iPhone's pictures. compose.mjs has the order and the captions.
+# ios/ForceQuit/PictureTests.swift knows the steps. Each part starts the app again,
+# on the page where the last part left it. Looking for a name in a whole novel takes
+# minutes, so what is tapped above one is a place on the screen, and the parts with
+# the novel come last. The magnifying glass in the header opens the list that finds
+# “Hail”, the chapter that the pictures of the novel show.
+== journal
+sleep 2
+scroll -1800
+sleep 2
+picture journal
+== calendar
+tap Stats
+sleep 5
+tap Habit
+sleep 3
+scroll 200
+sleep 2
+picture calendar
+== badges
+tap Badges
+sleep 5
+tap Earned
+sleep 2
+place 100 Writing habits
+sleep 3
+picture badges
+place 100 Manuscripts
+sleep 3
+picture badges-book
+== draft
+tap Library
+sleep 2
+tap Getting the Mail
+sleep 4
+tapat 409 890
+sleep 2
+tap Version history
+sleep 4
+# The one from the evening before.
+tapat 200 600
+sleep 3
+picture draft
+== night
+tap Wordhoard, go to today
+sleep 2
+tap Settings
+sleep 3
+choose Paper = Night
+sleep 2
+tap Wordhoard, go to today
+sleep 3
+scroll -1800
+sleep 1
+# After “forget.” in the first paragraph.
+tapat 300 492
+sleep 5
+picture night
+== day
+tap Settings
+sleep 3
+choose Paper = White
+sleep 2
+== novel
+tap Library
+sleep 2
+tapat 366 84
+sleep 2
+type Hail
+return
+sleep 4
+scroll 110
+sleep 2
+picture novel
+tapat 364 87
+sleep 3
+picture outline
+== cast
+tapat 407 87
+sleep 2
+tap Craft stats
+sleep 10
+tap Cast
+sleep 2
+place 70 Cast
+sleep 3
+# Down in the table, to chapters in which all three are named.
+drag 300 540 -250
+sleep 2
+drag 300 540 -250
+sleep 2
+drag 300 540 -91
+sleep 2
+picture cast

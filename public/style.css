@@ -152,7 +152,20 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 /* Collections, manuscript controls and download previews */
 .page-top,.project-top,.pref,dialog header{justify-content:space-between;gap:1rem}
 .page-top{flex-wrap:wrap}
-.tabs{gap:1.75rem;border-bottom:1px solid var(--line);margin:1.5rem 0 1.65rem;overflow:auto}
+.tabs{gap:1.75rem;border-bottom:1px solid var(--line);margin:1.5rem 0 1.65rem;overflow:auto hidden}
+/* The order of the manuscripts sits beside the tabs, or below them if there isn't room. */
+#browse{container:shelves/inline-size}
+.shelves{display:flex;align-items:flex-end;margin:1.5rem 0 1.65rem}
+.shelves .tabs{flex:1;margin:0}
+.shelf-order{display:contents}
+#library-order{flex:none;max-width:100%;min-height:2.75rem;margin-top:-.4rem;padding:.3rem 1.45rem .385rem 1rem;border:0;border-bottom:1px solid var(--line);background-color:transparent;background-position:right center;color:var(--muted);font-size:.875rem;text-align-last:right}
+#library-order:not(:focus-visible),:root:not([data-keys]) #library-order{border-radius:0}
+@media(hover:hover){#library-order:hover{color:var(--accent)}}
+@container shelves (max-width:28em){
+ .shelves{display:block;margin-bottom:.35rem}
+ #library-order{display:block;margin:.35rem 0 0 auto;padding-left:.2rem;border:0}
+}
+@media(pointer:coarse){#library-order{font-size:1rem}}
 .tab{padding:.5rem 0 .75rem;margin-bottom:-1px;font-weight:550;color:var(--muted);border-bottom:2px solid transparent;font-size:.96rem;white-space:nowrap}
 .tab[aria-pressed=true]{color:var(--accent);font-weight:650;border-color:var(--accent)}
 input:not([type=checkbox],[type=radio],[type=range]),select,.search{border:1px solid var(--line);border-radius:.5rem;padding:.65rem .8rem;min-height:2.6rem;min-width:0;background:var(--paper);font:400 1rem/1.4 var(--sans)}
@@ -242,7 +255,8 @@ input[type=file]::file-selector-button{border:0;padding:.27rem .5rem;border-radi
 #icon-list{height:min(52dvh,27rem);overflow-y:auto;overscroll-behavior:contain;margin:0 -.4rem;padding:.4rem}
 #icon-list h3{margin:1.35rem 0 .6rem;font:640 .87rem/1.4 var(--sans);letter-spacing:0;color:var(--muted)}
 #icon-list h3:first-child{margin-top:0}
-.icon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(3.25rem,1fr));gap:.5rem}
+/* Three in a row even at 320 points in the largest text. */
+.icon-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(3.25rem,(100% - 1.01rem)/3),1fr));gap:.5rem}
 .icon-grid button{display:grid;place-items:center;aspect-ratio:1;border:1px solid var(--line);border-radius:.5rem}
 .icon-grid .icon{width:1.4rem;height:1.4rem}
 @media(hover:hover){.icon-grid button:hover{background:var(--faint)}}
@@ -361,6 +375,7 @@ dialog:has(.recovery) #change-status{margin:0}
  .row strong{font-size:1.08rem}
  .meta{font-size:.8rem}
  .row .meta{max-width:4rem;text-align:right}
+ .row[data-action=version] .meta{max-width:none;text-align:left}
  .tabs{gap:1.3rem}
  .tab{font-size:.91rem}
  .pref{flex-wrap:wrap}
@@ -530,7 +545,7 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
 :is(#editor,.chapter-copy) .h4,.prose h4{font-size:1.06em}
 :is(#editor,.chapter-copy) .h5,.prose h5{font-size:1em}
 :is(#editor,.chapter-copy) .h6,.prose h6{font-size:.94em;color:var(--muted)}
-:is(#editor,.chapter-copy) .link,.prose a,.pref a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
+:is(#editor,.chapter-copy) .link,.prose :is(a,.link),.pref a{color:var(--accent);text-decoration:underline;text-underline-offset:.15em;text-decoration-thickness:.06em}
 :is(#editor,.chapter-copy) .url{font:.78em var(--sans);color:var(--muted);overflow-wrap:anywhere}
 :is(#editor,.chapter-copy) .note,.prose .footnotes{font-size:.9em;color:var(--muted)}
 :is(#editor,.chapter-copy) sup,.prose sup{font:600 .7em/0 var(--sans);color:var(--accent)}
@@ -631,6 +646,8 @@ body:has(.outline:modal){overflow:hidden}
 .browse-month .row:last-child{border-bottom:0}
 /* One by one, as older WebKit versions drop the color from the shorthand. */
 ::highlight(spelling){text-decoration-line:underline;text-decoration-style:wavy;text-decoration-color:var(--error)}
+/* iOS marks a few of the words as well, in its own way. */
+[data-spelling] ::spelling-error{text-decoration-line:none}
 /* Every match but the current one. Amber, as green is a selection or the writer's own highlight. */
 :root{--found:#faebca}
 @media screen{
@@ -714,3 +731,20 @@ html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
  .project-top :is(.back,[data-action=outline]){font-size:0;gap:0}
  .project-top [data-action=chapters]{padding-inline:0}
 }
+
+/* Links to days and manuscripts: the list after an @, and the way back. */
+.prose .link{cursor:pointer}
+.prose .link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:.15rem}
+.at-list{position:fixed;z-index:5;width:max-content;min-width:min(17rem,calc(100vw - 16px));max-width:min(26rem,calc(100vw - 16px));padding:.3rem;background:var(--paper);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 .35rem 1.4rem #18271e1c;font-size:.95rem}
+.at-list [role=listbox]{max-height:min(19rem,40vh);overflow-y:auto;overscroll-behavior:contain}
+.at-list [role=option]{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 1.4rem;padding:.42rem .62rem;border-radius:.4rem;cursor:pointer}
+.at-list [role=option] span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.at-list small{flex:none;font-size:.82rem}
+.at-list [aria-selected=true]{background:var(--soft);color:var(--accent)}
+@media(hover:hover){.at-list [role=option]:hover:not([aria-selected=true]){background:var(--faint)}}
+.go-back{width:min(calc(100% - var(--gutter)*2),var(--width));margin-inline:auto;border-top:1px solid var(--line);padding-block:.3rem}
+.go-back .text-btn{max-width:100%;min-height:2rem;justify-content:flex-start;gap:.3rem;text-align:left;overflow-wrap:anywhere}
+.go-back .icon{margin-left:-.25rem}
+#dock:has(.go-back)~#toast{bottom:calc(var(--dock) + 3.6rem)}
+.focusing .go-back{display:none}
+@media print{.at-list{display:none}.prose .link{color:inherit;text-decoration:none}}

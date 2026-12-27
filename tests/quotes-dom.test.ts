@@ -357,6 +357,27 @@ test('one command makes the quotes of a manuscript consistent without touching a
   assert.equal(quoteChanges({kind:'script', chapters:[{id:'1', title:'', text:`ANNE (CONT'D)\nIt's.`}]})[0]?.text, `ANNE (CONT'D)\nIt’s.`)
 })
 
+test('changing the quotes breaks no picture, link or note', t => {
+  t.after(() => useQuotes({on:true}))
+  const change = (text: string) => quoteChanges({chapters:[{id:'1', title:'', text}]})[0]?.text
+  // The words are changed. Addresses, and names a definition is found by, aren't.
+  const cases = [
+    [`![Ivo's boat](ivo's.png "Ivo's") isn't`, `![Ivo’s boat](ivo's.png "Ivo's") isn’t`],
+    [`a[^it's] isn't\n\n[^it's]: Ivo's`, `a[^it's] isn’t\n\n[^it's]: Ivo’s`],
+    [`[it's] [it's][] ![it's] ![a'b][it's] [a'b][it's] isn't\n\n[it's]: http://a.org`, `[it's] [it's][] ![it's] ![a’b][it's] [a’b][it's] isn’t\n\n[it's]: http://a.org`],
+    [`[http://a.org/it's](http://a.org/it's) [www.it's one](http://a.org) isn't`, `[http://a.org/it's](http://a.org/it's) [www.it’s one](http://a.org) isn’t`],
+  ] as const
+  for (const [straight, curly] of cases) {
+    useQuotes({on:true})
+    assert.equal(change(straight), curly)
+    useQuotes({on:false})
+    assert.equal(change(curly), straight)
+    const other = curly.replaceAll("'", '’')
+    // Neither do curly ones that were there from the start.
+    assert.equal(change(other), curly.replaceAll('’', '#').replaceAll("'", '’').replaceAll('#', "'"))
+  }
+})
+
 test('making quotes consistent changes no count and no word of the writer’s own', t => {
   useQuotes({on:false})
   const day = blankEntry('2026-12-21'), chapter: Chapter = {id:'1', title:'', text:''}
