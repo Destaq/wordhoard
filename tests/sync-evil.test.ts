@@ -3,7 +3,8 @@
 // emptied, records nobody can read for a while, sync off and on, and lost, late
 // and refused answers. A longer run:
 //   SYNC_RUNS=200 SYNC_FROM=1 SYNC_DEVICES=3 node --test tests/sync-evil.test.ts
-// SYNC_ONLY names what may happen, as in SYNC_ONLY=files,restore.
+// SYNC_ONLY names what may happen, as in SYNC_ONLY=files,restore. Four devices
+// run only with SYNC_DEVICES=4.
 import assert from 'node:assert/strict'
 import { env } from 'node:process'
 import { readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -30,7 +31,7 @@ const tally: Record<string, number> = {}
 async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, length: number) {
   const random = randomSource(seed), pick = <T>(list: readonly T[]) => list[random() % list.length] as T, oracle = new Oracle()
   let cloud = new Set<string>(), made = 0
-  const place = world(t), kinds = ['mac', 'iphone', 'ipad'] as const, log: string[] = [], files: { file: string, dead: Set<string> }[] = []
+  const place = world(t), kinds = ['mac', 'iphone', 'ipad', 'web'] as const, log: string[] = [], files: { file: string, dead: Set<string> }[] = []
   const people = kinds.slice(0, count).map(kind => new Person(place.device(kind, kind, '2027-01-08T08:00:00Z'))), everyone = [...people]
   const dayAt = (n: number) => new Date(Date.UTC(2027, 0, 8 + n)).toISOString().slice(0, 10)
   const phrase = () => Array.from({ length: 1 + random() % 4 }, () => oracle.word()).join(' ')
@@ -266,7 +267,7 @@ async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, 
   } finally { for (const p of people) await p.device.stop().catch(() => {}) }
 }
 
-for (const [count, length] of [[2, 45], [3, 45]] as const) if (!only || only === count)
+for (const [count, length] of [[2, 45], [3, 45], [4, 45]] as const) if (only ? only === count : count < 4)
   test(`${count} real stores lose nothing when everything goes wrong at once`, { skip }, async t => {
     let twice = 0
     const wrong: string[] = []

@@ -124,8 +124,17 @@ print(*sorted({i["PixelWidth"] for i in json.load(sys.stdin) if i.get("AssetType
     otool -L "$contents/MacOS/Wordhoard" | grep -q '/CloudKit\.framework' && ok "linked with CloudKit" || no "not linked with CloudKit"
     strings - "$contents/MacOS/Wordhoard" >"$work/strings"
     # By the names of their types, since Swift hides short texts from strings.
-    got=$(grep -m5 -E '^(Updater|UpdatePackage|Loopback|FakeCloud|Trial)$|github|hdiutil|/bin/sh' "$work/strings" || true)
+    got=$(grep -m5 -E '^(Updater|UpdatePackage|Loopback|FakeCloud)$|github|hdiutil|/bin/sh' "$work/strings" || true)
     for key in JournalFinder SyncRunner CloudKitCloud DownloadedApp; do grep -qx $key "$work/strings" || got="$got, but no $key"; done
+    # Trial is also the name of a zone in iCloud, which every app knows. The type
+    # has its name in the section with the other types, for each processor.
+    for key in $(lipo -archs "$contents/MacOS/Wordhoard"); do
+        lipo "$contents/MacOS/Wordhoard" -thin "$key" -output "$work/thin"
+        segedit "$work/thin" -extract __TEXT __const "$work/const"
+        tr '\0' '\n' <"$work/const" | LC_ALL=C sed -nE 's/^(.*[^A-Za-z0-9_])?([A-Za-z0-9_]+)$/\2/p' >"$work/types"
+        grep -qx JournalFinder "$work/types" || got="$got, but no types for $key"
+        ! grep -qx Trial "$work/types" || got="$got Trial for $key"
+    done
     [[ -z "$got" ]] && ok "sync, and no updater, port or test mode" || no "this doesn't belong in it: $got"
     got=$(cd "$app" && find . \( -iname '*test*' ! -name SelfTest.js -o -name '*.map' -o -name '*.ts' -o -name '*.xctest' -o -name .DS_Store \
         -o -name '*backup.json' -o -name '*.swift' -o -name '*.sh' -o -name '*.md' \) ! -path '*/public/licenses/*' -print)

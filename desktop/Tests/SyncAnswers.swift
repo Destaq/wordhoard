@@ -30,8 +30,13 @@ func syncAnswer(_ question: [String: Any]) throws -> Any {
                                             newLine: { text("line") }).json
     case "compare":
         let answer = SyncAncestry.compare(try envelope(question["cloud"])!, writer: text("writer"), was: Set((question["was"] as? [String] ?? []).map(SyncAncestry.short)), library: text("library"), base: try envelope(question["base"]),
-                                          sent: try envelopes("sent"), unchanged: question["unchanged"] as? Bool == true)
+                                          sent: try envelopes("sent"), unchanged: question["unchanged"] as? Bool == true) { (question["stands"] as? [String] ?? []).contains($0.batch) }
         return ["verdict": answer.verdict.rawValue, "base": answer.base?.json ?? "", "sent": answer.sent.map(\.json)] as Record
+    case "stands":
+        let base = question["base"] as? Record, here = question["here"] as? Record
+        return [SyncAncestry.standsFor(record("sent"), base: base, here: here, cloud: record("cloud")) { question["complete"] as? Bool == true },
+                SyncAncestry.stillMade(record("sent"), base: base, here: here), SyncAncestry.holds(record("cloud"), record("sent")),
+                SyncAncestry.keepsAdded(record("cloud"), record("sent"), base: base)]
     case "reordered":
         let places = record("places")
         return SyncAncestry.reordered(question["texts"] as! [String]) { places[$0] as? [Int] }

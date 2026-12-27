@@ -2,7 +2,7 @@
 // merging, base and counting code is the app's own. Only the store and
 // iCloud are pretend, and as small as the rules allow.
 import assert from 'node:assert/strict'
-import {acceptedBase, ancestry, nextVersion, textBase} from '../src/ancestry.ts'
+import {acceptedBase, ancestry, nextVersion, onlyAdded, standsFor, textBase} from '../src/ancestry.ts'
 import {combine, type Arrival} from '../src/combine.ts'
 import {hash} from '../src/hash.ts'
 import {blankEntry, closeEntry, dailyCount, joinChapters, placeholder, recordEdit, recordManuscriptEdit, restoreChapters, splitChapter,
@@ -271,14 +271,28 @@ export class Device {
   settleSent(name: string, keep: readonly Envelope[]) {
     this.sent = this.sent.filter(row => row.name !== name || keep.includes(row.envelope))
   }
+  // Nothing was taken out of a text here that iCloud doesn't know of, or put back again.
+  onlyBehind(cloud: Cloud, bodies: ReadonlyMap<string, SyncBody>, sent: readonly {name: string, envelope: Envelope}[]) {
+    return [...this.base].every(([name, {envelope: base}]) => {
+      if (!('text' in base.body) || 'gone' in base.body && base.body.gone) return true
+      const here = bodies.get(name), trail = cloud.records.get(name)?.envelope.trail ?? []
+      if (!here) return false
+      const hash = bodyHash(here), rows = sent.filter(row => row.name === name).map(row => row.envelope)
+      return onlyAdded(here, rows, base.body) || hash !== bodyHash(base.body) && rows.some(row => row.line === base.line && bodyHash(row.body) === hash &&
+        trail.some(step => step[0] === row.n && step[1] === hash))
+    })
+  }
   fetch(cloud: Cloud, keep = false) {
     this.countParts()
+    const before = this.bodies(), sent = this.sent
+    let onlyBehind: boolean | undefined
     const local = this.bodies(), arrivals: Arrival[] = [], bases = new Map<string, {envelope: Envelope, tag: number}>(), days = new Set<string>()
     for (const [name, {envelope, tag}] of cloud.records) {
       const base = this.base.get(name), rows = this.sent.filter(row => row.name === name).map(row => row.envelope)
       if (base?.tag === tag && !rows.length) continue
       let here = local.get(name) ?? this.parts.get(name)
-      const found = ancestry(envelope, {writer: this.writer, library: 'library', base: base?.envelope, sent: rows, unchanged: !!base && same(here, base.envelope.body)})
+      const found = ancestry(envelope, {writer: this.writer, library: 'library', base: base?.envelope, sent: rows, unchanged: !!base && same(here, base.envelope.body),
+        standsFor: row => standsFor(row.body, base?.envelope.body, here, envelope.body, () => onlyBehind ??= this.onlyBehind(cloud, before, sent))})
       assert.notEqual(found.verdict, 'otherLibrary')
       if (found.verdict === 'ignore') continue
       this.settleSent(name, found.sent)

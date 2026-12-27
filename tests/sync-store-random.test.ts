@@ -3,6 +3,7 @@
 // "Upload it again" goes wrong in every way as well, also while the last words
 // of a device that never comes back wait on another one. A longer run:
 //   SYNC_RUNS=200 SYNC_FROM=1 node --test tests/sync-store-random.test.ts
+// SYNC_DEVICES=4 runs it with four devices, instead of with two and three.
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -40,7 +41,7 @@ const note = (what: string) => { happened[what] = (happened[what] ?? 0) + 1 }
 async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, length: number, mode: Mode) {
   const chokes = mode === 'chokes', resets = mode === 'resets'
   const random = randomSource(seed), pick = <T>(list: readonly T[]) => list[random() % list.length] as T, oracle = new Oracle(), cloud = new Set<string>()
-  const place = world(t), kinds = ['mac', 'iphone', 'ipad'] as const, log: string[] = []
+  const place = world(t), kinds = ['mac', 'iphone', 'ipad', 'web'] as const, log: string[] = []
   const people = kinds.slice(0, count).map(kind => new Person(place.device(kind, kind, '2027-01-08T08:00:00Z'))), everyone = [...people]
   const dayAt = (n: number) => new Date(Date.UTC(2027, 0, 8 + n)).toISOString().slice(0, 10)
   const phrase = () => {
@@ -342,8 +343,8 @@ async function play(t: Pick<TestContext, 'after'>, seed: number, count: number, 
 }
 
 const also = { plain: '', chokes: ', though some can’t combine everything', resets: ', though iCloud’s security is reset' }
-const only = env.SYNC_MODE
-for (const mode of ['plain', 'chokes', 'resets'] as const) if (!only || only === mode) for (const [count, length] of [[2, 40], [3, 50]] as const)
+const only = env.SYNC_MODE, devices = Number(env.SYNC_DEVICES ?? 0)
+for (const mode of ['plain', 'chokes', 'resets'] as const) if (!only || only === mode) for (const [count, length] of [[2, 40], [3, 50], [4, 60]] as const) if (devices ? count === devices : count < 4)
   test(`${count} real stores end equal and lose nothing${also[mode]}`, { skip }, async t => {
     for (let seed = from; seed < from + runs; seed++) {
       // Each run stops its own devices. Kept until the end, those of a long run fill the memory.

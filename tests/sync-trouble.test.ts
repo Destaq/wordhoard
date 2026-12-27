@@ -5,7 +5,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
-import { restoreChapters } from '../src/journal.ts'
+import { recordEdit, recordManuscriptEdit, restoreChapters } from '../src/journal.ts'
+import { copiedSource } from '../src/origins.ts'
 import { copyHome, skip, world } from './sync-devices.ts'
 import { bookID, pair, quiet, settle, uuid, Writer } from './sync-writer.ts'
 
@@ -377,6 +378,40 @@ test('two devices don’t correct today’s copy of a chapter without end', { sk
   await mac.chapter('2027-01-11', uuid(1), text => text + ' And more.')
   await settle(mac, phone)
   assert.equal((await phone.chapters())[0]?.text, 'One two three. Written on the Mac. And more.')
+})
+
+test('a manuscript waits with a chapter that came back and can’t be sent yet', { skip }, async t => {
+  const { place, mac, phone } = await pair(t, async mac => {
+    await mac.page(day, () => 'The ferry was late.\nNobody came.')
+    await mac.addChapters(day, ['One.', 'Two.'])
+  })
+  // On the iPhone a line goes from the page into the first chapter. The Mac deletes that chapter.
+  await phone.book(day, (project, entry) => {
+    const [chapter] = project.chapters, line = 'Nobody came.', start = entry.text.indexOf(line)
+    assert.ok(chapter)
+    const source = copiedSource(entry, start, start + line.length, line), at = chapter.text.length
+    recordEdit(entry, entry.text.slice(0, start - 1), phone.device.now, 0, 'deleteByCut', '', { start: start - 1, end: start + line.length })
+    recordManuscriptEdit(entry, project, chapter, chapter.text + '\n', phone.device.now, 'insertLineBreak', '\n', 0, { start: at, end: at })
+    recordManuscriptEdit(entry, project, chapter, chapter.text + line, phone.device.now, 'insertFromPaste', line, 0, { start: at + 1, end: at + 1, internal: true, ...source })
+  })
+  await mac.book(day, (project, entry) => { restoreChapters(entry, project, project.chapters.slice(1), mac.device.now) })
+  await mac.sync()
+  place.write('faults', [{ device: 'phone', call: 'save', kind: 'never' }])
+  await phone.sync('offline')
+  assert.deepEqual((await phone.chapters()).map(c => c.text), ['One.\nNobody came.', 'Two.'])
+  // Before the iPhone can send it, nobody can read the page for a while. The
+  // chapter waits for it, and so does the list that names the chapter. Alone, the
+  // Mac would take the chapter off again, and the iPhone would put it back, all day.
+  await mac.page(day, text => text + '\nRain.')
+  await mac.sync()
+  let good = ''
+  change(place, cloud => { const row = cloud.records['day.' + day]; assert.ok(row); good = row.envelope; row.envelope = 'nothing that can be read'; row.seq = ++cloud.seq })
+  await quiet(phone, mac)
+  assert.deepEqual([(await mac.chapters()).map(c => c.text), (await phone.chapters()).map(c => c.text)], [['Two.'], ['One.\nNobody came.', 'Two.']])
+  change(place, cloud => { const row = cloud.records['day.' + day]; assert.ok(row); row.envelope = good; row.seq = ++cloud.seq })
+  await settle(phone, mac)
+  assert.deepEqual((await mac.chapters()).map(c => c.text), ['One.\nNobody came.', 'Two.'])
+  assert.equal(await mac.text(day), 'The ferry was late.\nRain.')
 })
 
 test('a first upload that is still going on isn’t called unreadable', { skip }, async t => {

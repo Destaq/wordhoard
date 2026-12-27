@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {acceptedBase, ancestry, nextTrail, nextVersion, reordered, shortWriter, textBase, type Mine} from '../src/ancestry.ts'
+import {acceptedBase, ancestry, holds, nextTrail, nextVersion, onlyAdded, reordered, shortWriter, standsFor, stillMade, textBase, type Mine} from '../src/ancestry.ts'
 import {mergeDay} from '../src/merge.ts'
-import {bodyHash, textHash, type DayBody, type Envelope, type TrailEntry} from '../src/records.ts'
+import {bodyHash, textHash, type ChapterBody, type DayBody, type Envelope, type TrailEntry} from '../src/records.ts'
 
 const library = 'library', day = '2027-01-05', line = 'line'
 const page = (text: string): DayBody => ({date: day, goal: 750, text, origins: text ? [[0, text.length, 'typed', day]] : []})
@@ -32,6 +32,87 @@ test('example O: two uploads with one number, and the other one won', () => {
   const five = versions(5), ours = next(phone, 'P\nPhone.', five), six = next(pad, 'P\nPad.', five), seven = next(pad, 'P\nPad!', six)
   const found = ancestry(seven, mine(five, [ours]))
   assert.deepEqual([found.verdict, found.base, found.sent], ['base', five, []])
+})
+test('the same change with the same number, from another device or made again, isn’t our upload', () => {
+  const five = versions(5, mac, 'O\nP'), lost = next(phone, 'O', five), theirs = next(pad, 'O', five)
+  assert.equal(lost.n, theirs.n)
+  // It never arrived, and P was put back here. The other device's deletion is the newer one.
+  assert.deepEqual(ancestry(theirs, mine(five, [lost])), {verdict: 'base', base: five, sent: []})
+  assert.deepEqual(ancestry(next(pad, 'O\nQ', theirs), mine(five, [lost])), {verdict: 'base', base: five, sent: []})
+  // Our own upload, seen under another device's version.
+  assert.equal(ancestry(next(pad, 'O\nQ', lost), mine(five, [lost])).base, lost)
+  // Of two with one number and one text, the one that arrived.
+  const again = next(phone, 'O', five)
+  assert.equal(ancestry(again, mine(five, [lost, again])).base, again)
+  // Made again by this journal, after the copy of it that is here now. This one
+  // can't remember that, so nothing is the base: P may have been put back since.
+  assert.equal(ancestry(again, mine(five, [lost])).verdict, 'none')
+  assert.equal(ancestry(again, mine(five, [lost], true)).base, five)
+  assert.equal(ancestry(again, mine(five, [lost], false, pad)).verdict, 'none')
+})
+test('the same content under another batch holds as the base only if that is safe', () => {
+  const five = versions(5, mac, 'O\nP'), lost = next(phone, 'O', five), theirs = next(pad, 'O', five), back = next(pad, 'O\nP', theirs)
+  const asked: Envelope[] = [], stands = (yes: boolean) => ({standsFor: (row: Envelope) => { asked.push(row); return yes }})
+  assert.equal(ancestry(back, {...mine(five, [lost]), ...stands(true)}).base, lost)
+  assert.equal(ancestry(back, {...mine(five, [lost]), ...stands(false)}).base, five)
+  assert.deepEqual(asked.splice(0), [lost, lost])
+  // Our own batch needs no question, and another number or content gets none.
+  assert.equal(ancestry(next(pad, 'O\nQ', lost), {...mine(five, [lost]), ...stands(false)}).base, lost)
+  assert.equal(ancestry(next(pad, 'O\nQ', five), {...mine(five, [lost]), ...stands(true)}).base, five)
+  assert.deepEqual(asked, [])
+  // Sent again by this journal, after the copy that is here.
+  const again = next(phone, 'O', five)
+  assert.equal(ancestry(again, {...mine(five, [lost]), ...stands(true)}).base, lost)
+  assert.equal(ancestry(again, {...mine(five, [lost]), ...stands(false)}).verdict, 'none')
+})
+test('when the same content under another batch is safe', () => {
+  const full = page('One two.\nThe three four.\nFive.'), cut = page('One two.\nFive.'), no = () => false, yes = () => true
+  const safe = (sent: DayBody, base: DayBody, here: DayBody, cloud: DayBody, complete = no) => standsFor(sent, base, here, cloud, complete)
+  // A paragraph was cut, and came back in iCloud.
+  assert.equal(safe(cut, full, cut, full), true)
+  assert.equal(safe(cut, full, page('One two.\nThe Six.\nFive.'), full), true)
+  // Common words are in other sentences too. That doesn't put it back.
+  assert.equal(safe(cut, full, page('One two.\nFive.\nFour and three, the end.'), full), true)
+  // Something else was deleted there as well, that was in the base.
+  assert.equal(safe(cut, full, page('One two.\nFive. Six.'), page('The three four.\nFive.')), true)
+  // The rest of the chapter was deleted there, and that is for the whole of it.
+  const chapter = (text: string, gone = false): ChapterBody => ({id: 'c', book: 'b', title: '', text, origins: [], gone})
+  assert.equal(standsFor(chapter('A'), chapter('A\nB'), chapter('A'), chapter('A', true), no), false)
+  assert.equal(standsFor(chapter('A'), chapter('A\nB'), chapter('A'), chapter('A', true), yes), true)
+  assert.equal(standsFor(chapter('A', true), chapter('A'), chapter('A', true), chapter('A'), no), true)
+  // It was put back here, and maybe something was written as well.
+  assert.equal(safe(cut, full, full, cut, yes), false)
+  assert.equal(safe(cut, full, page('One two.\nThe three four.\nFive. Six.'), cut, yes), false)
+  // It was pasted. If it is gone from iCloud's version, it may be nowhere else.
+  assert.equal(safe(full, cut, full, cut), false)
+  assert.equal(safe(full, cut, full, cut, yes), true)
+  assert.equal(safe(full, cut, page(full.text + ' Six.'), cut, yes), false)
+  assert.equal(safe(full, cut, page(full.text + ' Six.'), page(full.text + ' Seven.')), true)
+  // Pasted, and gone again here.
+  assert.equal(safe(full, cut, cut, full, yes), false)
+  // Gone there, and its words are in another sentence. Or gone here.
+  assert.equal(safe(full, cut, page(full.text + ' Six.'), page(cut.text + ' Four and three, the end.')), false)
+  assert.equal(safe(full, cut, page(cut.text + ' Four and three, the end.'), full, yes), false)
+  // The end of a sentence was cut, and only the full stop is new.
+  assert.equal(safe(page('Rain.'), page('Rain on the roof.'), page('Rain and wind.'), page('Rain.')), true)
+  // Only the order or the title is different: then nothing else may have changed.
+  assert.equal(safe(page('B\nA'), page('A\nB'), page('A\nB\nC'), page('B\nA'), yes), false)
+  const titled = {...cut, title: 'Title'}
+  assert.equal(safe(titled, cut, titled, titled), true)
+  assert.equal(safe(titled, cut, cut, titled, yes), false)
+  assert.equal(safe(titled, full, {...cut, title: 'Other'}, titled, yes), false)
+  assert.equal(standsFor({goal: 5}, {goal: 4}, {goal: 5}, {goal: 6}, no), true)
+  assert.equal(standsFor({goal: 5}, {goal: 4}, {goal: 4}, {goal: 5}, yes), false)
+  assert.equal(stillMade(cut, full, undefined), false)
+  assert.equal(holds(page('a b\n***'), page('a\nb')), true)
+  assert.equal(holds(page('a\nb'), page('a b\n***')), false)
+  assert.equal(holds(page('a b'), page('a a')), false)
+  // Nothing was taken out, not even in an upload after which it was put back.
+  const base = versions(5, mac, full.text), sent = [next(phone, cut.text, base)]
+  assert.equal(onlyAdded(page(full.text + ' Six.'), [], full), true)
+  assert.equal(onlyAdded(cut, [], full), false)
+  assert.equal(onlyAdded(full, sent, full), false)
+  assert.equal(onlyAdded(full, [next(phone, full.text + ' Six.', base)], full), true)
 })
 test('an upload that may still land is kept, one that never did is dropped', () => {
   const five = versions(5), six = next(phone, 'P\nOne.', five), late = {...six, n: 9}

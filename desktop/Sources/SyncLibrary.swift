@@ -470,9 +470,11 @@ final class SyncLibrary {
             for body in [try body(name), envelope(name)?.body, files[name]?.last?.body, others(name)] {
                 if let body { keys.formUnion(Self.addresses(body)) }
             }
-            // A manuscript can't arrive without its new chapters.
+            // A manuscript can't arrive without its new chapters, or without one that is
+            // deleted in iCloud and came back here. Others would only take it off the list.
             if name.hasPrefix("book."), names.contains(name) {
-                for id in try body(name)?["order"] as? [String] ?? [] where base["chapter." + id] == nil { keys.insert("chapter " + id) }
+                for id in try body(name)?["order"] as? [String] ?? []
+                    where base["chapter." + id] == nil || envelope("chapter." + id)?.body["gone"] as? Bool == true { keys.insert("chapter " + id) }
             } else if name.hasPrefix("chapter."), base[name] == nil, let book = try body(name)?["book"] as? String,
                       base["book." + book] == nil { keys.insert("book " + book) }
             if name.hasPrefix("book."), base[name] == nil { keys.insert("book " + SyncRecords.key(name)) }

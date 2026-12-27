@@ -359,7 +359,7 @@ Once the release commit is on GitHub, upload both files together. Replace the
 version number, and put the release notes in `notes.md`.
 
 ```sh
-gh release create v1.2.0 --target main --title "Wordhoard 1.2.0" --notes-file notes.md \
+gh release create v1.2.1 --target main --title "Wordhoard 1.2.1" --notes-file notes.md \
   desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
 npm run downloads
 ```

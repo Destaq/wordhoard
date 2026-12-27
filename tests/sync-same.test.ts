@@ -2,7 +2,7 @@
 // the same bytes. One difference would send a document back and forth for ever.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ancestry, nextVersion, reordered } from '../src/ancestry.ts'
+import { ancestry, holds, keepsAdded, nextVersion, reordered, standsFor, stillMade } from '../src/ancestry.ts'
 import { applyParts, closedWords, mergeParts, missingWords, openWords, ownTimes, partBefore, showing, type Places } from '../src/parts.ts'
 import { bookBody, bookdayBodies, canonicalJSON, chapterBody, dayBody, nameOf, readEnvelope, textHash, type Envelope, type Part, type SyncBody } from '../src/records.ts'
 import { hash } from '../src/hash.ts'
@@ -115,6 +115,51 @@ test('Swift and TypeScript give the same answers', { skip }, async t => {
       assert.equal(answer.verdict, devices === 15 ? 'none' : 'base')
       assert.equal((await ask('compare', { cloud, writer: mine, library: id(50), base, sent, unchanged: false }) as { verdict: string }).verdict, answer.verdict)
     }
+  })
+
+  // The same number and the same content as a lost upload, but not that upload.
+  await t.test('the same change on another device, or made again', async () => {
+    const [mine, other] = [id(31), '327b315f-70de-4b87-912d-000000000031']
+    const sender = (batch: number, writer: string) => ({ library: id(50), writer, from: 'mac' as const, at: 1, day, batch: id(batch), newLine: () => id(41) })
+    const base = nextVersion({ goal: 1 }, undefined, [], sender(100, other)), sent = [nextVersion({ goal: 2 }, base, [], sender(101, mine))]
+    const theirs = nextVersion({ goal: 2 }, base, [], sender(102, other)), again = nextVersion({ goal: 2 }, base, [], sender(103, mine))
+    for (const [cloud, unchanged, verdict, found] of [[theirs, false, 'base', base], [theirs, true, 'base', base], [nextVersion({ goal: 3 }, theirs, [], sender(104, other)), false, 'base', base],
+      [sent[0], false, 'base', sent[0]], [again, false, 'none', undefined], [again, true, 'base', base]] as [Envelope, boolean, string, Envelope | undefined][]) {
+      const answer = ancestry(cloud, { writer: mine, library: id(50), base, sent, unchanged })
+      assert.deepEqual(answer, { verdict, ...(found && { base: found }), sent: [] })
+      assert.deepEqual(await ask('compare', { cloud, writer: mine, library: id(50), base, sent, unchanged }), { verdict, base: found ? canonicalJSON(found) : '', sent: [] })
+    }
+  })
+
+  // Which of them may be taken for the lost upload all the same.
+  await t.test('the same content under another batch', async () => {
+    const [mine, other] = [id(31), '327b315f-70de-4b87-912d-000000000031'], tally = [0, 0, 0, 0, 0]
+    const sender = (batch: number, writer: string) => ({ library: id(50), writer, from: 'mac' as const, at: 1, day, batch: id(batch), newLine: () => id(41) })
+    for (let seed = 1; seed <= 1500; seed++) {
+      const { random, pick } = maker(seed), goal = seed % 10 === 0, lines = ['One.', 'two, three', 'A\u0301 "a" \u00c1', '***', 'a-b two', '\u00a0x', 'One', '\u{1f411}\tthree\r']
+      const change = (text: string) => {
+        const list = text ? text.split('\n') : [], at = random() % (list.length + 1)
+        if (random() % 2) list.splice(at, 1); else list.splice(at, 0, pick(lines))
+        return list.join('\n')
+      }
+      const first = Array.from({ length: 1 + random() % 4 }, () => pick(lines)).join('\n'), chapter = random() % 2 === 0
+      const body = (text: string): SyncBody => goal ? { goal: 1 + text.length % 3 } : chapter
+        ? { id: id(2), book: id(1), title: random() % 8 ? '' : 'Title', text, origins: [], gone: random() % 6 === 0 } : { date: day, text, goal: random() % 8 ? 750 : 500, origins: [], ...(random() % 8 === 0 && { title: 'Title' }) }
+      const sentText = change(first), base = random() % 10 ? body(first) : undefined, sent = body(sentText)
+      const from = (n: number) => n % 3 === 0 ? structuredClone(sent) : n % 3 === 1 ? body(change(sentText)) : body(change(first))
+      const here = random() % 20 ? from(random()) : undefined, cloud = from(random()), complete = random() % 2 === 0
+      const answer = [standsFor(sent, base, here, cloud, () => complete), stillMade(sent, base, here), holds(cloud, sent), keepsAdded(cloud, sent, base)]
+      assert.deepEqual(await ask('stands', { sent, base, here, cloud, complete }), answer, `seed ${seed}: ${JSON.stringify({ sent, base, here, cloud, complete })}`)
+      for (const [i, yes] of answer.entries()) if (yes) tally[i]!++
+      // And in the whole comparison.
+      if (!base) continue
+      const five = nextVersion(base, undefined, [], sender(100, other)), lost = nextVersion(sent, five, [], sender(101, mine)), twin = nextVersion(sent, five, [], sender(102, random() % 2 ? other : mine))
+      const now = nextVersion(cloud, twin, [], sender(103, other)), stands = answer[0] ? [lost.batch] : []
+      const found = ancestry(now, { writer: mine, library: id(50), base: five, sent: [lost], unchanged: false, standsFor: row => stands.includes(row.batch) })
+      assert.deepEqual(await ask('compare', { cloud: now, writer: mine, library: id(50), base: five, sent: [lost], unchanged: false, stands }), { verdict: found.verdict, base: found.base ? canonicalJSON(found.base) : '', sent: [] }, 'seed ' + seed)
+      if (stands.length) { assert.equal(found.base, lost); tally[4]!++ }
+    }
+    assert.ok(tally.every(n => n > 100 && n < 1400), String(tally))
   })
 
   await t.test('texts that were here in another order', async () => {

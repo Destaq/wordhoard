@@ -4,6 +4,7 @@ declare module 'node:test' {
   export interface TestContext {
     mock: { timers: { enable(options: {apis: ['Date'], now: Date} | {apis: ['setTimeout']}): void, tick(ms: number): void, setTime(ms: number): void, reset(): void } }
     test(name: string, run: (t: TestContext) => void | Promise<void>): Promise<void>
+    test(name: string, options: {todo?: string}, run: (t: TestContext) => void | Promise<void>): Promise<void>
     diagnostic(message: string): void
     skip(message: string): void
     after(cleanup: () => void | Promise<void>): void

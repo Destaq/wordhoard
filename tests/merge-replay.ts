@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {bookBody, type Pair} from '../src/records.ts'
 import {hash} from '../src/hash.ts'
+import {migrateCredit} from '../src/journal.ts'
 import {copiedSource} from '../src/origins.ts'
 import {placedWords, type Places} from '../src/parts.ts'
 import {randomSource} from './credit-seeds.ts'
@@ -154,7 +155,7 @@ export function replay(seed: number, count: number, steps: readonly Step[], cont
           if (!book || !chapter) break
           device.structure(book, book.chapters.filter(c => c !== chapter).toSpliced(b % book.chapters.length, 0, chapter))
           break
-        case 'rename': if (b % 3 === 0) today.title = 'Day ' + c
+        case 'rename': if (b % 3 === 0) { migrateCredit(today, []); today.title = 'Day ' + c } // As the app does before it shows a page.
         else if (b % 3 === 1 && chapter) chapter.title = 'Part ' + c
         else if (book) book.title = 'Book ' + c; break
         case 'choose': {

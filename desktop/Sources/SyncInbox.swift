@@ -57,6 +57,7 @@ final class SyncInbox {
     private var uploading = false                   // another device hasn't sent all of it yet
     private var columns = [String: String]()
     private var waiting = Record()
+    private var received = [String: Envelope]()     // what iCloud sent and can be read
 
     private let db: SQLite
     private var id: String
@@ -211,6 +212,7 @@ final class SyncInbox {
             names.remove("library")
         }
         guard known || rows.isEmpty else { return }
+        for case (let name, _, .known(let cloud)) in rows { received[name] = cloud }
 
         var open = Set(library.base.filter { $0.key.hasPrefix("group.") && $0.value.open }.map { SyncRecords.key($0.key) })
         var found = Set(library.base.keys.filter { $0.hasPrefix("group.") }.map(SyncRecords.key))
@@ -303,7 +305,10 @@ final class SyncInbox {
         var answer: SyncAncestry.Answer
         if file { answer = library.versions(name).compare(cloud, writers: library.earlierNames(name, files: true).union([library.writer]), hash: hash) }
         else {
-            answer = SyncAncestry.compare(cloud, writer: library.writer, was: library.earlierNames(name), library: cloud.library, base: mine, sent: sent, unchanged: mine?.hash == hash)
+            answer = SyncAncestry.compare(cloud, writer: library.writer, was: library.earlierNames(name), library: cloud.library, base: mine, sent: sent, unchanged: mine?.hash == hash) { row in
+                guard let here = part ? stored : try? self.library.body(name) else { return false }
+                return SyncAncestry.standsFor(row.body, base: mine?.body, here: here, cloud: cloud.body) { self.onlyBehind }
+            }
             if library.files[name] != nil { answer = library.versions(name).compare(cloud, writers: library.earlierNames(name).union([library.writer]), after: answer) }
         }
         switch answer.verdict {
@@ -349,6 +354,19 @@ final class SyncInbox {
                                      revision: library.revision(name), keep: settings.answer(name, cloud) == "keep", file: file, asks: asks)
     }
 
+    /// No text was taken out of any document here that iCloud doesn't know of. So
+    /// what is gone from its version of one of them is not the other half of
+    /// something that was only cut here, or put back only where it was cut.
+    private lazy var onlyBehind = library.damaged.isEmpty && Set(library.base.keys).union(library.hashes.keys).allSatisfy { name in
+        guard name.hasPrefix("day.") || name.hasPrefix("chapter."), let base = library.base[name], !base.gone else { return true }
+        let sent = library.sent(name)
+        if library.hashes[name] == base.hash, sent.isEmpty { return true }
+        guard let hash = library.hashes[name] else { return false }
+        if hash != base.hash, let cloud = received[name], sent.contains(where: { row in
+            row.line == cloud.line && row.hash == hash && cloud.trail.contains { $0.n == row.n && $0.body == hash }
+        }) { return true }
+        return (try? library.body(name)).map { SyncAncestry.onlyAdded($0, sent, base: library.envelope(name)?.body) } ?? false
+    }
     /// Any version we still hold with exactly this text.
     private func find(_ name: String, _ hash: String, _ here: Record?, _ base: Envelope?, _ sent: [Envelope]) -> Record? {
         guard name.hasPrefix("day.") || name.hasPrefix("chapter.") else { return nil }
