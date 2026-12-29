@@ -157,6 +157,7 @@ const pageNames: Record<string, [string, string]> = {
   en:['Contents', 'Notes'], cs:['Obsah', 'Poznámky'], sk:['Obsah', 'Poznámky'], de:['Inhalt', 'Anmerkungen'], fr:['Table des matières', 'Notes'],
   es:['Índice', 'Notas'], it:['Indice', 'Note'], pt:['Índice', 'Notas'], nl:['Inhoud', 'Noten'], pl:['Spis treści', 'Przypisy'],
   sv:['Innehåll', 'Noter'], da:['Indhold', 'Noter'], fi:['Sisällys', 'Viitteet'], ru:['Оглавление', 'Примечания'], uk:['Зміст', 'Примітки'],
+  he:['תוכן העניינים', 'הערות'], ar:['المحتويات', 'ملاحظات'],
 }
 export function namesFor(language: string) {
   const [contents, notes] = pageNames[language.slice(0, 2)] ?? pageNames.en!

@@ -4,6 +4,7 @@ import { headingTitle, pastedBreak } from './markdown.ts'
 import { chapterName, chapterTexts, manuscript, type Manuscript } from './manuscript.ts'
 import { titleText, wordContent, type Paragraph, type Run, type Table } from './docx-content.ts'
 import { exportPassage } from './scenes.ts'
+import { bookLanguage, namesFor } from './language.ts'
 import { bare, inline, printedRows, writeFountain } from './script.ts'
 import { zip } from './zip.ts'
 
@@ -336,7 +337,7 @@ export function entryDocx({title, date, text}: {title: string, date: string, tex
     p.kind === 'break' ? centered('* * *', after) : bodyParagraph(p)
   const body = [...(title ? [prose([{text:date}], keep)] : []), heading([{text:title || date, bold:true}], 1),
     ...(entry?.blocks ?? []).map(p => p.kind === 'table' ? table(p, width - 2 * inch) + paragraph('', '') : line(p)),
-    ...(notes.length ? [heading([{text:'Notes', bold:true}], 2)] : []), ...notes.map(line)]
+    ...(notes.length ? [heading([{text:namesFor(bookLanguage([text])).notes, bold:true}], 2)] : []), ...notes.map(line)]
   return zipDocx(title || date, '', styles('Times New Roman', 276), '', `<w:document xmlns:w="${w}" xmlns:r="${r}"><w:body>${body.join('')}
     <w:sectPr>
       <w:pgSz w:w="${width}" w:h="${height}"/>

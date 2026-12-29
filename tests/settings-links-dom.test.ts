@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {gzipSync} from 'node:zlib'
 import './dom.mjs'
 import {readFile} from 'node:fs/promises'
 import {blankEntry, iso, shift} from '../src/journal.ts'
@@ -70,6 +71,22 @@ test('help, acknowledgments and import on a Mac', async t => {
     assert.equal(rows[0], 'Salt & Tar different title or text in this file')
     assert.match(rows[1] ?? '', /^\w+, .*\d{4} · Fog$/)
     assert.equal(open, true)
+  })
+  await t.test('an automatic backup can be chosen as it is, and a damaged one says so', async () => {
+    const packed = gzipSync(JSON.stringify({snapshotSequence:3, version:2, entries:[day(shift(today, -7))], projects:[]}))
+    const choose = async (bytes: Uint8Array<ArrayBuffer>) => {
+      await click('[data-action=import]')
+      const file = get<HTMLInputElement>('#file'), result = get('#import-result')
+      assert.ok(file.accept.split(',').includes('.gz'))
+      Object.defineProperty(file, 'files', {value:[new File([bytes], '2026-12-20.json.gz')], configurable:true})
+      file.dispatchEvent(new Event('change', {bubbles:true}))
+      for (let i = 0; i < 100 && result.textContent === 'Checking file…'; i++) await tick(1)
+      const said = result.textContent
+      await click('[data-action=close]')
+      return said
+    }
+    assert.match(await choose(packed) ?? '', /^1 journal day .*Restore backup$/)
+    assert.equal(await choose(packed.slice(0, -20)), '“2026-12-20.json.gz” is damaged or incomplete. Choose another backup.')
   })
   await t.test('nothing is said when nothing is skipped', async () => {
     assert.deepEqual(await preview([day(shift(today, -6))], []), {said:undefined, rows:[], open:undefined})

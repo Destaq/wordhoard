@@ -71,7 +71,7 @@ If `journal.sqlite3` is missing but daily backups or SQLite temporary files
 remain, startup stops and identifies the newest backup if available.
 Keep the entire folder intact while recovering your journal. If you can't
 find it, move everything in the folder somewhere safe, reopen Wordhoard and
-import the newest `.json` file from the moved `backups/` in Settings. It holds
+import the newest daily copy from the moved `backups/` in Settings. It holds
 your writing from before that day's first change, without earlier versions.
 
 You can use both versions at once. Each save checks the revision inside
@@ -79,12 +79,23 @@ a write transaction. If another window saved a newer version, Wordhoard
 keeps your draft open for review.
 
 Before the first change of the day to a nonempty journal, Wordhoard saves
-a copy in `backups/`. It checks each copy on disk and keeps up to 14 daily
-backups. It sets damaged copies aside with a `.damaged-` suffix. If damaged
-writing prevents a backup, Wordhoard warns you. When the disk is nearly full, the
-app removes the oldest one or two copies to make room, always keeping the
-latest seven. If that isn't enough it skips the day's copy, warns you and still
-saves your writing.
+a copy in `backups/`, such as `2027-01-05.json.gz`. The copy is compressed to
+take up less space. You can import it as it is. To look inside, double-click it
+in Finder or use `gunzip`. The copy made before sync is turned on is compressed
+too, and Wordhoard never deletes it.
+
+Wordhoard 1.2.1 and earlier made plain `.json` copies. They stay as they are,
+and you can still import them. If you go back to one of those versions, unpack a
+compressed copy before you import it. If `journal.sqlite3` is missing, those
+versions don't notice the compressed copies and start an empty journal.
+
+Wordhoard checks each copy on disk and keeps up to 14 daily backups. If you
+unpack one in that folder, the two files count as one backup and are deleted
+together. A damaged copy is set aside with a `.damaged-` suffix. If damaged
+writing prevents a backup, Wordhoard warns you. When the disk is nearly full, it
+removes the oldest one or two backups to make room, but always keeps the latest
+seven. If that isn't enough, it skips the day's copy, warns you and still saves
+your writing.
 
 **Settings → Full backup** includes your writing, dated drafts, earlier
 versions, earned badges and daily goal. The backup is unencrypted and may
@@ -124,16 +135,26 @@ accessible to anyone signed in to your Mac account.
 
 Release copies check GitHub's latest release once a day and download it in
 the background. When you quit, Wordhoard saves your writing, copies the
-journal to `backups/before-<version>.sqlite3` and swaps the app in one step.
-It keeps the last three copies. It installs only apps that Apple has
-notarized and that are signed by the same developer. If a check fails, the
-app you have stays in place. Local builds don't update themselves. Neither
-do copies on a disk image or in a folder you can't write to.
+journal to `backups/before-<version>.sqlite3.gz` and swaps the app in one step.
+The version in the name is the one it updates to. Wordhoard keeps the last three
+of these copies. If you unpack one in that folder, the two files are deleted
+together. Wordhoard installs only apps that Apple has notarized and that are
+signed by the same developer. If a check fails, the app you have stays in place.
+Local builds don't update themselves. Neither do copies on a disk image or in a
+folder you can't write to.
 
-To go back to one of these copies, quit Wordhoard, move `journal.sqlite3`
-and any `-journal`, `-wal` and `-shm` files next to it somewhere safe,
-keeping them together. A file left behind can damage the copy. Then copy
-the backup (don't move it) to their place under the name `journal.sqlite3`.
+To go back to one of these copies (if you use sync, first
+[write to support](https://wordhoard.simonilincev.com/support)):
+
+1. Quit Wordhoard.
+2. Copy the file from `backups/` to your desktop. If its name ends in `.gz`,
+   double-click it to unpack it. Copies made by Wordhoard 1.2.1 and earlier, or
+   with very little free space, aren't compressed.
+3. Move `journal.sqlite3` and any `-journal`, `-wal` and `-shm` files next to it
+   somewhere safe, and keep them together. A file left behind can damage the
+   copy.
+4. Rename the unpacked file to `journal.sqlite3`, move it to where the old one
+   was and open Wordhoard.
 
 On supported Macs running macOS 26 or later, use the microphone button or
 ⌘⇧D to start and stop dictating. Apple may download speech files for your
@@ -359,7 +380,7 @@ Once the release commit is on GitHub, upload both files together. Replace the
 version number, and put the release notes in `notes.md`.
 
 ```sh
-gh release create v1.2.1 --target main --title "Wordhoard 1.2.1" --notes-file notes.md \
+gh release create v1.2.2 --target main --title "Wordhoard 1.2.2" --notes-file notes.md \
   desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
 npm run downloads
 ```

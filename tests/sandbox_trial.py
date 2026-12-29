@@ -264,7 +264,7 @@ def syncing(launch, outside, old, app, reset, click, type_at_end):
 
     def copies():
         """The daily backups have only a date for a name."""
-        return [p.name for p in (old / 'backups').glob('*.json') if not p.stem[0].isdigit()]
+        return [p.name for p in (old / 'backups').glob('*.json*') if not p.stem[0].isdigit()]
 
     def writers():
         found = set()

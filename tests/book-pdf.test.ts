@@ -195,6 +195,13 @@ test('nothing written is left out of an entry’s PDF', async () => {
   const without = await bookPdf(day, {plain:true, size:'a4', load})
   assert.ok(without.missing > 0)
   assert.match(readPdf(without.file).pages[0]!.text, /日記.*🐑/)
+  // The notes of an entry have their heading in its language.
+  for (const [text, notes] of [['הפרדס היה מתחת לזכוכית[^1].\n\n[^1]: זמן רב.', 'הערות'], ['كان البستان تحت الزجاج[^1].\n\n[^1]: منذ زمن.', 'ملاحظات']] as const) {
+    drawn.length = 0
+    const {file} = await bookPdf(readEntry('2026-12-26', '', text, 'en-US'), {plain:true, size:'a4', load, draw})
+    assert.ok(drawn.includes(notes), drawn.join())
+    assert.ok(!readPdf(file).pages[0]!.text.includes('Notes'))
+  }
 })
 
 test('the PDF keeps every address as it was typed, and prints the title like the text', async () => {

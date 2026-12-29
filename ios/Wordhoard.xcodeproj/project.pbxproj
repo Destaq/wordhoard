@@ -34,6 +34,7 @@
 		A5000000000000000000021B /* SyncTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011B /* SyncTypes.swift */; };
 		A5000000000000000000021C /* CloudKitCloud.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011C /* CloudKitCloud.swift */; };
 		A5000000000000000000021D /* HandoffFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011D /* HandoffFile.swift */; };
+		A50000000000000000000222 /* Gzip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000122 /* Gzip.swift */; };
 		A5000000000000000000021E /* SyncRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011E /* SyncRunner.swift */; };
 		A5000000000000000000021F /* SyncWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000000000000000000011F /* SyncWriter.swift */; };
 		A50000000000000000000220 /* Closeness.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000120 /* Closeness.swift */; };
@@ -88,6 +89,7 @@
 		A5000000000000000000011B /* SyncTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncTypes.swift; sourceTree = "<group>"; };
 		A5000000000000000000011C /* CloudKitCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitCloud.swift; sourceTree = "<group>"; };
 		A5000000000000000000011D /* HandoffFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandoffFile.swift; sourceTree = "<group>"; };
+		A50000000000000000000122 /* Gzip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Gzip.swift; sourceTree = "<group>"; };
 		A5000000000000000000011E /* SyncRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncRunner.swift; sourceTree = "<group>"; };
 		A5000000000000000000011F /* SyncWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncWriter.swift; sourceTree = "<group>"; };
 		A50000000000000000000120 /* Closeness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Closeness.swift; sourceTree = "<group>"; };
@@ -178,6 +180,7 @@
 				A5000000000000000000011B /* SyncTypes.swift */,
 				A5000000000000000000011C /* CloudKitCloud.swift */,
 				A5000000000000000000011D /* HandoffFile.swift */,
+				A50000000000000000000122 /* Gzip.swift */,
 				A5000000000000000000011E /* SyncRunner.swift */,
 				A5000000000000000000011F /* SyncWriter.swift */,
 				A50000000000000000000120 /* Closeness.swift */,
@@ -377,6 +380,7 @@
 				A5000000000000000000021B /* SyncTypes.swift in Sources */,
 				A5000000000000000000021C /* CloudKitCloud.swift in Sources */,
 				A5000000000000000000021D /* HandoffFile.swift in Sources */,
+				A50000000000000000000222 /* Gzip.swift in Sources */,
 				A5000000000000000000021E /* SyncRunner.swift in Sources */,
 				A5000000000000000000021F /* SyncWriter.swift in Sources */,
 				A50000000000000000000220 /* Closeness.swift in Sources */,

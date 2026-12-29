@@ -88,13 +88,9 @@ struct Journal: Sendable {
         return path
     }
 
-    // Sync will compare against the text that was first imported. Until the Mac
-    // syncs, only an iPhone or iPad stores that second copy.
-    #if os(iOS)
+    // Sync compares against the text that was first imported, so the store keeps
+    // a second copy of it, even if sync is off now.
     static let keepsOriginalsHere = true
-    #else
-    static let keepsOriginalsHere = false
-    #endif
 
     // With mustExist, a folder without a journal stays as it is.
     init(home: URL, publicRoot: URL, clock: Clock = .system, container: URL? = DataFolder.container,
@@ -497,25 +493,37 @@ struct Journal: Sendable {
     // three app updates. The daily JSON backups ignore these names.
     func copy(before version: String) throws { try Self.copy(in: home, before: version) }
 
-    static func copy(in home: URL, before version: String) throws {
+    static func copy(in home: URL, before version: String, pack: (URL, URL) throws -> Void = { try Gzip.pack($0, to: $1) }) throws {
         let home = try resolvedHome(home, container: nil), files = FileManager.default // SQLite follows no links.
         let folder = home.appending(component: "backups")
         try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let copy = folder.appending(component: "before-\(version).sqlite3")
-        let partial = folder.appending(component: ".before-\(version).partial")
-        try? files.removeItem(at: partial)
-        defer { try? files.removeItem(at: partial) }
+        let name = "before-\(version).sqlite3"
+        let partial = folder.appending(component: ".before-\(version).partial"), packed = partial.appendingPathExtension("gz")
+        func clear() { for file in [partial, packed] { try? files.removeItem(at: file) } }
+        clear()
+        defer { clear() }
         try SQLite(home.appending(component: "journal.sqlite3").path).run("VACUUM INTO ?", [partial.path])
         guard try SQLite(partial.path).scalar("PRAGMA quick_check") == "ok" else { throw JournalError.database }
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: partial.path)
-        guard rename(partial.path, copy.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-            .filter { matches($0.lastPathComponent, #"before-[0-9.]+\.sqlite3"#) }
-            .map { ($0, try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) }
-            .sorted { $0.1 > $1.1 }
+        // With no room for a compressed copy beside it, the plain one stays.
+        let isPacked = (try? pack(partial, packed)) != nil
+        let plain = folder.appending(component: name), gz = plain.appendingPathExtension("gz")
+        let (copy, other) = isPacked ? (gz, plain) : (plain, gz)
+        guard rename((isPacked ? packed : partial).path, copy.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        try? files.removeItem(at: other) // From before the same version. The new copy takes its place.
+        // A copy and what was unpacked from it are one, and the earlier of the
+        // two tells the age. Unpacking never costs an older version its place.
+        var versions = [String: (age: Date, copies: [URL])]()
+        for file in try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
+        where matches(file.lastPathComponent, #"before-[0-9.]+\.sqlite3(\.gz)?"#) {
+            let made = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
+            let version = (file.pathExtension == "gz" ? file.deletingPathExtension() : file).lastPathComponent
+            let known = versions[version]
+            versions[version] = (min(made, known?.age ?? made), (known?.copies ?? []) + [file])
+        }
         // The copy just made stays, whatever dates the others carry.
-        for (old, _) in copies.dropFirst(3) where old.lastPathComponent != copy.lastPathComponent {
-            try? files.removeItem(at: old)
+        for (version, (_, copies)) in versions.sorted(by: { $0.value.age > $1.value.age }).dropFirst(3) where version != name {
+            for old in copies { try? files.removeItem(at: old) }
         }
     }
 

@@ -130,6 +130,7 @@ declare module 'node:fs' {
   export function appendFileSync(path: string, data: string): void
   export function realpathSync(path: string): string
   export function readFileSync(path: URL | string, encoding: 'utf8'): string
+  export function readFileSync(path: URL | string): Uint8Array<ArrayBuffer>
   export function writeFileSync(path: string, data: string | Uint8Array): void
   export function openSync(path: string, flags: 'r'): number
   export function closeSync(file: number): void
@@ -143,6 +144,8 @@ declare module 'node:fs' {
   export function statSync(path: string, options: {throwIfNoEntry: false}): {mtimeMs: number, mode: number, isFile(): boolean} | undefined
 }
 declare module 'node:zlib' {
+  export function gzipSync(data: string | Uint8Array): Uint8Array<ArrayBuffer>
+  export function gunzipSync(data: Uint8Array): Uint8Array
   export function inflateSync(data: Uint8Array): Uint8Array
   export function inflateRawSync(data: Uint8Array): Uint8Array
   export function brotliDecompressSync(data: Uint8Array): Uint8Array

@@ -184,20 +184,27 @@ extension Journal: SyncStoring {
         let waiting = try waitingText()
         if !waiting.isEmpty { copy["waiting"] = waiting }
         let day = clock.localDate(), bytes = try Data(encode(copy).utf8)
-        var name = "\(kind)-\(day).json", number = 2
-        while files.fileExists(atPath: folder.appending(component: name).path) {
-            name = "\(kind)-\(day)-\(number).json"
+        // Unpacked next to it, a copy must not meet one from an earlier version.
+        var plain = "\(kind)-\(day).json", number = 2
+        while ["", ".gz"].contains(where: { files.fileExists(atPath: folder.appending(component: plain + $0).path) }) {
+            plain = "\(kind)-\(day)-\(number).json"
             number += 1
         }
+        let name = plain + ".gz"
         let partial = folder.appending(component: ".\(name).partial")
         defer { try? files.removeItem(at: partial) }
         try? files.removeItem(at: partial)
         guard files.createFile(atPath: partial.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw JournalError.database }
-        let file = try FileHandle(forWritingTo: partial)
-        try file.write(contentsOf: bytes)
+        let file = try FileHandle(forUpdating: partial)
+        let gzip = try Gzip.Writer(to: file)
+        try gzip.write(bytes)
+        try gzip.finish()
         try file.synchronize()
+        try file.seek(toOffset: 0)
+        var read = Data()
+        try Gzip.read(file) { read.append($0); return true }
+        guard read == bytes else { throw JournalError.database }
         try file.close()
-        guard try Data(contentsOf: partial) == bytes else { throw JournalError.database }
         try files.moveItem(at: partial, to: folder.appending(component: name))
         return name
     }

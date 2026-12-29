@@ -33,7 +33,7 @@ enum DataFolder {
     static func backupFiles(_ folder: URL) throws -> [String] {
         guard try info(folder) != nil else { return [] }
         return try FileManager.default.contentsOfDirectory(atPath: folder.path)
-            .filter { Journal.matches($0, Journal.dayPattern + #"\.json"#) }.sorted()
+            .filter { Journal.matches($0, Journal.dayPattern + #"\.json(\.gz)?"#) }.sorted()
     }
 
     static func existingJournal(_ path: URL) throws -> Bool {

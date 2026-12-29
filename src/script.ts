@@ -119,7 +119,7 @@ const sameOnPage = (a: string, b: string) => {
 
 // Fountain keeps the title in a short block at the top of the file.
 const field = /^(?:title|credit|authors?|source|draft date|date|contact|copyright|notes|revision)[ \t]*:/i
-export function readFountain(source: string) {
+export function readFountain(source: string): {title: string, front?: string, text: string} {
   const lines = source.replace(/^\uFEFF/, '').split('\n')
   if (!field.test(lines[0] ?? '')) return {title:'', text:source}
   // Some files leave out the blank line. The title page then ends at the first
@@ -138,9 +138,12 @@ export function readFountain(source: string) {
   const stop = rest.findIndex(line => !/^[ \t]/.test(line))
   const title = at < 0 ? '' : [head[at]?.replace(/^[^:]*:/, '') ?? '', ...(stop < 0 ? rest : rest.slice(0, stop))]
     .map(line => line.replace(/[*_]/g, '').trim()).filter(Boolean).join(' ')
+  // What else the title page says. A field can go on below its name.
+  const others = at < 0 ? head : [...head.slice(0, at), ...(stop < 0 ? [] : rest.slice(stop))]
+  const front = others.join('\n').replace(/\r|[*_]/g, '').replace(/\n[ \t]+/g, ' ').replace(/:[ \t]+/g, ': ').trim()
   const body = end < 0 ? [] : lines.slice(end).join('\n').replace(/^(?:[ \t]*\n)+/, '').split('\n')
   // Drop the arrow writeFountain puts before a transition Wordhoard already knows.
-  return {title, text:body.map((line, i) => {
+  return {title, ...(front && {front}), text:body.map((line, i) => {
     const text = /^> (.+?)\r?$/.exec(line)?.[1]
     return text && !text.endsWith(' TO:') && !body[i - 1]?.trim() && scriptRows([text])[0]?.kind === 'shift' ? line.slice(2) : line
   }).join('\n')}

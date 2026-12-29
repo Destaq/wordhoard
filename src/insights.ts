@@ -587,7 +587,7 @@ function habit(state: InsightsState) {
   const lastDays=current ? Math.min(nDays,daysInMonth(lastMonth)) : daysInMonth(lastMonth)
   const previous=data.rows.filter(r=>r.e.date.startsWith(lastMonth) && dateOf(r.e.date).getDate()<=lastDays)
   const difference=totals-sum(previous.map(r=>r.count))
-  const comparison=previous.length && rows.length && (!current || nDays===lastDays) ? note(`${difference===0?'The same word count as':plural(Math.abs(difference),'word')+(difference>0?' more than':' fewer than')} ${current?'in the first '+plural(lastDays,'day')+' of ': 'in '}${monthTitle(lastMonth)}.`) : ''
+  const comparison=previous.length && rows.length && (!current || nDays===lastDays) ? note(`${difference===0?'The same word count as':plural(Math.abs(difference),'word')+(difference>0?' more than':' fewer than')} ${current?(lastDays===1?'on the first day':'in the first '+plural(lastDays,'day'))+' of ': 'in '}${monthTitle(lastMonth)}.`) : ''
   const days: [number,number][] = Array.from({length:nDays},(_,i)=>[i+1, data.byDate.get(month+'-'+pad(i+1))?.count ?? 0])
   const graph=rows.length && nDays>1 ? lineChart(days,{
     monthly:true, label:`Daily words in ${monthTitle(month)}. ${plural(totals,'word')} in total. Choose a day below for details.`,

@@ -14,7 +14,7 @@ A writer who has used the download has a journal in `~/Library/Application Suppo
 
 If the folder is gone, empty, in the Trash, holds a different journal or can't be read, the app says which, and offers to look again, find the folder or quit. It starts an empty journal only after the writer has asked for one, and says that the old one stays.
 
-The first time a new version opens a journal, it puts a copy in `backups/before-<version>.sqlite3`, because the App Store updates apps without asking.
+The first time a new version opens a journal, it puts a copy in `backups/before-<version>.sqlite3.gz`, because the App Store updates apps without asking.
 
 | File | What it does |
 |---|---|

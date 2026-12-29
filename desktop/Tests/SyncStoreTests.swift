@@ -3,6 +3,14 @@ import os
 
 typealias SyncRecord = [String: Any]
 
+/// What Finder makes of a copy.
+func unpacked(_ copy: URL) throws -> Data {
+    let file = try FileHandle(forReadingFrom: copy)
+    var bytes = Data()
+    try Gzip.read(file) { bytes.append($0); return true }
+    return bytes
+}
+
 func syncCheck(_ passed: @autoclosure () throws -> Bool, _ message: @autoclosure () throws -> String = "",
                file: StaticString = #file, line: UInt = #line) throws {
     let passed = try passed(), message = passed ? "" : try message()
@@ -244,8 +252,8 @@ private func testSending(_ folder: URL, _ root: URL) throws {
     let before = try phone.documents()
     try phone.journal.enable(library: syncLibrary, account: "a1", writer: phone.writer)
     // A whole copy first, outside the daily ones.
-    let copy = phone.folder.appending(path: "backups/before-icloud-\(tenth).json")
-    try syncCheck((SyncRecords.parse(Data(contentsOf: copy))?["entries"] as? [Any])?.count == 1)
+    let copy = phone.folder.appending(path: "backups/before-icloud-\(tenth).json.gz")
+    try syncCheck((SyncRecords.parse(unpacked(copy))?["entries"] as? [Any])?.count == 1)
     // Nothing goes out before the first complete fetch.
     try syncCheck(phone.journal.outgoing(limit: 200, inlineBytes: 1_200_000).items.isEmpty)
     var post = Post()
@@ -669,8 +677,8 @@ private func testKeeping(_ folder: URL, _ root: URL) throws {
     try phone.journal.restart(library: one, account: "a1")
     try syncCheck(phone.count("sync_inbox") == 0 && phone.query("SELECT name FROM sync_import ORDER BY name") == [newer, "day." + tenth])
     // The backup before it has all that can be read, also with more to come.
-    let backups = phone.folder.appending(component: "backups"), name = "before-icloud-\(tenth)-2.json"
-    let waiting = try SyncRecords.parse(Data(contentsOf: backups.appending(component: name)))?["waiting"] as? [SyncRecord] ?? []
+    let backups = phone.folder.appending(component: "backups"), name = "before-icloud-\(tenth)-2.json.gz"
+    let waiting = try SyncRecords.parse(unpacked(backups.appending(component: name)))?["waiting"] as? [SyncRecord] ?? []
     precondition(Set(waiting.compactMap { $0["name"] as? String }).isSuperset(of: ["day." + tenth, newer]))
     precondition(waiting.contains { (($0["body"] as? SyncRecord)?["text"] as? String)?.split(separator: " ").count == 6 })
     // Again, before anything could happen: once more, and only once.

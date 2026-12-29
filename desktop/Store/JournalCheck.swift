@@ -69,7 +69,7 @@ enum JournalCheck {
 
     private static func noJournal(_ home: URL) throws -> JournalProblem {
         if let newest = try? DataFolder.backupFiles(home.appending(component: "backups")).last {
-            return .fileMissing(newestBackup: String(newest.dropLast(5)))
+            return .fileMissing(newestBackup: String(newest.prefix(10)))
         }
         for name in ["-journal", "-wal", "-shm"] where try item(home.appending(component: "journal.sqlite3" + name)) != nil {
             return .fileMissing(newestBackup: nil)

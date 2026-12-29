@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date
+import gzip
 from http.client import HTTPConnection
 import json
 import os
@@ -282,8 +283,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("GET", PATH + "/revisions/1"), {"entries": [initial]})
         self.assertEqual(self.request("GET", PATH + "/revisions/list")["versions"][-1],
                          {"revision": 1, "updatedAt": initial["updatedAt"]})
-        backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()),
+        backup = self.home / "backups" / (date.today().isoformat() + ".json.gz")
+        self.assertEqual(json.loads(gzip.decompress(backup.read_bytes())),
                          {"snapshotSequence": 1, "version": 2, "entries": [initial], "projects": []})
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
 
@@ -372,8 +373,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.request("PUT", MANUSCRIPT, PROJECT, status=409), {"project": edited})
         self.assertEqual(server.Journal(self.home).projects(), {"projects": [edited]})
         self.assertEqual(self.request("GET", MANUSCRIPT + "/revisions"), {"projects": [first]})
-        backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()),
+        backup = self.home / "backups" / (date.today().isoformat() + ".json.gz")
+        self.assertEqual(json.loads(gzip.decompress(backup.read_bytes())),
                          {"snapshotSequence": 1, "version": 2, "entries": [], "projects": [first]})
         restored = self.request("PUT", MANUSCRIPT, dict(first, revision=edited["revision"]))
         for i in range(22):
@@ -411,8 +412,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((project["revision"], saved["revision"], saved["projectWords"]), (2, 2, 7))
         self.assertEqual(self.request("GET", MANUSCRIPT + "/revisions"), {"projects": [first]})
         self.assertEqual(self.request("GET", PATH + "/revisions"), {"entries": [entry]})
-        backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        self.assertEqual(json.loads(backup.read_text()),
+        backup = self.home / "backups" / (date.today().isoformat() + ".json.gz")
+        self.assertEqual(json.loads(gzip.decompress(backup.read_bytes())),
                          {"snapshotSequence": 1, "version": 2, "entries": [entry], "projects": [first]})
 
     def test_atomic_activity_storage_failure(self):
@@ -466,8 +467,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(project["credit"], credit)
         self.request("PUT", PATH, dict(first, title=""))
         self.assertEqual(self.request("GET", PATH + "/revisions")["entries"], [first])
-        backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        snapshot = json.loads(backup.read_text())
+        backup = self.home / "backups" / (date.today().isoformat() + ".json.gz")
+        snapshot = json.loads(gzip.decompress(backup.read_bytes()))
         self.assertEqual(snapshot, {"snapshotSequence": 1, "version": 2, "entries": [first], "projects": [project]})
         restored = server.Journal(self.home / "restored")
         restored.import_entries(snapshot)
@@ -536,8 +537,8 @@ class ServerTest(unittest.TestCase):
         drafts = self.request("GET", "/api/day-drafts")["dayDrafts"]
         self.assertEqual(len(drafts), 1)
         self.request("PUT", PATH, dict(entry, text="After backup"))
-        backup = self.home / "backups" / (date.today().isoformat() + ".json")
-        snapshot = json.loads(backup.read_text())
+        backup = self.home / "backups" / (date.today().isoformat() + ".json.gz")
+        snapshot = json.loads(gzip.decompress(backup.read_bytes()))
         self.assertEqual(snapshot, {"snapshotSequence": 1, "version": 2, "entries": [entry],
                                     "projects": [project], "dayDrafts": drafts})
         restored = server.Journal(self.home / "restored")

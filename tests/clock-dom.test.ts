@@ -67,6 +67,9 @@ test('calendar labels and Stats in a running journal',async t=>{
     editor.focus()
     editor.insertText('Hello')
     const toast=get('#toast').textContent
+    await click('[data-action=month]')
+    assert.match(get('.modal-body').textContent ?? '',/1 word over 1 day · 1 goal reached/)
+    await click('[data-action=close]')
     await click('[data-go=stats]')
     await tick()
     await tick()
@@ -163,5 +166,12 @@ test('calendar labels and Stats in a running journal',async t=>{
     assert.match(chart(),/<span>2:59 am UTC\+2<\/span><span>2:01 am UTC\+1<\/span>/)
     env.TZ='UTC'
     assert.match(chart(),/12:59 am until 1:01 am/)
+  })
+  await t.test('on the 1st, Habit compares with the first day of the month before',()=>{
+    const entry=(date:string)=>({...blankEntry(date),text:'First snow.',timeline:[[Date.parse(date+'T10:00:00Z'),2]] as Entry['timeline']})
+    const compare=(today:string)=>helpers.habit({day:today,today,month:'2027-01',entries:new Map(['2026-12-01','2027-01-01'].map(date=>[date,entry(date)])),
+      projects:new Map(),sources:[],source:'day',chapter:'',tab:'habit',reports:new Map(),summaries:new Map(),request:null})
+    assert.match(compare('2027-01-01'),/The same word count as on the first day of December 2026\./)
+    assert.match(compare('2027-01-02'),/The same word count as in the first 2 days of December 2026\./)
   })
 })

@@ -288,14 +288,14 @@ final class HostTests: PageTestCase {
         let home = folder.appending(component: "Wordhoard"), backups = home.appending(component: "backups")
         let root = try WebService.assets(), files = FileManager.default
         try files.createDirectory(at: backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try Data().write(to: backups.appending(component: "2027-01-09.json"))
+        try Data().write(to: backups.appending(component: "2027-01-09.json.gz"))
         let controller = WriterController(offscreen: true, home: home, reminders: reminders, lock: lock) { try WebService(home: home, publicRoot: root) }
         try await show(controller)
         func shown() -> UIContentUnavailableConfiguration? {
             controller.contentUnavailableConfiguration as? UIContentUnavailableConfiguration
         }
         try await wait(for: "the message") { shown() != nil }
-        XCTAssertEqual(shown()?.secondaryText?.contains("backups/2027-01-09.json"), true, shown()?.secondaryText ?? "")
+        XCTAssertEqual(shown()?.secondaryText?.contains("backups/2027-01-09.json.gz"), true, shown()?.secondaryText ?? "")
         XCTAssertNil(controller.web)
         // An empty file is nothing to save.
         XCTAssertNil(shown()?.secondaryButtonProperties.primaryAction)

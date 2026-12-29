@@ -143,6 +143,12 @@ enum SyncParts {
         return live.filtered { has(own, $0, $1) || !has(taken, $0, $1) }
     }
 
+    /// What an open day's part keeps when a save closes the day: the last edit can have deleted some of it.
+    static func kept(_ places: Places, _ closing: WordSet) -> Places {
+        let words = gather([closing])
+        return places.filtered { has(words, $0, $1) }
+    }
+
     /// The words that were live here at closing and are in nobody's part now.
     static func loose(_ mine: Part, _ closing: Places, _ others: [Part]) -> Places {
         let taken = gather((others + [mine]).flatMap(\.everyWord))

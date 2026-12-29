@@ -1594,7 +1594,7 @@ test('midnight rechecks the dialog after a slow autosave and keeps a rename on i
   w.type(w.editor,' still here')
   const saving=Promise.withResolvers<void>()
   w.state.pause=saving.promise
-  t.mock.timers.tick(2000)
+  t.mock.timers.tick(12000)
   window.dispatchEvent(new Event('focus'))
   await tick()
   await w.click('name-day')
@@ -2197,7 +2197,8 @@ for(const action of ['goal','project','import','manuscript','journal']){
       void w.store.flush()
       w.type(w.editor,' Later.')
     }
-    t.mock.timers.tick(2000)
+    // A rest, as the page would wait for the end of a sentence.
+    t.mock.timers.tick(12000)
     if(action==='goal'){
       w.goal.value='50'
       await w.submit('goal-form')
@@ -2258,7 +2259,7 @@ test('a rejected save from yesterday can be set aside with both drafts intact',a
   t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,21,23,59,59)})
   const w=await writer(t)
   w.type(w.editor,' Late.')
-  t.mock.timers.tick(2000)
+  t.mock.timers.tick(12000)
   w.type(w.editor,'Early.')
   w.state.reject=true
   await w.click('save')

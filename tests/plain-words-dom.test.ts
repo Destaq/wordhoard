@@ -6,6 +6,7 @@ import './dom.mjs'
 import { load, readPdf } from './pdf-text.ts'
 import { blankEntry, fullDate, iso, shift } from '../src/journal.ts'
 import { useQuotes } from '../src/quotes.ts'
+import { parseFile } from '../src/transfer.ts'
 import type { Project } from '../src/types.ts'
 import { click, editor, get, openApp, tick } from './app-dom.ts'
 
@@ -91,6 +92,9 @@ test('Writing options names what its quotes and export rows do', async t => {
   await tick()
   await click('#export-md')
   assert.deepEqual([saved[1]!.name, await saved[1]!.file.text()], [before + '.md', '# Low tide\n\nRain on the *boats* all day.'])
+  // Its title comes back as the title.
+  const [day] = parseFile(saved[1]!.name, await saved[1]!.file.text())
+  assert.deepEqual([day!.date, day!.title, day!.text], [before, 'Low tide', 'Rain on the *boats* all day.'])
 
   // While a change can't be saved, nothing opens an export.
   const working = globalThis.fetch

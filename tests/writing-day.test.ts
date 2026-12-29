@@ -93,7 +93,7 @@ test('the open page follows the writing day through a flight', async t => {
     assert.equal(editor().dataset.date, '2027-01-10')
     assert.equal(editor().value, 'Written in Delhi.')
     assert.deepEqual(closed, ['2027-01-08'])
-    assert.equal(get('#held-day').textContent, 'Still Sunday 10 January here. Monday starts at midnight.')
+    assert.equal(get('#held-day').textContent, 'Still Sunday 10 January here. The next page starts on Monday.')
   })
 
   await t.test('typing after landing earns on the same page', async () => {
@@ -183,7 +183,7 @@ test('the open page follows the writing day through a flight', async t => {
     await arrive('2027-01-13T06:00:00Z')
     assert.equal(iso(), '2027-01-12')
     assert.equal(editor().dataset.date, '2027-01-13')
-    assert.match(get('#held-day').textContent ?? '', /^Still Wednesday 13 January here\. Thursday/)
+    assert.match(get('#held-day').textContent ?? '', /^Still Wednesday 13 January here\. The next page starts on Thursday\.$/)
     assert.equal(closed.includes('2027-01-13'), false)
   })
 

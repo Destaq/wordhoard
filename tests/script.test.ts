@@ -46,7 +46,7 @@ test('a Fountain file keeps its title, acts and text through export and import',
   const {fountain, docx} = prepareScript(project)
   const file = fountain('Ada Reed')
   assert.match(file, /^Title: Low tide\nCredit: Written by\nAuthor: Ada Reed\n\nINT\. KITCHEN/)
-  assert.deepEqual(readFountain(file), {title:'Low tide', text:source + '\n'})
+  assert.deepEqual(readFountain(file), {title:'Low tide', front:'Credit: Written by\nAuthor: Ada Reed', text:source + '\n'})
   const bytes = docx({byline:'Ada Reed', legalName:'', address:'', email:'', phone:'', website:'', membership:'', paper:'A4', font:'Courier New'})
   assert.ok(bytes)
 })
@@ -96,14 +96,15 @@ test('the acts of a script come back from its Fountain file', () => {
 
 test('a title page with no blank line under it does not swallow the script', () => {
   assert.deepEqual(readFountain('Title: Low tide\nAuthor: Ada Reed\nINT. PIER - DAY\nRain.\n\nMARA\nSix.\n'),
-    {title:'Low tide', text:'INT. PIER - DAY\nRain.\n\nMARA\nSix.\n'})
+    {title:'Low tide', front:'Author: Ada Reed', text:'INT. PIER - DAY\nRain.\n\nMARA\nSix.\n'})
   assert.equal(readFountain('Title: Low tide\r\nAuthor: Ada Reed\r\nFADE OUT.\r\n\r\nRain.').text, 'FADE OUT.\r\n\r\nRain.')
   assert.equal(readFountain('Title: Low tide\nFADE IN:\n\nRain.').text, 'FADE IN:\n\nRain.')
   assert.equal(readFountain('Title: Low tide\nContact:\nAda Reed\n \nRain.').text, 'Rain.')
   assert.equal(readFountain('Title: Low tide\nRain falls.\n\nSun.').text, 'Rain falls.\n\nSun.')
   assert.equal(readFountain('Title: Low tide\nContact:\n\tAda Reed\nMARA\nSix.').text, 'MARA\nSix.')
   // Indented lines belong to the field above, even when they look like a transition.
-  assert.deepEqual(readFountain('Title:\n\tTHE ROAD TO\n\tNOWHERE\nFormat: Play\n\nRain.'), {title:'THE ROAD TO NOWHERE', text:'Rain.'})
+  assert.deepEqual(readFountain('Title:\n\tTHE ROAD TO\n\tNOWHERE\nFormat: Play\n\nRain.'), {title:'THE ROAD TO NOWHERE', front:'Format: Play', text:'Rain.'})
+  assert.equal(readFountain('Author: _Ada Reed_\r\nTitle: Tides\r\nContact:\r\n\t12 Pier Road\r\n\tHull\r\n\r\nRain.').front, 'Author: Ada Reed\nContact: 12 Pier Road Hull')
 })
 
 test('lines inside one paragraph of action print together', () => {

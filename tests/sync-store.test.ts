@@ -8,7 +8,7 @@ import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { MergeFailure } from '../src/combine.ts'
 import { laterDrawings, sharedDrawings } from '../src/icon-names.ts'
-import { joinChapters, recordEdit, recordManuscriptEdit, restoreChapters, splitChapter } from '../src/journal.ts'
+import { closeEntry, joinChapters, recordEdit, recordManuscriptEdit, restoreChapters, splitChapter } from '../src/journal.ts'
 import { copiedSource } from '../src/origins.ts'
 import type { Chapter, Project } from '../src/types.ts'
 import { skip } from './sync-devices.ts'
@@ -285,6 +285,40 @@ test('killed at every step, nothing is lost and nothing is doubled', { skip }, a
     assert.equal(await mac.count(ten), 20)
     const { entries } = await mac.everything()
     assert.ok(entries.find(e => e.date === ten)?.survivors)
+  })
+})
+
+test('words deleted in the save that closes the day count on no device', { skip }, async t => {
+  // The page turns after midnight, and one save brings both the deletion and the end of the day.
+  const last = async (w: Writer, where: string, change: (text: string) => string) => {
+    const { entry, projects } = await w.load(ten), book = projects[0], doc = where === 'page' ? entry : book?.chapters[0]
+    if (!doc || !book) return raise('no text')
+    const text = change(doc.text)
+    w.type(doc, text, '', (now, start, end, insert) => where === 'page' ? recordEdit(entry, text, now, 0, 'deleteContentBackward', insert, { start, end }) :
+      recordManuscriptEdit(entry, book, book.chapters[0] ?? raise('no chapter'), text, now, 'deleteContentBackward', insert, 0, { start, end }))
+    closeEntry(entry, projects)
+    const { status, body } = where === 'page' ? await w.device.send('PUT', '/api/entries/' + ten, entry) :
+      await w.device.send('PUT', '/api/projects/' + bookID, { ...book, activity: entry, editedChapters: [uuid(1)] })
+    assert.equal(status, 200, JSON.stringify(body))
+  }
+  for (const where of ['page', 'chapter']) for (const turned of ['', 'mac', 'phone']) await t.test(`${where}, ${turned || 'no'} page turned`, async t => {
+    const { mac, phone } = await pair(t, async mac => { await mac.page(ten, () => 'She packed.'); await mac.addChapters(ten, ['The bus was late.']) })
+    const more = (w: Writer, line: string) => where === 'page' ? w.page(ten, text => text + line) : w.chapter(ten, uuid(1), text => text + line)
+    await more(mac, '\nThen it rained for an hour.')
+    await settle(mac, phone)
+    await more(phone, '\nNobody minded.')
+    await settle(phone, mac)
+    for (const w of [mac, phone]) w.device.move('2027-01-11T00:01:00Z')
+    if (turned === 'phone') { await phone.page(eleven, () => 'A new day.'); await phone.sync() }
+    await last(mac, where, text => text.replace(' for an hour', ''))
+    if (turned === 'mac') await mac.page(eleven, () => 'A new day.')
+    await settle(mac, phone)
+    // 2 + 4 + 3 + 2 words. The three that were deleted count nowhere.
+    for (const w of [mac, phone]) assert.equal(await w.count(ten), 11, w.device.name)
+    for (const w of [mac, phone]) w.device.move('2027-01-12T08:00:00Z')
+    await phone.page('2027-01-12', () => 'Another one.')
+    await settle(phone, mac)
+    for (const w of [mac, phone]) assert.equal(await w.count(ten), 11, w.device.name)
   })
 })
 

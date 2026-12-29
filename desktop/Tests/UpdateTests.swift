@@ -94,9 +94,11 @@ extension DesktopTests {
             Thread.sleep(forTimeInterval: 0.01)
         }
         let names = try FileManager.default.contentsOfDirectory(atPath: backups.path).filter { $0.contains("before-") }.sorted()
-        precondition(names == ["before-1.0.5.sqlite3", "before-1.0.6.sqlite3", "before-1.0.7.sqlite3"])
-        let copy = backups.appending(component: "before-1.0.7.sqlite3").path
-        let copied = try contents(copy), after = try contents(journalPath)
+        precondition(names == ["before-1.0.5.sqlite3.gz", "before-1.0.6.sqlite3.gz", "before-1.0.7.sqlite3.gz"])
+        let copy = backups.appending(component: "before-1.0.7.sqlite3.gz").path
+        let whole = journal.home.appending(component: "unpacked.sqlite3") // SQLite follows no links, and "home" has one.
+        try unpacked(URL(filePath: copy)).write(to: whole)
+        let copied = try contents(whole.path), after = try contents(journalPath)
         precondition(copied == before && after == before)
         let mode = try FileManager.default.attributesOfItem(atPath: copy)[.posixPermissions] as? Int
         precondition(mode == 0o600)
@@ -105,6 +107,35 @@ extension DesktopTests {
                                                   ofItemAtPath: backups.appending(component: name).path)
         }
         try journal.copy(before: "1.0.8")
-        precondition(FileManager.default.fileExists(atPath: backups.appending(component: "before-1.0.8.sqlite3").path))
+        precondition(FileManager.default.fileExists(atPath: backups.appending(component: "before-1.0.8.sqlite3.gz").path))
+
+        // Without room to compress it, the copy is still made. It takes the place
+        // of the one from before the same version, and the other way round.
+        func kept() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: backups.path).filter { $0.contains("before-") }.sorted()
+        }
+        let earlier = try kept().filter { !$0.contains("1.0.8") }
+        try Journal.copy(in: journal.home, before: "1.0.8") { source, target in
+            try Gzip.pack(source, to: target)
+            throw POSIXError(.ENOSPC)
+        }
+        let plain = backups.appending(component: "before-1.0.8.sqlite3").path
+        try syncCheck(kept() == (earlier + ["before-1.0.8.sqlite3"]).sorted() && contents(plain) == before)
+        try syncCheck(FileManager.default.attributesOfItem(atPath: plain)[.posixPermissions] as? Int == 0o600)
+        try journal.copy(before: "1.0.8")
+        try syncCheck(kept() == (earlier + ["before-1.0.8.sqlite3.gz"]).sorted())
+
+        // Someone unpacked two of them. Each still counts as one with its
+        // original, and the two leave together.
+        for (name, age) in zip(["1.0.5", "1.0.6", "1.0.7", "1.0.8"], [-400.0, -300, -200, -100]) {
+            let file = backups.appending(component: "before-\(name).sqlite3.gz")
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: age)], ofItemAtPath: file.path)
+            if name == "1.0.6" || name == "1.0.8" { try unpacked(file).write(to: file.deletingPathExtension()) }
+        }
+        try journal.copy(before: "1.0.8")
+        try syncCheck(kept() == ["before-1.0.6.sqlite3", "before-1.0.6.sqlite3.gz", "before-1.0.7.sqlite3.gz", "before-1.0.8.sqlite3.gz"])
+        try unpacked(URL(filePath: plain + ".gz")).write(to: URL(filePath: plain))
+        try journal.copy(before: "1.0.9")
+        try syncCheck(kept() == ["before-1.0.7.sqlite3.gz", "before-1.0.8.sqlite3", "before-1.0.8.sqlite3.gz", "before-1.0.9.sqlite3.gz"])
     }
 }

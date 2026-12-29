@@ -2,9 +2,9 @@
 """Wordhoard: a local-only writing desk. Use npm start to build and run with Python 3.9+.
 
 Storage defaults to ~/Library/Application Support/Wordhoard. The first
-change to a nonempty journal each day makes a JSON snapshot in backups/ (14
-days retained). Append /revisions/list to an entry or project URL for the
-saved times and /revisions/<number> to read one archived version.
+change to a nonempty journal each day makes a compressed JSON snapshot in
+backups/ (14 days retained). Append /revisions/list to an entry or project URL
+for the saved times and /revisions/<number> to read one archived version.
 To restore one, PUT its contents with the *current*
 revision. Import skips existing manuscripts and dates with writing or activity.
 
@@ -36,6 +36,7 @@ import threading
 import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
+import zlib
 
 # Older Pythons may not know WebP, which the badge sheets use.
 mimetypes.add_type("image/webp", ".webp")
@@ -1243,14 +1244,38 @@ def backup_rows(db, section):
                 yield doc
 
 
+# Earlier versions made plain JSON, and so is a copy that was unpacked in the
+# folder. Each kind counts, and neither is ever turned into the other.
+COPY_ENDINGS = (".json.gz", ".json")
+GZIP = zlib.MAX_WBITS + 16  # With the header and checksum of a .gz file.
+
+
+def unpacked(file, block=1024 * 1024):
+    """Yield what is in a .gz file. zlib compares the length and the checksum at
+    the end, and nothing may follow them. Matches Gzip.swift.
+    """
+    stream = zlib.decompressobj(GZIP)
+    try:
+        while not stream.eof:
+            data = file.read(block)
+            if not data:
+                raise ValueError("The file is cut off")
+            yield stream.decompress(data)
+    except zlib.error:
+        raise ValueError("The file is damaged") from None
+    if stream.unused_data or file.read(1):
+        raise ValueError("The file has something after its end")
+
+
 def valid_snapshot(path):
     # A truncated file, a folder or a well-formed but unusable backup must
     # never suppress today's copy or count as the last known good one.
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
             return False
-        with path.open(encoding="utf-8") as file:
-            data = json.load(file, parse_constant=invalid_constant)
+        with path.open("rb") as file:
+            data = b"".join(unpacked(file)) if path.suffix == ".gz" else file.read()
+        data = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
         if not isinstance(data, dict) or "entries" not in data:
             return False
         if not (data["entries"] or data.get("projects") or data.get("dayDrafts")):
@@ -1296,7 +1321,7 @@ def keep_damaged(path):
 def backup_files(folder):
     if file_info(folder) is None:
         return []
-    return sorted(p for p in folder.iterdir() if re.fullmatch(DAY + r"\.json", p.name))
+    return sorted(p for p in folder.iterdir() if re.fullmatch(DAY + r"\.json(\.gz)?", p.name))
 
 
 def snapshot_sequence(path):
@@ -1306,16 +1331,46 @@ def snapshot_sequence(path):
         if not stat.S_ISREG(path.lstat().st_mode):
             return 0
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb", buffering=0) as file:
-            marker = re.match(rb'\{"snapshotSequence":([0-9]{1,16}),', file.read(40))
+            start = file.read(40) if path.suffix != ".gz" else next(filter(None, unpacked(file, 512)), b"")
     except OSError:
         # Keep inaccessible copies out of rotation.
         return None
+    except ValueError:
+        return 0
+    marker = re.match(rb'\{"snapshotSequence":([0-9]{1,16}),', start)
     return int(marker[1]) if marker else 0
 
 
+def backup_places(paths):
+    """The age of each copy: where it belongs, and the number inside. None if unreadable."""
+    # The numbers tell the age, since the calendar can run backwards. But
+    # versions up to 1.2.1 don't see compressed copies. After going back to one,
+    # plain copies start again at a low number. When both the name and the time
+    # of the file say that a plain copy came after a compressed one, place it
+    # there. A time in the future says only that the clock was wrong.
+    numbers = {path: snapshot_sequence(path) for path in paths}
+    ages = {path: (path.name[:10], path.lstat().st_mtime_ns) for path in paths if numbers[path] is not None}
+    now, places = time.time_ns(), {}
+    for path, number in numbers.items():
+        place = number, 0
+        if path.suffix != ".gz" and path in ages and ages[path][1] <= now:
+            day, changed = ages[path]
+            # One of the same day with the same number is what it was unpacked from.
+            earlier = max((numbers[p] for p, age in ages.items()
+                           if p.suffix == ".gz" and age[0] <= day and age[1] < changed
+                           and (age[0], numbers[p]) != (day, number)), default=0)
+            if earlier and earlier >= number:
+                place = earlier, 1
+        places[path] = None if number is None else (*place, number)
+    return places
+
+
 def latest_backup(folder):
+    """The highest number, and the newest copy."""
+    places = backup_places(backup_files(folder))
     # With no sequence markers, retain the original filename advice.
-    return max(((snapshot_sequence(p) or 0, p) for p in backup_files(folder)), default=(0, None))
+    newest = max(places, key=lambda p: (places[p] or (0, 0, 0), p), default=None)
+    return max((place[2] for place in places.values() if place), default=0), newest
 
 
 def existing_journal(path):
@@ -1902,22 +1957,27 @@ class Journal:
     def snapshot(self, db):
         try:
             return self.daily_copy(db)
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, zlib.error):
             warning = ("Wordhoard couldn’t make today’s automatic backup. Your writing is still being saved. "
                        "Check the backups folder and the free space on this disk.")
-            self._snapshot_failure = self.home / "backups" / f"{date.today()}.json", time.monotonic() + 60, warning
+            self._snapshot_failure = self.home / "backups" / f"{date.today()}{COPY_ENDINGS[0]}", time.monotonic() + 60, warning
             return {"backupWarning": warning}
 
     def daily_copy(self, db):
         """Only the first change of the day needs to read the entire journal."""
         folder = self.home / "backups"
-        target = folder / (local_date() + ".json")
-        info = file_info(target)
-        if folder.is_symlink() or info and stat.S_ISLNK(info.st_mode):
+        # An earlier version may have made today's copy.
+        today = [folder / (local_date() + ending) for ending in COPY_ENDINGS]
+        target = today[0]
+        prior = {path: info for path in today if (info := file_info(path))}
+        if folder.is_symlink() or any(stat.S_ISLNK(info.st_mode) for info in prior.values()):
             raise PermissionError("Journal backups cannot be symbolic links")
-        if info and (self._verified_snapshot == snapshot_stamp(info) or valid_snapshot(target)):
-            self._verified_snapshot = snapshot_stamp(info)
+        if any(self._verified_snapshot == snapshot_stamp(info) for info in prior.values()):
             return {}
+        for path, info in prior.items():
+            if valid_snapshot(path):
+                self._verified_snapshot = snapshot_stamp(info)
+                return {}
         # Give repairs a chance to take effect without copying a damaged
         # journal again on every autosave. Full exports always retry.
         if self._snapshot_failure:
@@ -1934,15 +1994,15 @@ class Journal:
             # A connection that has met a damaged page refuses every change.
             # Nothing has changed yet, so read the journal through another.
             with closing(self.connect()) as reader:
-                if not self.write_snapshot(reader, target, info):
+                if not self.write_snapshot(reader, target, prior):
                     return {}
             self._verified_snapshot = snapshot_stamp(target.lstat())
-            damaged = self.prune_snapshots(folder, target)
+            damaged = self.prune_snapshots(folder, today)
         except BackupDamage as error:
             if error.label != "automatic backup":
                 self._snapshot_failure = target, time.monotonic() + 60, error.warning
             return {"backupWarning": error.warning}
-        if info:
+        if prior:
             return {"backupWarning": "Wordhoard found a problem with today's automatic backup. It kept the damaged file and made a new copy."}
         if damaged:
             return {"backupWarning": BackupDamage("automatic backup").warning}
@@ -1955,11 +2015,12 @@ class Journal:
         try:
             with os.fdopen(fd, "w+b") as file:
                 expected = hashlib.sha256()
+                gzip = zlib.compressobj(4, zlib.DEFLATED, GZIP)  # The level in Gzip.swift.
 
                 def write(text):
                     data = text.encode("utf-8")
                     expected.update(data)
-                    file.write(data)
+                    file.write(gzip.compress(data))
 
                 sequence, _ = latest_backup(target.parent)
                 write(dumps({"snapshotSequence": sequence + 1, **self.backup_settings(db)})[:-1])
@@ -1977,43 +2038,57 @@ class Journal:
                 if not has_writing:
                     return False
                 write("}\n")
+                file.write(gzip.flush())
                 file.flush()
                 os.fsync(file.fileno())
                 file.seek(0)
                 actual = hashlib.sha256()
-                for block in iter(lambda: file.read(1024 * 1024), b""):
-                    actual.update(block)
-                if actual.digest() != expected.digest():
-                    raise BackupDamage("automatic backup")
-            if previous:
-                keep_damaged(target)
+                with checking_backup("automatic backup"):
+                    for block in unpacked(file):
+                        actual.update(block)
+                    if actual.digest() != expected.digest():
+                        raise ValueError("The file has something else in it")
+            for path in previous:
+                keep_damaged(path)
             os.link(tmp, target)  # Never overwrite a copy that appeared while we wrote.
             return True
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    def prune_snapshots(self, folder, target):
-        copies = [p for p in backup_files(folder) if p != target and p not in self._protected_backups]
-        if len(copies) <= 13:
-            return False
+    def prune_snapshots(self, folder, today):
+        def day(path):
+            return path.name[:10]
+
+        # A copy and what was unpacked from it are one backup, so unpacking a
+        # copy never costs an older day.
+        kept = {day(p) for p in (*today, *self._protected_backups)}
+        copies = [p for p in backup_files(folder) if day(p) not in kept]
 
         # Only legacy, unnumbered copies retain their old rotation order.
-        numbers = {path: snapshot_sequence(path) for path in copies}
-        copies = [p for p in copies if numbers[p] is not None]
-        copies.sort(key=lambda p: (numbers[p], 0 if numbers[p] else p.lstat().st_mtime_ns, p.name))
+        places = backup_places(copies)
+        copies = [p for p in copies if places[p]]
+        copies.sort(key=lambda p: (places[p], 0 if places[p][2] else p.lstat().st_mtime_ns, p.name))
+        # The copies of each day, newest day first. Its newest copy gives its place.
+        days = {}
+        for path in reversed(copies):
+            days.setdefault(day(path), []).append(path)
+        days = list(days.values())
         damaged = False
-        # Protect one verified previous copy even if every other file is bad.
-        while len(copies) > 13:
-            if valid_snapshot(copies[-1]):
-                break
-            keep_damaged(copies.pop())
+
+        def usable(path):
+            nonlocal damaged
+            if valid_snapshot(path):
+                return True
+            keep_damaged(path)
             damaged = True
-        for old in copies[:-13]:
-            if valid_snapshot(old):
-                old.unlink()
-            else:
-                keep_damaged(old)
-                damaged = True
+            return False
+
+        # Protect one verified previous day even if every other file is bad.
+        while len(days) > 13 and not list(filter(usable, days[0])):
+            days.pop(0)
+        for old in days[13:]:
+            for path in filter(usable, old):
+                path.unlink()
         return damaged
 
     @staticmethod

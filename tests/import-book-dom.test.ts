@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
 import { blankEntry, iso } from '../src/journal.ts'
+import { manuscript } from '../src/manuscript.ts'
 import { markdown } from '../src/markdown.ts'
 import type { Entry, ProjectUpdate } from '../src/types.ts'
 import { zip } from '../src/zip.ts'
@@ -97,11 +98,43 @@ test('an imported book has no empty lines at the edges of its chapters', async t
     const names = file.startsWith('Scrivener') ? ['Chapter One', 'Chapter Two'] : ['Crows', 'Kites']
     assert.deepEqual(await bring('book', file, data), names.map(title => ({title, text})), file)
   }
+  assert.deepEqual(await bring('book', 'numbered.docx', word(['1. Rain', '2. Q&amp;A'].map(name => p(r(name), styled('Heading1')) + prose()).join(''), wordStyles)),
+    ['1. Rain', '2. Q&A'].map(title => ({title, text})))
+  // Only headings of level one, as Google Docs writes them in Markdown.
+  assert.deepEqual(await bring('book', 'google.md', `# **Chapter One**\n\n${text}\n\n# **Chapter Two**\n\n${text}\n`), ['Chapter One', 'Chapter Two'].map(title => ({title, text})))
+  assert.deepEqual(await bring('book', 'top.md', 'For Emma.\n\n# *Crows*\n\nRain.\n\n~~~\n## Code\n~~~\n\n# Kites\nSun.\n'),
+    [{title:'Opening', text:'For Emma.'}, {title:'*Crows*', text:'Rain.\n\n~~~\n## Code\n~~~'}, {title:'Kites', text:'Sun.'}])
+  // One of them alone, or above chapters of level two, stays where it is.
+  assert.deepEqual(await bring('book', 'one.md', '# Crows\n\nRain.\n'), [{title:'', text:'# Crows\n\nRain.'}])
+  assert.deepEqual(await bring('book', 'both.md', '## Crows\n\n# Dawn\n\nRain.\n\n# Dusk\n\nSun.\n'), [{title:'Crows', text:'# Dawn\n\nRain.\n\n# Dusk\n\nSun.'}])
+  // Scenes in a chapter from Wordhoard, whole or damaged.
+  const scenes = '# Dawn\n\nRain.\n\n# Dusk\n\nSun.', own = manuscript({kind:'book', title:'Low Tide', chapters:[{title:'', text:scenes}]})
+  assert.deepEqual(await bring('book', 'own.md', own), [{title:'', text:scenes}])
+  assert.equal((await bring('book', 'damaged.md', own.replace(/#1/, '#7'))).length, 1)
   // Writing before the first heading, and a book without headings.
   assert.deepEqual(await bring('book', 'opening.md', '\n\nFor Emma.\n\n## Crows\n\nRain.\n\n'), [{title:'Opening', text:'For Emma.'}, {title:'Crows', text:'Rain.'}])
   assert.deepEqual(await bring('book', 'plain.txt', '\n \n' + text + '\n\n'), [{title:'', text}])
   assert.deepEqual(await bring('story', 'plain.docx', word(p(page) + prose() + p())), [{title:'', text}])
   assert.deepEqual(await bring('script', 'plain.fountain', '\nINT. BARN - DAY\n\nRain.\n\n'), [{title:'', text:'INT. BARN - DAY\n\nRain.'}])
+  // The window names what stays behind from the title page of a script.
+  document.querySelector<HTMLButtonElement>('[data-action="new"]')?.click()
+  await until(() => document.querySelector('#create'))
+  const source = document.querySelector<HTMLInputElement>('#source'), title = document.querySelector<HTMLInputElement>('#title'), status = () => document.querySelector('#draft-status')?.textContent ?? ''
+  assert.ok(source && title)
+  stub(source, 'files', [new File(['Title: Big Fish\nAuthor: Jo Reed\nNotes: Ask Emma about the ending.\n\nINT. BARN - DAY\n\nRain.\n'], 'draft7.fountain')])
+  source.dispatchEvent(new window.Event('change'))
+  await until(() => /word/.test(status()) || undefined)
+  assert.equal(title.value, 'Big Fish')
+  assert.equal(status(), '4 words. The title page (“Author: Jo Reed, Notes: Ask Emma about the ending.”) won’t be imported. Imported words don’t count toward your daily goal.')
+  title.value = 'Small Fish'
+  title.dispatchEvent(new window.Event('change'))
+  assert.match(status(), /The title page \(“Big Fish, Author: Jo Reed, Notes/)
+  const story = document.querySelector<HTMLInputElement>('[value=story]')
+  assert.ok(story)
+  story.checked = true
+  story.dispatchEvent(new window.Event('change'))
+  assert.doesNotMatch(status(), /title page/)
+  document.querySelector<HTMLButtonElement>('[data-action="close"]')?.click()
   // Spaces at the start of the first line stay, and so does an empty chapter.
   assert.deepEqual(await bring('book', 'indent.md', '## Crows\n\n   Rain.\n\n## Kites\n\n## Gulls\n\n~~~\n## Code\n~~~\n'),
     [{title:'Crows', text:'   Rain.'}, {title:'Kites', text:''}, {title:'Gulls', text:'~~~\n## Code\n~~~'}])

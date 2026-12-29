@@ -112,7 +112,7 @@ func testWritingDay(in folder: URL, root: URL) throws {
     try check(entry(journal, tenth)?["pageWords"] as? Int == 7)
     // The backup takes the real local date.
     let copies = try FileManager.default.contentsOfDirectory(atPath: journal.home.appending(component: "backups").path)
-    precondition(Set(copies).isSuperset(of: [ninth + ".json", tenth + ".json", eleventh + ".json"]), "\(copies)")
+    precondition(Set(copies).isSuperset(of: [ninth + ".json.gz", tenth + ".json.gz", eleventh + ".json.gz"]), "\(copies)")
 
     // East: the date moves on as before.
     (journal, test) = try start("2027-01-09T20:00:00Z", "America/New_York")

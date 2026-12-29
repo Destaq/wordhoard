@@ -324,6 +324,48 @@ test('links to days and manuscripts in the app', async t => {
     assert.equal(document.querySelector('.go-back'), null)
   })
 
+  await t.test('undo goes on after a link and the way back', async () => {
+    const link = `[Lost Property](wordhoard:manuscript/${old.id})`, typed = `See ${link}. Later.`
+    const back = async () => { await click('.go-back button'); await tick(8) }
+    await click('[data-go=library]')
+    await click('[data-go=today]')
+    await tick(5)
+    editor().value = ''
+    editor().insertText(typed)
+    await followed(get('#editor .link'))
+    editor().insertText('Kept. ')
+    // It isn’t the undo of the page before.
+    editor().undo()
+    assert.equal(editor().value, 'xThe ferry left.')
+    editor().undo()
+    assert.equal(editor().value, 'xThe ferry left.')
+    editor().redo()
+    // Typing took the button away, so go back through the menu.
+    await click('[data-go=today]')
+    await tick(8)
+    assert.equal(editor().value, typed)
+    editor().undo()
+    assert.equal(editor().value, '')
+    editor().redo()
+    assert.equal(editor().value, typed)
+    // Over a page that can’t be edited, and back again with the button.
+    editor().value = `@${dateText(past)}`
+    editor().insertText('Rain. ')
+    await followed(get('#editor .link'))
+    await back()
+    editor().undo()
+    assert.equal(editor().value, `@${dateText(past)}`)
+    editor().redo()
+    assert.equal(editor().value, `Rain. @${dateText(past)}`)
+    // Any other way off the page still begins anew.
+    await click('[data-go=library]')
+    await tick(5)
+    await click('[data-go=today]')
+    await tick(5)
+    editor().undo()
+    assert.equal(editor().value, `Rain. @${dateText(past)}`)
+  })
+
   await t.test('a script has neither', async () => {
     await click('[data-go=library]')
     await click(`[data-action=open][data-id="${script.id}"]`)

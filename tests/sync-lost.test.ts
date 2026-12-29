@@ -6,6 +6,7 @@ import { globSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test, { type TestContext } from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { MergeFailure } from '../src/combine.ts'
 import { joinChapters } from '../src/journal.ts'
 import { skip, world, type SyncDevice } from './sync-devices.ts'
@@ -31,10 +32,10 @@ interface Copy { id: string, name: string, title: string, reason: string, start?
 const copies = async (w: Writer) => (await w.device.send('GET', '/api/sync/copies')).body.copies as Copy[]
 /** What the copy says that was made last, before the press. */
 function backup(device: SyncDevice) {
-  // before-icloud-2027-01-10.json, and then -2 and so on for others of that day.
-  const files = globSync([join(device.home, 'backups', 'before-icloud-*.json')]).map(file => ({ file, key: /(\d{4}-\d\d-\d\d)(?:-(\d+))?\.json$/.exec(file) }))
+  // before-icloud-2027-01-10.json.gz, and then -2 and so on for others of that day.
+  const files = globSync([join(device.home, 'backups', 'before-icloud-*.json.gz')]).map(file => ({ file, key: /(\d{4}-\d\d-\d\d)(?:-(\d+))?\.json\.gz$/.exec(file) }))
   const [last] = files.sort((a, b) => (b.key?.[1] ?? '').localeCompare(a.key?.[1] ?? '') || Number(b.key?.[2] ?? 1) - Number(a.key?.[2] ?? 1))
-  return JSON.parse(readFileSync(last?.file ?? '', 'utf8')) as { version: number, waiting?: { name: string, body: { text?: string } }[] }
+  return JSON.parse(new TextDecoder().decode(gunzipSync(readFileSync(last?.file ?? '')))) as { version: number, waiting?: { name: string, body: { text?: string } }[] }
 }
 const waitsInBackup = (w: Writer, text: string) => backup(w.device).waiting?.some(row => row.body.text?.includes(text)) === true
 const inTable = (w: Writer, table: string) => {

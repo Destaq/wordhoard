@@ -173,6 +173,55 @@ async function library(place: World) {
   return id
 }
 
+test('a computer set up from a full backup knows what it changed since', { skip }, async t => {
+  const line = (part: number, i: number) => `Marta crossed the ${['yard', 'mill', 'bridge'][i % 3]} in part ${part}-${i}, and nobody asked her why.`
+  const later = (days: number) => new Date(Date.parse(now) + days * dayLength).toISOString()
+  for (const days of [3, 45]) for (const first of ['new', 'old']) await t.test(`the ${first} one starts, after ${days} days`, async t => {
+    const place = world(t), old = new Writer(place.device('old', 'mac', now)), fresh = new Writer(place.device('fresh', 'mac', now))
+    await old.addChapters(day, [1, 2, 3].map(part => Array.from({ length: 6 }, (_, i) => line(part, i)).join('\n')))
+    const { body } = await old.device.send('GET', '/api/backup')
+    assert.equal((await fresh.device.send('POST', '/api/import', body)).status, 200)
+    for (let i = 0; i < days; i++) {
+      fresh.device.move(later(i))
+      await fresh.chapter(later(i).slice(0, 10), uuid(1), text => text + `\nOn day ${i} the ferry left late.`)
+    }
+    const today = later(days - 1).slice(0, 10)
+    await fresh.chapter(today, uuid(1), text => text.replace(line(1, 4) + '\n', ''))
+    await fresh.chapter(today, uuid(2), text => text.replace(line(2, 2), 'Marta turned back.'))
+    const written = (await fresh.chapters()).map(c => c.text), order = first === 'new' ? [fresh, old] as const : [old, fresh] as const
+    for (const w of order) w.device.move(later(days))
+    await order[0].device.turnOn(); await order[0].sync()
+    await order[1].device.turnOn(); await order[1].sync('ask')
+    await order[1].device.send('PUT', '/api/sync/apply', { answers: { first: 'combine' } })
+    await settle(order[1], order[0])
+    for (const w of order) assert.deepEqual((await w.chapters()).map(c => c.text), written, w.device.name)
+  })
+})
+
+test('a full backup on a new computer, and both went on in the same chapter', { skip }, async t => {
+  const start = ['Marta crossed the yard.', 'Nobody asked her why.', 'The mill was dark.']
+  for (const first of ['new', 'old']) await t.test(`the ${first} one starts`, async t => {
+    const place = world(t), old = new Writer(place.device('old', 'mac', now)), fresh = new Writer(place.device('fresh', 'mac', now))
+    await old.addChapters(day, [start.join('\n')])
+    const { body } = await old.device.send('GET', '/api/backup')
+    assert.equal((await fresh.device.send('POST', '/api/import', body)).status, 200)
+    await fresh.chapter(day, uuid(1), text => 'On the new one she ran.\n' + text)
+    await old.chapter(day, uuid(1), text => text + '\nOn the old one she slept.')
+    const order = first === 'new' ? [fresh, old] as const : [old, fresh] as const
+    await order[0].device.turnOn(); await order[0].sync()
+    await order[1].device.turnOn(); await order[1].sync('ask')
+    await order[1].device.send('PUT', '/api/sync/apply', { answers: { first: 'combine' } })
+    await settle(order[1], order[0])
+    const all = ['On the new one she ran.', ...start, 'On the old one she slept.']
+    for (const w of order) {
+      const chapters = (await w.chapters()).map(c => c.text)
+      if (first === 'new') assert.deepEqual(chapters, [all.join('\n')], w.device.name)
+      // The old one kept no original of what it exported, so the chapter can be there twice. Nothing is lost.
+      else for (const line of all) assert.ok(chapters.some(text => text.includes(line)), w.device.name + ': ' + line)
+    }
+  })
+})
+
 test('a clock that was a year ahead for one minute hides nothing for a year', { skip }, async t => {
   const { place, mac, phone } = await pair(t, async mac => { await mac.page(day, () => 'One.') })
   await mac.page(day, text => text + '\nMeanwhile.')

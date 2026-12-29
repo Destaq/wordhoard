@@ -233,7 +233,7 @@ struct JournalFinderTests {
         }
         try Data("x".utf8).write(to: photos.appending(component: "boat.jpg"))
         try Data("x".utf8).write(to: half.appending(component: "journal.sqlite3-journal"))
-        for day in ["2026-12-01", "2026-12-02"] { try Data("{}".utf8).write(to: only.appending(path: "backups/\(day).json")) }
+        for name in ["2026-12-01.json", "2026-12-02.json.gz"] { try Data("{}".utf8).write(to: only.appending(path: "backups/" + name)) }
         let before = try world.state(support)
         let quit = await world.start(
             .init(title: found, choice: .choose, pick: empty),
@@ -799,7 +799,7 @@ struct JournalFinderTests {
         world.memory = nil
         try files.removeItem(at: world.own)
         try files.createDirectory(at: world.own.appending(component: "backups"), withIntermediateDirectories: true)
-        try Data("{}".utf8).write(to: world.own.appending(path: "backups/2026-12-21.json"))
+        try Data("{}".utf8).write(to: world.own.appending(path: "backups/2026-12-21.json.gz"))
         let backups = await world.start(.init(title: lost, choice: .again), .init(title: lost, choice: .again, first: {
             try files.moveItem(at: world.own, to: world.base.appending(component: "Safe"))
         }), .init(title: lost, choice: .separate), .init(title: "Start a new journal?", choice: .start))
@@ -940,18 +940,20 @@ struct JournalFinderTests {
         let first = await world.start(.init(title: found, choice: .choose, pick: world.old), .init(title: confirm, choice: .open, first: {
             expect(copies(world.old).isEmpty)
         }))
-        expect(copies(world.old) == ["before-1.0.sqlite3"])
+        expect(copies(world.old) == ["before-1.0.sqlite3.gz"])
         expect(try first?.service.journal.save("2026-12-22", ["text": "After.", "revision": 0] as [String: Any]).0 == 200)
         _ = await world.start()
-        expect(copies(world.old) == ["before-1.0.sqlite3"])
+        expect(copies(world.old) == ["before-1.0.sqlite3.gz"])
         world.version = "1.1"
         _ = await world.start()
-        expect(copies(world.old) == ["before-1.0.sqlite3", "before-1.1.sqlite3"])
+        expect(copies(world.old) == ["before-1.0.sqlite3.gz", "before-1.1.sqlite3.gz"])
         // Each one is a whole journal, as it was then.
         for (name, pages) in [("1.0", 2), ("1.1", 3)] {
             let folder = world.base.appending(component: "Copy " + name)
             try files.createDirectory(at: folder, withIntermediateDirectories: false)
-            try files.copyItem(at: backups.appending(component: "before-\(name).sqlite3"), to: folder.appending(component: "journal.sqlite3"))
+            var journal = Data()
+            try Gzip.read(FileHandle(forReadingFrom: backups.appending(component: "before-\(name).sqlite3.gz"))) { journal.append($0); return true }
+            try journal.write(to: folder.appending(component: "journal.sqlite3"))
             let found = try JournalCheck.look(in: folder)
             expect(found.id == id && found.pages == pages)
         }
@@ -971,7 +973,7 @@ struct JournalFinderTests {
         expect(try own?.service.journal.save("2026-12-22", ["text": "Mine.", "revision": 0] as [String: Any]).0 == 200)
         world.version = "1.3"
         _ = await world.start()
-        expect(copies(world.own) == ["before-1.3.sqlite3"])
+        expect(copies(world.own) == ["before-1.3.sqlite3.gz"])
     }
 
     // Two apps that sync one journal, each with a Keychain of its own, never

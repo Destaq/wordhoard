@@ -4,18 +4,22 @@ import { canLink, maxText, plain, richText, tableBlocks, type Block, type RichTe
 // Rich text from TextEdit, Scrivener, Word and Google Docs.
 interface State {
   bold?: boolean, italic?: boolean, strike?: boolean, underline?: boolean, highlight?: boolean, back?: boolean
-  hidden?: boolean, deleted?: boolean, caps?: boolean, href?: string, unicode: number, into: Into
+  hidden?: boolean, deleted?: boolean, caps?: boolean, href?: string, unicode: number, font?: number, into: Into
 }
-type Into = 'text' | 'skip' | 'styles' | 'colors' | 'code' | 'label'
+type Into = 'text' | 'skip' | 'fonts' | 'styles' | 'colors' | 'code' | 'label'
 interface Shape { style: number, level?: number, left: number, right: number, depth: number, list: boolean, table: boolean }
 const blank = (): Shape => ({style:-1, left:0, right:0, depth:0, list:false, table:false})
 
-const skipped = new Set(('fonttbl info pict object header headerl headerr headerf footer footerl footerr footerf listtable listoverridetable ' +
+const skipped = new Set(('info pict object header headerl headerr headerf footer footerl footerr footerf listtable listoverridetable ' +
   'revtbl rsidtbl generator xmlnstbl themedata colorschememapping datastore latentstyles nonshppict template operator private ' +
   'ftnsep ftnsepc ftncn aftnsep aftnsepc aftncn tc xe sp shpinst mmathPr filetbl txe rxe nonesttables').split(' '))
 const symbols: Record<string, string> = {tab:'\t', line:'\n', lquote:'‘', rquote:'’', ldblquote:'“', rdblquote:'”', emdash:'—', endash:'–',
   bullet:'•', emspace:' ', enspace:' ', qmspace:' ', '~':'\u00a0', '_':'‑', '\n':'\n', '\r':'\n', page:'\n', column:'\n'}
 const codePages: Record<string, string> = {'10000':'macintosh', '932':'shift_jis', '936':'gbk', '949':'euc-kr', '950':'big5', '65001':'utf-8', '874':'windows-874'}
+// Each font can have letters of its own, whatever the rest of the file uses.
+const charsets: Record<number, string> = {77:'macintosh', 128:'shift_jis', 129:'euc-kr', 134:'gbk', 136:'big5', 161:'windows-1253', 162:'windows-1254',
+  163:'windows-1258', 177:'windows-1255', 178:'windows-1256', 186:'windows-1257', 204:'windows-1251', 222:'windows-874', 238:'windows-1250'}
+const wide = /^(?:shift_jis|euc-kr|gbk|big5)$/
 
 // Some versions of the standard decoder leave these as control characters.
 const western = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ'
@@ -26,10 +30,11 @@ export function readRtf(source: string): RichText | undefined {
   if (!source.startsWith('{\\rtf')) return
   const result = richText(), stack: State[] = [], styles = new Map<number, {name: string, level?: number}>(), colors: string[] = []
   let state: State = {unicode:1, into:'text'}, shape = blank(), runs: Run[] = [], blocks = result.blocks
-  let page = 'windows-1252', bytes: number[] = [], decoder: TextDecoder | undefined
+  let page = 'windows-1252', bytes: number[] = [], font = 0, first = 0
   let label = '', code = '', skip = 0, high = 0, size = 0, notes = 0, star = false
   let color = [0, 0, 0], sheet = {id:0, name:'', level:undefined as number | undefined}
   let rows: Block[][][] = [], cells: Block[][] = [], cell: Block[] = []
+  const fonts = new Map<number, string | undefined>(), decoders = new Map<string, TextDecoder>()
   const counts: number[] = [], waiting: {depth: number, id: string, runs: Run[], blocks: Block[], shape: Shape}[] = []
   const fields: {depth: number, href?: string}[] = []
 
@@ -56,9 +61,13 @@ export function readRtf(source: string): RichText | undefined {
         last.highlight === run.highlight && last.href === run.href) last.text += run.text
     else runs.push(run)
   }
+  const letters = () => fonts.get(state.font ?? first) ?? page
   function decode(bytes: number[]) {
-    if (page === 'windows-1252') return westernText(String.fromCharCode(...bytes))
-    return (decoder ??= new TextDecoder(page)).decode(new Uint8Array(bytes))
+    const name = letters()
+    if (name === 'windows-1252') return westernText(String.fromCharCode(...bytes))
+    let decoder = decoders.get(name)
+    if (!decoder) decoders.set(name, decoder = new TextDecoder(name))
+    return decoder.decode(new Uint8Array(bytes))
   }
   function settle() {
     if (!bytes.length) return
@@ -116,6 +125,11 @@ export function readRtf(source: string): RichText | undefined {
     }
     star = false
     if (state.into === 'skip') return
+    if (state.into === 'fonts') {
+      if (name === 'f') font = value ?? 0
+      else if (name === 'fcharset') fonts.set(font, charsets[value ?? 0])
+      return
+    }
     if (state.into === 'styles') {
       if (name === 's') sheet.id = value ?? 0
       else if (name === 'outlinelevel') sheet.level = (value ?? 0) + 1
@@ -130,8 +144,11 @@ export function readRtf(source: string): RichText | undefined {
     const symbol = symbols[name]
     if (symbol !== undefined) { add(symbol); return }
     switch (name) {
-      case 'ansicpg': page = codePages[String(value)] ?? (value && value >= 1250 && value <= 1258 ? 'windows-' + value : 'windows-1252'); decoder = undefined; break
-      case 'mac': page = 'macintosh'; decoder = undefined; break
+      case 'ansicpg': page = codePages[String(value)] ?? (value && value >= 1250 && value <= 1258 ? 'windows-' + value : 'windows-1252'); break
+      case 'mac': page = 'macintosh'; break
+      case 'fonttbl': state.into = 'fonts'; break
+      case 'deff': first = value ?? 0; break
+      case 'f': state.font = value ?? 0; break
       case 'stylesheet': state.into = 'styles'; break
       case 'colortbl': state.into = 'colors'; break
       case 'listtext': case 'pntext': state.into = 'label'; label = ''; break
@@ -194,12 +211,18 @@ export function readRtf(source: string): RichText | undefined {
 
   const token = /\\([a-z]{1,40})(-?\d{1,10})? ?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|([^\\{}\r\n]{1,4096})|[\r\n]+|\\/gi
   for (let match = token.exec(source); match; match = token.exec(source)) {
-    const [, name, number, hex, escaped, brace, text] = match
+    const [, name, number, hex, escaped, brace] = match
+    let text = match[6]
     if (hex) {
       if (skip) skip--
       else if (state.into !== 'skip') bytes.push(parseInt(hex, 16))
       if (bytes.length > 4095) settle()
       continue
+    }
+    // The second half of a Japanese or Chinese letter can be a plain one.
+    if (text && bytes.length && wide.test(letters()) && decode(bytes).endsWith('\ufffd')) {
+      bytes.push(text.charCodeAt(0))
+      text = text.slice(1)
     }
     settle()
     if (name) {

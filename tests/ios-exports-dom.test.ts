@@ -1,6 +1,7 @@
 // Exports and the search of a whole manuscript, as the iPhone app shows them.
 import {installHost, native} from './ios-host.ts'
 import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
 import test from 'node:test'
 import {isRecord, type Project} from '../src/types.ts'
 import {load} from './pdf-text.ts'
@@ -42,6 +43,14 @@ test('an export is remembered only once the file has gone somewhere', async t =>
   $('#export-pages').click()
   await until(() => saved.length === 3)
   assert.equal(saved[2], 'Journal 2026-12-26.pdf')
+})
+
+// The share sheet offers Save Image for it. Without this text, iOS stops an app that adds to Photos.
+test('iOS can say why the picture of a profile goes to Photos', async () => {
+  const info = await readFile(new URL('../ios/Info.plist', import.meta.url), 'utf8')
+  assert.match(info, /<key>NSPhotoLibraryAddUsageDescription<\/key>\s*<string>Wordhoard [^<]*Photos[^<]*\.<\/string>/)
+  // It only ever adds, and never looks at what is there.
+  assert.doesNotMatch(info, /NSPhotoLibraryUsageDescription/)
 })
 
 test('advice about other apps names the menus on this device', async () => {

@@ -522,6 +522,8 @@ test('an entry is a plain Word document without a manuscript’s header or conta
   const lines = Array.from(page.matchAll(/<w:p>.*?<\/w:p>/gs), ([p]) => Array.from(p.matchAll(/<w:t [^>]*>([^<]*)/g), m => m[1]).join(''))
   assert.deepEqual(lines, ['Saturday, December 26th, 2026', 'Low &amp; high tide', 'It was cold.1', 'Boats', '☑ rope', 'Boat', 'Paint', 'Heron', 'blue', '',
     '* * *', 'Said nobody.', 'code', '日記 🐑 שלום', 'Notes', '[1] At dawn.'])
+  const hebrew = entryDocx({title:'', date:'2026-12-26', text:'הפרדס היה מתחת לזכוכית[^1].\n\n[^1]: זמן רב.'}, 'A4')
+  assert.match(readZip(hebrew).files.get('word/document.xml')!, /<w:pStyle w:val="Heading2"\/>(?:(?!<\/w:p>).)*<w:bidi\/>(?:(?!<\/w:p>).)*>הערות</)
   assert.match(page, /<w:pgSz w:w="11906" w:h="16838"\/>/)
   assert.match(files.get('word/styles.xml')!, /w:line="276"/)
   // Without a title, the date is the heading and isn't repeated.

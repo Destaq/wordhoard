@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, time as clock, timedelta, timezone
 from email.message import Message
+import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -65,6 +66,12 @@ class Reference(server.Handler):
 
     def reply(self, status, body, mime=None, headers=None):
         self.response = {"status": status, "body": None if self.command == "HEAD" else body}
+
+
+def opened(path):
+    """A daily copy, as gunzip or a double click in Finder unpacks it."""
+    data = path.read_bytes()
+    return json.loads(gzip.decompress(data) if path.suffix == ".gz" else data)
 
 
 def current_build(binary, *folders):
@@ -330,12 +337,12 @@ os.execv(sys.argv[1], sys.argv[1:])
         folder.mkdir(mode=0o700, parents=True)
         backups = folder / "backups"
         backups.mkdir()
-        copies = {"2001-01-14.json": b"newer", "2001-01-01.json": b"older", "other.json": b"extra"}
+        copies = {"2001-01-14.json.gz": b"newer", "2001-01-01.json": b"older", "other.json": b"extra"}
         for name, data in copies.items():
             (backups / name).write_bytes(data)
         self.launch(fails=True)
         self.assertIn(str(folder.relative_to(self.user.parent)), self.log)
-        self.assertIn("2001-01-14.json", self.log)
+        self.assertIn("backups/2001-01-14.json.gz. ", self.log)
         self.assertIn("restore", self.log.lower())
         self.assertFalse(folder.is_symlink())
         self.assertEqual(list(folder.iterdir()), [backups])
@@ -348,15 +355,36 @@ os.execv(sys.argv[1], sys.argv[1:])
         self.home.mkdir(mode=0o700, parents=True)
         folder = self.home / "backups"
         folder.mkdir()
-        for sequence, name in enumerate(("2099-12-31.json", "2000-01-01.json", "1999-12-31.json")):
+        for sequence, name in enumerate(("2099-12-31.json", "2000-01-01.json", "1999-12-31.json.gz")):
             copy = folder / name
             snapshot = dict(entries=[dict(date=DAY, text=name)])
             if sequence:
                 snapshot = dict(snapshotSequence=sequence, **snapshot)
-            copy.write_text(server.dumps(snapshot))
+            data = server.dumps(snapshot).encode()
+            copy.write_bytes(gzip.compress(data) if copy.suffix == ".gz" else data)
             os.utime(copy, (4100000000 - sequence,) * 2)
         self.launch(fails=True)
-        self.assertIn("Newest backup is backups/1999-12-31.json. To use it instead, move everything", self.log)
+        self.assertIn("Newest backup is backups/1999-12-31.json.gz. To use it instead, move everything", self.log)
+
+    def test_recovery_advice_after_going_back_to_an_earlier_version(self):
+        # 1.2.1 doesn't see compressed copies, so its own start again at 1.
+        self.home.mkdir(mode=0o700, parents=True)
+        folder = self.home / "backups"
+        folder.mkdir()
+        for day, name, number in ((5, "2000-01-05.json.gz", 7), (5, "2000-01-05.json", 1), (6, "2000-01-06.json", 2)):
+            data = server.dumps(dict(snapshotSequence=number, entries=[dict(date=DAY, text=name)])).encode()
+            (folder / name).write_bytes(gzip.compress(data) if name.endswith(".gz") else data)
+            os.utime(folder / name, (datetime(2000, 1, day, 12 + number % 7).timestamp(),) * 2)
+        self.launch(fails=True)
+        self.assertIn("Newest backup is backups/2000-01-06.json. ", self.log)
+        # Its number can reach that of the last compressed copy.
+        (folder / "2000-01-06.json").write_text(server.dumps(dict(snapshotSequence=7, entries=[dict(date=DAY, text="7")])))
+        os.utime(folder / "2000-01-06.json", (datetime(2000, 1, 6, 12).timestamp(),) * 2)
+        self.launch(fails=True)
+        self.assertIn("Newest backup is backups/2000-01-06.json. ", self.log)
+        (folder / "2000-01-06.json").unlink()
+        self.launch(fails=True)
+        self.assertIn("Newest backup is backups/2000-01-05.json. ", self.log)
 
     def test_override_backups_without_database(self):
         folder = self.user / "override"
@@ -564,7 +592,7 @@ class WritingDayTest(StoreTestCase):
                 for zone in (self.east, self.west):
                     self.rename(journal(zone), zone)
                 copies = {f.name for f in (self.folder / name / "backups").iterdir()}
-                self.assertEqual(copies, {self.day + ".json", self.date(0) + ".json"})
+                self.assertEqual(copies, {self.day + ".json.gz", self.date(0) + ".json.gz"})
 
     def test_flying_west_keeps_the_page_open(self):
         for name, journal in self.journals():
@@ -2170,7 +2198,7 @@ class JournalTest(StoreTestCase):
                 self.assertEqual(again["body"], {"earned": earned})
                 self.assertEqual(request("GET", "/api/settings")["body"]["earned"], earned)
                 self.assertEqual(request("PUT", ENTRY, {"revision": 1, "text": ""})["status"], 200)
-                automatic = json.loads(next((home / "backups").glob("*.json")).read_text())
+                automatic = opened(next((home / "backups").glob("*.json.gz")))
                 self.assertEqual(automatic["earned"], earned)
                 self.assertEqual(request("GET", "/api/backup")["body"]["earned"], earned)
                 restored = home / "restored"
@@ -2297,7 +2325,7 @@ class JournalTest(StoreTestCase):
                 saved.pop("activity")
                 request("PUT", BOOK, dict(saved, chapters=[TWO, ONE]))
                 self.assertEqual(request("GET", ENTRY + "/chapters")["body"]["chapters"], drafts)
-                automatic = json.loads(next((home / "backups").glob("*.json")).read_text())
+                automatic = opened(next((home / "backups").glob("*.json.gz")))
                 self.assertEqual(automatic["dayDrafts"], backup["dayDrafts"])
                 restored = home / "restored"
                 target = self.launch(restored) if home.name == "swift" else Reference(server.Journal(restored)).request
@@ -2732,10 +2760,10 @@ class JournalTest(StoreTestCase):
                 self.assertEqual(len(request("GET", "/api/projects")["body"]["projects"]), 0)
                 result = request("POST", "/api/import", last)
                 self.assertEqual(result["body"]["projectsImported"], 2)
-                backup = home / "backups" / (date.today().isoformat() + ".json")
+                backup = home / "backups" / (date.today().isoformat() + ".json.gz")
                 self.assertFalse(backup.exists())
                 self.assertEqual(request("PUT", ENTRY, {"revision": 0, "text": "After"})["status"], 200)
-                restored = json.loads(backup.read_text())["projects"]
+                restored = opened(backup)["projects"]
                 self.assertCountEqual([p["title"] for p in restored], ["First", "Second"])
 
     def test_batched_import_checks_order_and_snapshots_only_preexisting_rows(self):
@@ -2755,11 +2783,11 @@ class JournalTest(StoreTestCase):
                     self.assertEqual(request("POST", "/api/import", bad)["status"], 400)
                     self.assertEqual(request("POST", "/api/import", more)["body"]["imported"], 0)
                 self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [saved])
-                backup = home / "backups" / (date.today().isoformat() + ".json")
+                backup = home / "backups" / (date.today().isoformat() + ".json.gz")
                 self.assertFalse(backup.exists())
                 result = request("POST", "/api/import", dict(last, entries=more["entries"]))["body"]
                 self.assertEqual((result["imported"], result["skipped"]), (1, 3))
-                self.assertEqual(json.loads(backup.read_text()),
+                self.assertEqual(opened(backup),
                                  {"snapshotSequence": 1, "version": 2, "entries": [saved], "projects": []})
                 self.assertEqual(request("POST", "/api/import", last)["status"], 400)
 
@@ -3071,8 +3099,8 @@ class JournalTest(StoreTestCase):
             with self.subTest(store=home.name):
                 self.assertEqual(request("POST", "/api/import", {"entries": [], "projects": [book]})["status"], 200)
                 self.assertEqual(request("PUT", ENTRY, {"revision": 0, "text": "After"})["status"], 200)
-                backup = home / "backups" / (date.today().isoformat() + ".json")
-                [saved] = json.loads(backup.read_text())["projects"]
+                backup = home / "backups" / (date.today().isoformat() + ".json.gz")
+                [saved] = opened(backup)["projects"]
                 self.assertEqual(saved["chapters"], [chapter])
                 self.assertEqual(saved["credit"], book["credit"])
 
@@ -3136,7 +3164,7 @@ class JournalTest(StoreTestCase):
 
 @unittest.skipUnless(current_build(DESKTOP_TESTS, "Sources", "Tests"), "Run desktop/build.sh --test for import roots")
 class ImportRootsTest(StoreTestCase):
-    """On an iPhone or iPad the store keeps every imported document as it arrived."""
+    """The store keeps every imported document as it arrived."""
     command = [DESKTOP_TESTS, "--keep-originals"]
     other, today, yesterday = OwnershipTest.other, OwnershipTest.today, OwnershipTest.yesterday
     entry, book = OwnershipTest.entry, OwnershipTest.book
@@ -3370,20 +3398,21 @@ class ImportRootsTest(StoreTestCase):
         self.assertEqual(set(again("GET", "/api/backup")["body"]) & {"sync_root", "roots"}, set())
 
     @unittest.skipUnless(current_build(BINARY, "Sources"), "Run desktop/build.sh --test for store parity")
-    def test_the_mac_app_keeps_no_roots(self):
+    def test_the_mac_app_keeps_roots_too(self):
         self.restore(**self.documents())
         backup, roots = self.request("GET", "/api/backup")["body"], self.roots()
-        # It opens a journal that has them, and leaves them alone.
+        # It opens a journal that has them, and adds its own.
         self.command = [BINARY, "--serve-stdio"]
         mac = self.launch(self.home)
         self.assertEqual(mac("GET", "/api/backup")["body"], backup)
         self.assertEqual(mac("POST", "/api/import", dict(entries=[dict(date=DAY, text="From the Mac")]))["body"]["imported"], 1)
-        self.assertEqual(self.roots(), roots)
-        # Otherwise an import is the same with or without them.
+        self.assertEqual(self.roots().pop("day." + DAY)[1]["text"], "From the Mac")
+        self.assertEqual({name: root for name, root in self.roots().items() if name != "day." + DAY}, roots)
+        # An import is the same in both.
         self.home = self.home.parent / "mac"
         self.request = self.launch(self.home)
         self.restore(**self.documents())
-        self.assertNotIn("sync_root", self.tables())
+        self.assertEqual({name: root[:1] for name, root in self.roots().items()}, {name: root[:1] for name, root in roots.items()})
         self.assertEqual(self.stable(self.request("GET", "/api/backup")["body"]), self.stable(backup))
 
 
@@ -3430,11 +3459,15 @@ class NativeStoreTest(StoreTestCase):
                 self.assertEqual(request("POST", "/api/import", batch)["status"], 500)
                 folder.unlink()
                 folder.mkdir(mode=0o700)
-                (folder / (date.today().isoformat() + ".json")).symlink_to(target)
-                saved = request("PUT", ENTRY, dict(saved, text="Later"))["body"]
-                self.assertIn("backups folder", saved.pop("backupWarning"))
+                for ending in (".json", ".json.gz"):
+                    link = folder / (date.today().isoformat() + ending)
+                    link.symlink_to(target)
+                    saved = request("PUT", ENTRY, dict(saved, text="Later" + ending))["body"]
+                    self.assertIn("backups folder", saved.pop("backupWarning"))
+                    self.assertTrue(link.is_symlink())
+                    link.unlink()
                 self.assertEqual(request("GET", "/api/entries")["body"]["entries"], [saved])
-                self.assertEqual(list(outside.glob("*.json")), [])
+                self.assertEqual(list(outside.glob("*.json*")), [])
                 database = home / "journal.sqlite3"
                 database.rename(home / "moved.sqlite3")
                 database.symlink_to(home / "moved.sqlite3")
@@ -3520,7 +3553,7 @@ class NativeStoreTest(StoreTestCase):
         old = server.dumps(dict(version=2, entries=[dict(date=DAY, text="rain " * 300_000)]))
         for day in range(1, 11):
             (backups / f"2026-01-{day:02}.json").write_text(f'{{"snapshotSequence":{day},' + old[1:])
-        today = backups / (date.today().isoformat() + ".json")
+        today = backups / (date.today().isoformat() + ".json.gz")
 
         def save(text):
             nonlocal entry
@@ -3545,7 +3578,7 @@ class NativeStoreTest(StoreTestCase):
         request = self.launch(home)
         self.assertIsNone(save("After."))
         self.assertTrue(server.valid_snapshot(today))
-        self.assertEqual(json.loads(today.read_text())["entries"][0]["text"], "rain " * 300_000)
+        self.assertEqual(opened(today)["entries"][0]["text"], "rain " * 300_000)
         self.assertIn(kept(), (list(range(2, 11)), list(range(3, 11))))
         self.assertEqual(request("GET", "/api/entries")["body"]["entries"][0]["text"], "After.")
 
@@ -3558,13 +3591,13 @@ class NativeStoreTest(StoreTestCase):
                 request = self.launch(home) if store == "swift" else Reference(server.Journal(home)).request
                 self.assertEqual(request("PUT", ENTRY, {"text": "First", "revision": 0})["status"], 200)
                 backups = home / "backups"
-                today = backups / (date.today().isoformat() + ".json")
+                today = backups / (date.today().isoformat() + ".json.gz")
                 for day in range(1, 17):
                     self.assertEqual(request("PUT", ENTRY, {"text": str(day), "revision": day})["status"], 200)
                     # Date each real snapshot in sequence so the next write starts a new day.
-                    today.rename(backups / f"2001-01-{day:02d}.json")
+                    today.rename(backups / f"2001-01-{day:02d}.json.gz")
                 self.assertEqual(sorted(p.name for p in backups.iterdir()),
-                                 [f"2001-01-{day:02d}.json" for day in range(3, 17)])
+                                 [f"2001-01-{day:02d}.json.gz" for day in range(3, 17)])
 
     def test_schema_change_blocks_writes_in_open_stores(self):
         root = tempfile.TemporaryDirectory()
@@ -3835,9 +3868,9 @@ class NativeStoreTest(StoreTestCase):
         for path in READS:
             check("GET", path)
 
-        backup = Path("backups") / (date.today().isoformat() + ".json")
-        self.assertEqual(comparable(json.loads((home / backup).read_text())),
-                         comparable(json.loads((journal.home / backup).read_text())))
+        backup = Path("backups") / (date.today().isoformat() + ".json.gz")
+        self.assertEqual(comparable(opened(home / backup)),
+                         comparable(opened(journal.home / backup)))
         self.assertEqual((home / backup).stat().st_mode & 0o777, 0o600)
         self.assertEqual(home.stat().st_mode & 0o777, 0o700)
         self.assertEqual((home / "journal.sqlite3").stat().st_mode & 0o777, 0o600)

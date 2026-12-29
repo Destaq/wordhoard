@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { blankEntry, recordEdit, recordManuscriptEdit, restoreChapters, trackProjects } from '../src/journal.ts'
 import type { Entry, Project } from '../src/types.ts'
 import { SyncDevice, skip, world } from './sync-devices.ts'
@@ -92,13 +93,13 @@ test('the first sync of a large journal: a copy first, true progress, and nothin
   await time('copy and turning on', () => device.turnOn())
   assert.deepEqual(inCloud(place.cloud), {})
   const folder = join(device.home, 'backups'), names = globSync([join(folder, 'before-icloud*')]).map(file => file.slice(folder.length + 1))
-  assert.deepEqual(names, [`before-icloud-${last}.json`])
-  const file = join(folder, names[0] ?? ''), copy = readFileSync(file, 'utf8')
+  assert.deepEqual(names, [`before-icloud-${last}.json.gz`])
+  const file = join(folder, names[0] ?? ''), packed = readFileSync(file), copy = new TextDecoder().decode(gunzipSync(packed))
   assert.ok((await status(mac)).copy?.endsWith('/backups/' + (names[0] ?? '')))
   assert.equal((statSync(file, { throwIfNoEntry: false })?.mode ?? 0) & 0o777, 0o600)
   assert.deepEqual(JSON.parse(copy), JSON.parse(whole))
   const inside = JSON.parse(copy) as Record<string, unknown[]>
-  Object.assign(said, { copyMB: Math.round(copy.length / 1e5) / 10, versions: [inside.revisions?.length, inside.projectRevisions?.length] })
+  Object.assign(said, { copyMB: Math.round(copy.length / 1e5) / 10, packedMB: Math.round(packed.length / 1e5) / 10, versions: [inside.revisions?.length, inside.projectRevisions?.length] })
   assert.ok((inside.revisions?.length ?? 0) >= DAYS - 1 && (inside.projectRevisions?.length ?? 0) > 20)
 
   // 2. Stopped again and again: the program ends, the network goes, iCloud is
@@ -132,7 +133,7 @@ test('the first sync of a large journal: a copy first, true progress, and nothin
   const done = await phase('done')
   assert.deepEqual([done.missing, done.now.waiting, done.now.state, done.now.alone], [0, 0, 'idle', true])
   // The versions and the copy stay on this Mac.
-  assert.equal(readFileSync(file, 'utf8'), copy)
+  assert.deepEqual(readFileSync(file), packed)
 
   // 3. An iPhone with nothing on it gets all of it, also with a stop on the way.
   const phone = new Writer(place.device('phone', 'iphone', new Date(device.now).toISOString()))

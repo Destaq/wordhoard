@@ -386,7 +386,10 @@
 .ins-excerpts[open] summary span { display:none; }
 .ins-excerpts p { font:1.04rem/1.6 var(--serif); margin:1.15rem 0; max-width:65ch; }
 .ins-excerpts b { display:block; font:500 .84rem/1.6 var(--sans); color:var(--muted); }
-.ins-table { overflow:auto; max-height:21rem; margin-top:.85rem; }
+/* The table can begin in the middle of a pixel, and there the rows that scroll by would show as a line above the
+   headings. So one pixel of the empty space at the top stays out, except while the frame around it is needed. */
+.ins-table { overflow:auto; max-height:21rem; margin-top:.85rem; clip-path:inset(1px 0 0); }
+.ins-table:focus-visible { clip-path:none; }
 .ins-table table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:.9rem; }
 .ins-table :is(th,td) {
   font-weight:400;

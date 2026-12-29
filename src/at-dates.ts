@@ -178,7 +178,7 @@ export function dateChoices(typed: string, today: string, languages = readerLang
       }
       const now = Number(today.slice(0, 4))
       // Leap days are up to eight years apart.
-      const days = Array.from({length:17}, (_, i) => now - 8 + i).filter(value => String(value).startsWith(y))
+      const days = Array.from({length:17}, (_, i) => now - 8 + i).filter(value => String(value).startsWith(y) || y.length === 2 && String(value).endsWith(y))
         .flatMap(value => realDay(value, n, Number(d)) ?? []).sort((a, b) => distance(a, today) - distance(b, today))
       found.push(...days.slice(0, 2).map(date => ({day:date, exact:exact && named.length === 1})))
     }

@@ -138,9 +138,10 @@ function signature(runs: Run[], formatted: boolean) {
   }
   return joined.join('')
 }
-function reads(text: string, runs: Run[], formatted = true) {
-  const [token, ...rest] = lexMarkdown(text), found: Run[] = []
-  return token?.type === 'paragraph' && !rest.length && shown(token.tokens ?? [], {}, found) &&
+// `mark` is '## ' for the name of a chapter, where fewer things need care.
+function reads(text: string, runs: Run[], formatted = true, mark = '') {
+  const [token, ...rest] = lexMarkdown(mark + text), found: Run[] = []
+  return token?.type === (mark ? 'heading' : 'paragraph') && !rest.length && shown(token.tokens ?? [], {}, found) &&
     signature(found, formatted) === signature(runs, formatted)
 }
 
@@ -156,9 +157,20 @@ function trimEdges(runs: Run[]) {
 }
 const bare = (runs: Run[]) => runs.map(({text, note}) => note === undefined ? {text} : {text, note})
 const lineStart = (text: string) => text.replace(/^(\d{1,9})([.)])(?=\s|$)/, '$1\\$2').replace(/^([-+#>=:|~])/, '\\$1')
+const lineEnd = (text: string) => text.replace(/(^|\s)(#+)$/, '$1\\$2')
+// A name appears as it is in the outline and above the page, so it keeps
+// only the backslashes it can't do without.
+function unescaped(text: string, runs: Run[], mark: string) {
+  for (let i = text.length - 2; i >= 0; i--) {
+    const less = text.slice(0, i) + text.slice(i + 1)
+    if (text[i] === '\\' && reads(less, runs, true, mark)) text = less
+  }
+  return text
+}
 
-function line(runs: Run[]) {
+function line(runs: Run[], mark = '') {
   runs = tidy(runs)
+  const start = mark ? lineEnd : lineStart
   const text = plain(runs)
   // Most lines of prose have nothing Markdown would notice.
   if (runs.length === 1 && !runs.some(run => styles.some(([key]) => run[key]) || run.note) &&
@@ -166,21 +178,21 @@ function line(runs: Run[]) {
   const attempts: [Run[], boolean][] = [[runs, false], [runs, true]]
   for (const [parts, escape] of attempts) {
     const out = write(parts, escape)
-    if (reads(out, runs)) return out
-    const marked = lineStart(out)
-    if (reads(marked, runs)) return marked
+    if (reads(out, runs, true, mark)) return mark ? unescaped(out, runs, mark) : out
+    const marked = start(out)
+    if (reads(marked, runs, true, mark)) return mark ? unescaped(marked, runs, mark) : marked
   }
   const upright = tidy(trimEdges(runs))
-  const fallback = lineStart(write(upright, true))
-  if (reads(fallback, upright)) return fallback
+  const fallback = start(write(upright, true))
+  if (reads(fallback, upright, true, mark)) return fallback
   // Keep every style that works on its own, then give up on the rest.
   let kept = bare(runs)
   if (runs.length <= 100) for (const [i, run] of runs.entries()) {
     const tried = kept.map((other, at) => at === i ? run : other)
-    if (reads(lineStart(write(tidy(tried), true)), tried)) kept = tried
+    if (reads(start(write(tidy(tried), true)), tried, true, mark)) kept = tried
   }
-  const safe = lineStart(write(tidy(kept), true))
-  return reads(safe, runs, false) ? safe : write(bare(runs), true)
+  const safe = start(write(tidy(kept), true))
+  return reads(safe, runs, false, mark) ? safe : write(bare(runs), true)
 }
 
 function splitLines(runs: Run[]) {
@@ -208,7 +220,7 @@ function paragraph(runs: Run[]) {
   return lines.length < 2 || reads(text, runs, false) ? text : lines.join('\n\n')
 }
 const flat = (runs: Run[]) => runs.map(run => ({...run, text:run.text.replace(/\s+/g, ' ')}))
-const inline = (runs: Run[]) => line(splitLines(flat(runs))[0] ?? [])
+const inline = (runs: Run[], mark = '') => line(splitLines(flat(runs))[0] ?? [], mark)
 
 // The names writers give their chapters when they don't use heading styles.
 const number = '(?:\\d{1,3}|[ivxlc]{1,7}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|' +
@@ -369,13 +381,13 @@ export function toMarkdown(document: RichText, {paste = false, notes:used = 0} =
       // The title page doesn't count as a chapter with notes of its own.
       const level = block.level ?? 2
       const lines = splitLines(runs.map(({bold: _, ...run}) => run)).filter(runs => runs.length)
-      const parts = lines.map(runs => inline(runs))
+      const parts = lines.map(runs => inline(runs, '## '))
       const text = parts.reduce((all, part, i) => all + (i === 1 && isChapterLine(plain(lines[0] ?? [])) && !/[:.–—-]$/.test(all) ? ': ' : i ? ' ' : '') + part, '')
       // Take the notes of the last chapter before this one adds its own.
       const own = pending.splice(pending.length - block.runs.filter(run => run.note !== undefined && pending.includes(run.note)).length)
       if (level <= 2) flushNotes()
       pending.push(...own)
-      add('#'.repeat(level) + ' ' + text.replace(/(^|\s)(#+)$/, '$1\\$2'))
+      add('#'.repeat(level) + ' ' + lineEnd(text))
     } else if (block.kind === 'break') add(plain(runs) || '***')
     else if (block.kind === 'table') {
       const rows = (block.rows ?? []).map(row => row.map(cell => inline(rename(cell)).replace(/(?<!\\)\|/g, '\\|')))
@@ -408,10 +420,17 @@ export function toMarkdown(document: RichText, {paste = false, notes:used = 0} =
 }
 
 // Fountain is plain text, so a script only needs its lines in the right
-// places. A name and its dialogue have no blank line between them.
+// places. A name and its dialogue have no blank line between them. Footnotes
+// become notes in the script, which never print.
 export function toFountain(document: RichText): ImportedText {
+  const noted = (runs: Run[], inside: string[] = []): Run[] => runs.map(run => {
+    if (run.note === undefined) return run
+    const words = inside.includes(run.note) ? '' : write(tidy(noted(document.notes.get(run.note) ?? [], [...inside, run.note])), false)
+    const text = words.replace(/\s+/g, ' ').replace(/\[(?=\[)|\](?=\])/g, '$& ').trim()
+    return {text:text && !inside.length ? '[[' + text + ']]' : text}
+  })
   const blocks = document.blocks.filter(block => block.kind !== 'table' || block.rows)
-  const blank = (block: Block) => block.kind !== 'break' && block.kind !== 'table' && !plain(block.runs).trim()
+  const blank = (block: Block) => block.kind !== 'break' && block.kind !== 'table' && !plain(noted(block.runs)).trim()
   const gaps = blocks.filter(blank).length
   // Some scripts are typed with empty lines, others rely on their styles.
   const typed = gaps * 5 > blocks.length
@@ -421,8 +440,8 @@ export function toFountain(document: RichText): ImportedText {
     if (blank(block)) { empty = true; continue }
     if (block.kind === 'title' && !out) { title.push(plain(block.runs).trim()); continue }
     const text = block.kind === 'break' ? '***' : block.kind === 'table'
-      ? (block.rows ?? []).map(row => row.map(cell => plain(cell).trim()).join(' ')).join('\n')
-      : splitLines(block.runs).map(runs => write(tidy(runs), false)).filter(Boolean).join('\n')
+      ? (block.rows ?? []).map(row => row.map(cell => plain(noted(cell)).trim()).join(' ')).join('\n')
+      : splitLines(noted(block.runs)).map(runs => write(tidy(runs), false)).filter(Boolean).join('\n')
     const speech = (block.indent ?? 0) >= 700 && (previous?.indent ?? 0) >= 700
     const cue = !!previous && /^[^\p{Ll}]{1,40}(?:\(.*\))?$/u.test(plain(previous.runs).trim())
     const newCue = speech && (block.indent ?? 0) > (previous?.indent ?? 0) && /^[^\p{Ll}(]{1,40}(?:\(.*\))?$/u.test(plain(block.runs).trim())

@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { gzipSync } from 'node:zlib'
 import type { Entry, Project } from '../src/types.ts'
 import { blankEntry, dailyCount, done, iso } from '../src/journal.ts'
-import { exportBackup, exportRecovery, exportText, importBatches, parseDayDrafts, parseFile, parseImport, parseProjects, previewImport } from '../src/transfer.ts'
+import { exportBackup, exportRecovery, exportText, importBatches, parseDayDrafts, parseFile, parseImport, parseProjects, previewImport, readCompressed } from '../src/transfer.ts'
 
 const today = '2026-12-20'
 const example = [
@@ -175,6 +180,56 @@ test('JSON backups and server snapshots restore all fields and arbitrary text', 
   assert.deepEqual(parseFile('local.JSON', exportBackup(entries), today), entries)
   assert.deepEqual(parseFile('snapshot.json', JSON.stringify({ entries }), today), entries)
   assert.deepEqual(parseFile('empty.json', exportBackup([]), today), [])
+})
+
+test('an automatic backup is unpacked, and a damaged one is never read in part', async () => {
+  const day = {...blankEntry('2023-10-10'), text:'Řeka 🖊️\r\n'.repeat(40_000), revision:3, updatedAt:1728705512222}
+  const source = JSON.stringify({snapshotSequence:7, version:2, entries:[day], projects:[]}) + '\n', packed = gzipSync(source)
+  // Finder adds to the name of a second copy, sometimes before the ending.
+  for (const name of ['2026-12-20.json.gz', '2026-12-20.JSON.GZ', '2026-12-20 (1).gz', '2026-12-20.json 2.gz']) {
+    const read = await readCompressed(new File([packed], name))
+    assert.equal(read.data, source)
+    assert.deepEqual(previewImport(read.name, read.data, today).entries, [day])
+  }
+  assert.equal((await readCompressed(new File([packed], '2026-12-20.json.gz'))).name, '2026-12-20.json')
+
+  const change = (at: number) => { const copy = packed.slice(); copy[at]! ^= 1; return copy }
+  const damaged = {
+    empty: new Uint8Array(), half: packed.slice(0, packed.length / 2), 'no checksum': packed.slice(0, -8), 'last byte': packed.slice(0, -1),
+    checksum: change(packed.length - 6), length: change(packed.length - 1), inside: change(packed.length / 2 | 0), plain: new TextEncoder().encode(source),
+  }
+  for (const [what, bytes] of Object.entries(damaged)) {
+    const said = await readCompressed(new File([bytes], '2026-12-20.json.gz')).catch((error: unknown) => error instanceof Error && error.message)
+    assert.equal(said, '“2026-12-20.json.gz” is damaged or incomplete. Choose another backup.', what)
+  }
+})
+
+test('a good compressed file that is no daily backup is not called damaged', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'wordhoard-')), journal = join(folder, 'journal.sqlite3')
+  const refused = (content: string | Uint8Array, name: string) => readCompressed(new File([gzipSync(content)], name)).catch((error: unknown) => error instanceof Error && error.message)
+  try {
+    const db = new DatabaseSync(journal)
+    db.exec("CREATE TABLE entries (day TEXT PRIMARY KEY, body TEXT NOT NULL); INSERT INTO entries VALUES ('2023-10-10', 'Řeka')")
+    db.close()
+    // Named like the copy made before an update.
+    assert.equal(await refused(readFileSync(journal), 'before-1.2.3.sqlite3.gz'),
+      '“before-1.2.3.sqlite3.gz” is a copy of the whole journal, which Import can’t read. Choose a daily backup, with a date as its name, or see wordhoard.simonilincev.com/support for how to go back to this copy.')
+  } finally { rmSync(folder, {recursive:true, force:true}) }
+  const others = {
+    'notes.md.gz': '# Řeka', 'empty.gz': '', 'list.json.gz': '[]',
+    'picture.png.gz': new Uint8Array([0x89, 0x50, 0x4e, 0x47]), 'cut.json.gz': new Uint8Array([0x7b, 0xc3]),
+  }
+  for (const [name, content] of Object.entries(others)) {
+    assert.equal(await refused(content, name), `“${name}” isn’t a Wordhoard backup. Choose another file.`)
+  }
+  assert.equal((await readCompressed(new File([gzipSync('\uFEFF {}')], 'a.json.gz'))).name, 'a.json')
+})
+
+test('a small file that unpacks to far too much stops at the limit', async () => {
+  const file = new File([gzipSync('{' + ' '.repeat(40 * 1024 ** 2 - 1))], 'huge.json.gz')
+  assert.ok(file.size < 100_000)
+  await assert.rejects(readCompressed(file, 8 * 1024 ** 2), /^Error: “huge\.json\.gz” holds more than 8 MB of text, which is too much to import\.$/)
+  assert.equal((await readCompressed(file)).data.length, 40 * 1024 ** 2)
 })
 
 test('malformed backups fail clearly without falling back to plain text', () => {

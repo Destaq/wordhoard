@@ -159,10 +159,20 @@
       <p>You can also go back to the newest daily backup yourself:</p>
       <ol>
         <li>Quit Wordhoard and rename its folder to <strong>Wordhoard old</strong>. Don’t delete it.</li>
-        <li>In that folder, open <strong>backups</strong>. The daily ones are named by date, like <code>2026-12-24.json</code>. Copy the newest to your desktop.</li>
+        <li>In that folder, open <strong>backups</strong>. The daily ones are named by date, like <code>2026-12-24.json.gz</code>. Backups made by Wordhoard 1.2.1 and earlier end in <code>.json</code>. Copy the newest to your desktop.</li>
         <li>Open Wordhoard. It starts with an empty journal. Choose <strong>Settings → Import</strong>, pick the file on your desktop and choose <strong>Restore backup</strong>.</li>
       </ol>
-      <p>A daily backup is made just before your first change of the day, so what you wrote after that isn’t in it. Keep the old folder. The rest may still be in there. If you use Time Machine, it may have an older copy of the folder too.</p>
+      <p>A backup whose name ends in <code>.gz</code> is compressed, so it takes up less space. You can import it as it is. To look inside, double-click it, and your Mac puts an unpacked copy next to it. If you’ve gone back to Wordhoard 1.2.1 or earlier, import the unpacked copy instead.</p>
+      <p>A daily backup is made just before your first change of the day, so what you wrote after that isn’t in it. Keep the old folder. What you wrote later may still be in there. If you use Time Machine, it may have an older copy of the folder too.</p>
+      <p>If you’ve used sync, there’s also a file whose name starts with <code>before-icloud</code>. It’s a backup from just before you turned sync on, and you can import it like the daily ones.</p>
+      <p>A file like <code>before-1.2.2.sqlite3</code> is a copy of your whole journal, earlier versions included, from just before the update to Wordhoard 1.2.2. Later ones have <code>.gz</code> at the end of the name. Import can’t read these files. If you use sync, write to me before you go back to one. If you don’t, do this:</p>
+      <ol>
+        <li>Quit Wordhoard and copy its whole folder somewhere safe.</li>
+        <li>In the folder you just copied, open <strong>backups</strong> and copy the file you want to your desktop. If its name ends in <code>.gz</code>, double-click it to unpack it.</li>
+        <li>In Wordhoard’s own folder, not the copy, find <code>journal.sqlite3</code> and any files whose names start with <code>journal.sqlite3-</code>. Move them all out, to one place.</li>
+        <li>Rename the file on your desktop to <code>journal.sqlite3</code>. If there are two, take the unpacked one, without <code>.gz</code>. Move it into Wordhoard’s own folder and open Wordhoard.</li>
+      </ol>
+      <p>You’ll see your journal as it was before that update. What you’ve written since is in the folder you copied in the first step, so keep it.</p>
       <h3>On an iPhone or iPad</h3>
       <ol>
         <li>Choose <strong>Try again</strong>.</li>

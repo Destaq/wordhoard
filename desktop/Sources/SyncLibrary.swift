@@ -414,7 +414,10 @@ final class SyncLibrary {
                 continue
             }
             var next = old?.part ?? Part(date: day, writer: writer, closed: true)
-            if let old { next.times = SyncParts.ownTimes(entry, writer: writer, old.shown) }
+            if let old {
+                next.times = SyncParts.ownTimes(entry, writer: writer, old.shown)
+                if !old.part.closed, let closing = entry["survivors"] as? WordSet { next.places = SyncParts.kept(next.places, closing) }
+            }
             if let more = SyncParts.missing(part, writer: writer, others + [next]) { next = SyncParts.merge(next, more) }
             next.closed = true
             if old != nil || !next.isEmpty { set(PartRow(part: next, live: old?.live, shown: old?.shown)) }

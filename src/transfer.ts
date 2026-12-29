@@ -4,7 +4,7 @@ import { blankEntry, countWords, dailyCount, fullDate, GOAL, recordImport, writi
 import { rangeKeys, validTokens, validRanges, validOrigins, validSources, validIds, validWordSet } from './origins.ts'
 import { fitWriting, requestLimit } from './credit-size.ts'
 import { withoutPlaces } from './places.ts'
-import { importPassage } from './scenes.ts'
+import { importPassage, readDay } from './scenes.ts'
 
 function checkedDate(date: unknown) {
   // Date.parse alone silently turns February 30 into a day in March.
@@ -39,6 +39,38 @@ export async function readWritingFile(file: File) {
   } catch {
     throw new Error(`“${file.name}” contains invalid UTF-8. Save a copy as UTF-8 and try again.`)
   }
+}
+
+// Wordhoard compresses its automatic backups. Unpacked, one is read like a
+// backup saved by hand. A small file can unpack to far more than memory holds,
+// so count what comes out.
+export const backupLimit = 512 * 1024 ** 2
+export const isCompressed = (name: string) => /\.gz$/i.test(name)
+export async function readCompressed(file: File, limit = backupLimit) {
+  const reader = file.stream().pipeThrough(new DecompressionStream('gzip')).getReader()
+  const fail = (what: string) => {
+    reader.cancel().catch(() => {})
+    return new Error(`“${file.name}” ${what}`)
+  }
+  const decoder = new TextDecoder('utf-8', {fatal:true}), parts: string[] = []
+  let isText = true
+  for (let size = 0;;) {
+    let part
+    try { part = await reader.read() } catch { throw fail('is damaged or incomplete. Choose another backup.') }
+    // The Mac app also keeps whole copies of the database beside these.
+    if (!size && part.value && String.fromCharCode(...part.value.subarray(0, 16)) === 'SQLite format 3\0') {
+      throw fail('is a copy of the whole journal, which Import can’t read. Choose a daily backup, with a date as its name, or see wordhoard.simonilincev.com/support for how to go back to this copy.')
+    }
+    // Damage can also turn text into something else, so read on to the end.
+    if (isText) {
+      try { parts.push(decoder.decode(part.value, {stream:!part.done})) } catch { isText = false }
+    }
+    if (part.done) break
+    size += part.value.length
+    if (size > limit) throw fail(`holds more than ${Math.floor(limit / 1024 ** 2)} MB of text, which is too much to import.`)
+  }
+  if (!isText || !/^\uFEFF?\s*\{/.test(parts[0] ?? '')) throw fail('isn’t a Wordhoard backup. Choose another file.')
+  return {name:file.name.replace(/\.gz$/i, '').replace(/(?:\.json)?$/i, '.json'), data:parts.join('')}
 }
 
 function readBackup(source: string) {
@@ -498,13 +530,14 @@ export function parseFile(filename: string, rawText: string, day?: string, goal 
   const defaults = {today, goal, existing}
   if (/\.json$/i.test(filename)) return readEntries(readBackup(source).entries, defaults)
   let entries
-  if (!source.startsWith('[wordhoard-chapter') && (entryMarker.test(source) || dateHeader.test(source) || bodyMarker.test(source))) {
+  if (!/^(?:# [^\n]+\n\n)?\[wordhoard-chapter/.test(source) && (entryMarker.test(source) || dateHeader.test(source) || bodyMarker.test(source))) {
     entries = readMonthly(source)
   } else {
     const dates = filename.match(/(?<!\d)\d{4}-(?=[\d.-]|$)\d*(?:-\d+)?/g) ?? []
     if (dates.length > 1) throw new Error('Use just one date in the file name.')
     // A page saved as Markdown comes back as it was typed.
-    entries = [textEntry(dates[0] ?? today, importPassage(source).replace(/\r\n?/g, '\n'))]
+    const {title, text} = dates[0] && /\.(?:md|markdown)$/i.test(filename) ? readDay(source) : {text:importPassage(source)}
+    entries = [textEntry(dates[0] ?? today, text.replace(/\r\n?/g, '\n'), 0, title)]
   }
   for (const entry of entries) {
     inferGoal(entry, defaults)

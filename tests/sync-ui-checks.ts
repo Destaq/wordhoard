@@ -687,7 +687,7 @@ const checks: Record<string, () => Promise<void>> = {
     for (const kind of ['iphone', 'mac'] as const) {
       const desk = new Desk(kind)
       desk.write(yesterday, 'Fog.')
-      desk.status = { ...good(desk), alone: true, ...(kind === 'mac' && { copy: '~/Library/Application Support/Wordhoard/backups/before-icloud-2027-01-08.json' }) }
+      desk.status = { ...good(desk), alone: true, ...(kind === 'mac' && { copy: '~/Library/Application Support/Wordhoard/backups/before-icloud-2027-01-08.json.gz' }) }
       await desk.open()
       assert.equal(text(desk, '#sync-line'), '')
       await settings(desk)
@@ -695,7 +695,7 @@ const checks: Record<string, () => Promise<void>> = {
       assert.match(text(desk, '#sync .sync-card'), kind === 'mac' ? /^Nothing from another device is in iCloud yet\. On your iPhone, iPad or other Mac, open Wordhoard’s Settings/ : /^Nothing from another device is in iCloud yet\. To see the writing from your Mac here/)
       assert.equal(!!desk.page.find('.sync-backup'), kind === 'mac')
       if (kind === 'iphone') continue
-      assert.match(text(desk, '.sync-backup'), /^Before sync started, Wordhoard saved a full copy of your journal on this Mac: ~\/Library\/Application Support\/Wordhoard\/backups\/before-icloud-2027-01-08\.json Show in Finder$/)
+      assert.match(text(desk, '.sync-backup'), /^Before sync started, Wordhoard saved a full copy of your journal on this Mac: ~\/Library\/Application Support\/Wordhoard\/backups\/before-icloud-2027-01-08\.json\.gz Show in Finder$/)
       await press(desk, '.sync-backup', 'Show in Finder')
       assert.equal(desk.orders.at(-1), 'showCopy')
       // Something is wrong or under way: nothing about other devices then.

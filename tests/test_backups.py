@@ -1,20 +1,26 @@
 """Recovery and validation checks against the browser and native stores."""
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
+import errno
+import gzip
+from itertools import product
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+import zlib
 
 import server
-from tests.test_native_store import BINARY, BOOK, BOOK_ID, DAY, ENTRY, ONE, TWO, StoreTestCase, Reference, current_build
+from tests.test_native_store import BINARY, BOOK, BOOK_ID, DAY, ENTRY, ONE, TWO, StoreTestCase, Reference, current_build, opened
 
 
-TODAY = date.today().isoformat() + ".json"
+TODAY = date.today().isoformat() + ".json.gz"
+PLAIN = TODAY[:-3]  # Earlier versions made these.
 BOOK_DATA = dict(id=BOOK_ID, title="Book", kind="book", revision=0, archived=False, chapters=[ONE])
 READ_ONLY = "journal.sqlite3 is read-only. Allow writing to this file before restarting Wordhoard."
 
@@ -70,7 +76,7 @@ class BackupTest(StoreTestCase):
                 self.assertTrue(saved["body"]["settled"])
                 self.assertNotIn("backupWarning", saved["body"])
                 self.assertEqual(saved["body"]["text"], "Third")
-                for label, copy in (("full", full["body"]), ("auto", json.loads(target.read_bytes()))):
+                for label, copy in (("full", full["body"]), ("auto", opened(target))):
                     self.assertNotIn("saveId", server.dumps(copy))
                     self.assertNotIn("settled", server.dumps(copy))
                     for key, text in (("entries", "Second"), ("projects", "Second"), ("dayDrafts", "Second"),
@@ -107,7 +113,7 @@ class BackupTest(StoreTestCase):
         for home, request in self.stores():
             with self.subTest(store=home.name):
                 entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
-                target = home / "backups" / TODAY
+                target = home / "backups" / PLAIN
                 target.parent.mkdir(mode=0o700)
                 for copy in (dict(entries=[dict(date=DAY, text="old")]),
                              dict(entries=[], projects=[BOOK_DATA]),
@@ -118,6 +124,7 @@ class BackupTest(StoreTestCase):
                     entry = request("PUT", ENTRY, dict(entry, text="after"))["body"]
                     self.assertNotIn("backupWarning", entry)
                     self.assertEqual(json.loads(target.read_text()), copy)
+                    self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_damaged_draft_keeps_good_backups_and_does_not_block_saves(self):
         for home, request in self.stores():
@@ -126,7 +133,7 @@ class BackupTest(StoreTestCase):
                                activity=dict(date=DAY, revision=0, text="Private text")))["body"]
                 entry = request("PUT", ENTRY, dict(book["activity"], text="second"))["body"]
                 folder = home / "backups"
-                good = folder / "2000-01-01.json"
+                good = folder / "2000-01-01.json.gz"
                 (folder / TODAY).rename(good)
                 original = good.read_bytes()
                 with closing(sqlite3.connect(home / "journal.sqlite3")) as db, db:
@@ -138,7 +145,7 @@ class BackupTest(StoreTestCase):
                     self.assertEqual(reply["status"], 200)
                     entry = reply["body"]
                     if (folder / TODAY).exists():
-                        (folder / TODAY).rename(folder / f"2001-01-{i+1:02d}.json")
+                        (folder / TODAY).rename(folder / f"2001-01-{i+1:02d}.json.gz")
                 self.assertEqual(list(folder.iterdir()), [good])
                 self.assertEqual(good.read_bytes(), original)
                 self.assertIn("dated manuscript draft", entry["backupWarning"])
@@ -173,7 +180,7 @@ class BackupTest(StoreTestCase):
                 saved = request("PUT", ENTRY, dict(first, text="second"))["body"]
                 self.assertEqual(request("PUT", ENTRY, dict(saved, text="third"))["status"], 200)
                 self.assertTrue((folder / TODAY).is_file())
-                self.assertEqual(json.loads((folder / TODAY).read_text())["entries"], [first])
+                self.assertEqual(opened(folder / TODAY)["entries"], [first])
                 self.assertFalse((folder / "2099-12-14.json").exists())
                 self.assertEqual(len(list(folder.iterdir())), 14)
 
@@ -189,12 +196,12 @@ class BackupTest(StoreTestCase):
                     os.utime(old, (4100000000 + day,) * 2)
                 today = folder / TODAY
                 second = request("PUT", ENTRY, dict(first, text="second"))["body"]
-                previous = today.rename(folder / "2000-01-01.json")
+                previous = today.rename(folder / "2000-01-01.json.gz")
                 request = self.reopen(home)
                 self.assertEqual(request("PUT", ENTRY, dict(second, text="third"))["status"], 200)
                 self.assertTrue(previous.is_file())
                 for copy, entry, sequence in ((previous, first, 1), (today, second, 2)):
-                    contents = json.loads(copy.read_bytes())
+                    contents = opened(copy)
                     self.assertEqual(contents["entries"], [entry])
                     self.assertEqual(contents["snapshotSequence"], sequence)
                 self.assertEqual(len(list(folder.iterdir())), 14)
@@ -211,30 +218,32 @@ class BackupTest(StoreTestCase):
                 old = folder / "2000-01-10.json"
                 old.chmod(0)
                 self.assertEqual(request("PUT", ENTRY, dict(first, text="after"))["status"], 200)
-                self.assertEqual(json.loads((folder / TODAY).read_bytes())["entries"], [first])
+                self.assertEqual(opened(folder / TODAY)["entries"], [first])
                 self.assertTrue(old.is_file())
                 self.assertFalse((folder / "2000-01-01.json").exists())
 
     def test_invalid_daily_target_is_preserved_and_replaced(self):
-        for damage in ("empty", "no writing", "bad field", "directory"):
+        for damage, name in product(("empty", "no writing", "bad field", "directory"), (TODAY, PLAIN)):
             for home, request in self.stores():
-                with self.subTest(store=home.name, damage=damage):
+                with self.subTest(store=home.name, damage=damage, name=name):
                     entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
                     folder = home / "backups"
                     folder.mkdir(mode=0o700)
-                    target = folder / TODAY
+                    target = folder / name
+                    pack = gzip.compress if target.suffix == ".gz" else bytes
                     if damage == "directory":
                         target.mkdir()
                     elif damage == "no writing":
-                        target.write_text('{"entries":[],"projects":[]}')
+                        target.write_bytes(pack(b'{"entries":[],"projects":[]}'))
                     else:
-                        target.write_bytes(b"" if damage == "empty" else b'{"entries":[{"text":"Private"}],"projects":[]}')
+                        target.write_bytes(b"" if damage == "empty" else pack(b'{"entries":[{"text":"Private"}],"projects":[]}'))
                     inode = target.stat().st_ino
                     reply = request("PUT", ENTRY, dict(entry, text="after"))
                     self.assertEqual(reply["status"], 200)
                     self.assertIn("automatic backup", reply["body"].get("backupWarning", ""))
                     self.assertTrue(any(p.stat().st_ino == inode for p in folder.iterdir() if p != target))
-                    self.assertEqual(json.loads(target.read_text())["entries"], [entry])
+                    self.assertEqual(opened(folder / TODAY)["entries"], [entry])
+                    self.assertEqual(len(list(folder.iterdir())), 2)
 
     def test_backup_preserves_both_histories_and_unset_goal_only(self):
         for home, request in self.stores():
@@ -295,7 +304,7 @@ class BackupTest(StoreTestCase):
                 self.assertTrue(saved["settled"])
                 self.assertNotIn("backupWarning", saved)
                 self.assertEqual(saved["chapters"], [blank])
-                copy = json.loads((home / "backups" / TODAY).read_bytes())
+                copy = opened(home / "backups" / TODAY)
                 self.assertEqual(copy["projects"], [book])
 
     def test_read_only_database_has_clear_startup_error(self):
@@ -425,14 +434,268 @@ class BackupTest(StoreTestCase):
                 first = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
                 second = request("PUT", ENTRY, dict(first, text="current"))["body"]
                 target = home / "backups" / TODAY
-                damaged = target.read_bytes().replace(b'"text":', b'"xxxx":')
+                damaged = gzip.compress(gzip.decompress(target.read_bytes()).replace(b'"text":', b'"xxxx":'))
                 target.write_bytes(damaged)
                 result = request("PUT", ENTRY, dict(second, text="after"))
                 self.assertEqual(result["status"], 200)
                 self.assertIn("automatic backup", result["body"]["backupWarning"])
-                self.assertEqual(json.loads(target.read_bytes())["entries"], [second])
+                self.assertEqual(opened(target)["entries"], [second])
                 [aside] = [p for p in target.parent.iterdir() if p != target]
                 self.assertEqual(aside.read_bytes(), damaged)
+
+    def test_a_cut_off_or_changed_compressed_copy_never_counts(self):
+        def flip(data, at):
+            return data[:at] + bytes([data[at] ^ 1]) + data[at + 1:]
+
+        damages = {
+            "cut in the middle": lambda data: data[:len(data) // 2],
+            "cut before the checksum": lambda data: data[:-8],
+            "last byte missing": lambda data: data[:-1],
+            "another checksum": lambda data: flip(data, len(data) - 6),
+            "another length": lambda data: flip(data, len(data) - 1),
+            "changed inside": lambda data: flip(data, len(data) // 2),
+            "something after the end": lambda data: data + bytes(100),
+            "a second file after it": lambda data: data + data,
+            "plain text": gzip.decompress,
+        }
+        for damage, change in damages.items():
+            for home, request in self.stores():
+                with self.subTest(store=home.name, damage=damage):
+                    first = request("PUT", ENTRY, dict(text="before " * 200, revision=0))["body"]
+                    second = request("PUT", ENTRY, dict(first, text="second"))["body"]
+                    folder = home / "backups"
+                    damaged = change((folder / TODAY).read_bytes())
+                    (folder / TODAY).write_bytes(damaged)
+                    reply = self.reopen(home)("PUT", ENTRY, dict(second, text="third"))
+                    self.assertEqual(reply["status"], 200, reply)
+                    self.assertIn("kept the damaged file and made a new copy", reply["body"]["backupWarning"])
+                    self.assertEqual(opened(folder / TODAY)["entries"], [second])
+                    [aside] = [path for path in folder.iterdir() if path.name != TODAY]
+                    self.assertTrue(aside.name.startswith(TODAY + ".damaged-"))
+                    self.assertEqual(aside.read_bytes(), damaged)
+
+    def test_a_new_copy_is_an_ordinary_private_gz_file(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                first = request("PUT", ENTRY, dict(text="Řeka teče. " * 400, revision=0))["body"]
+                request("PUT", ENTRY, dict(first, text="after"))
+                [copy] = (home / "backups").iterdir()
+                self.assertEqual(copy.name, TODAY)
+                self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+                # The header has no name and no date, so an unpacked copy keeps its own.
+                self.assertEqual(copy.read_bytes()[:8], b"\x1f\x8b\x08" + bytes(5))
+                text = subprocess.run(["/usr/bin/gunzip", "-c", copy], capture_output=True, check=True).stdout
+                self.assertLess(copy.stat().st_size, len(text) / 3)
+                contents = json.loads(text)
+                self.assertEqual(contents["entries"], [first])
+                self.assertTrue(text.startswith(b'{"snapshotSequence":1,'))
+                restored = self.reopen(home.parent / "restored" / home.name)
+                self.assertEqual(restored("POST", "/api/import", contents)["body"]["imported"], 1)
+                self.assertEqual(restored("GET", "/api/entries")["body"]["entries"][0]["text"], first["text"])
+
+    def test_plain_copies_stay_as_they_are_and_leave_by_age_with_compressed_ones(self):
+        # The first nine days come from an earlier version. The writer has
+        # unpacked the copy of the tenth, so that day has two, which count as one.
+        names = [f"2000-01-{day:02d}.json" for day in range(1, 11)] + [f"2000-01-{day:02d}.json.gz" for day in range(10, 15)]
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                folder = home / "backups"
+                folder.mkdir(mode=0o700)
+                ages = {}
+                for name in names:
+                    data = server.dumps(dict(snapshotSequence=int(name[8:10]), entries=[entry])).encode()
+                    ages[name] = gzip.compress(data) if name.endswith(".gz") else data
+                    (folder / name).write_bytes(ages[name])
+                for day in range(1, 14):
+                    request = self.reopen(home)
+                    entry = request("PUT", ENTRY, dict(entry, text=str(day)))["body"]
+                    self.assertNotIn("backupWarning", entry)
+                    kept = {path.name: path.read_bytes() for path in folder.iterdir()}
+                    today = kept.pop(TODAY)
+                    dates = list(dict.fromkeys(name[:10] for name in ages))[-13:]
+                    self.assertEqual(kept, {name: data for name, data in ages.items() if name[:10] in dates})
+                    # An older date, so only the number inside tells the age.
+                    ages[f"1999-01-{day:02d}.json.gz"] = today
+                    (folder / TODAY).rename(folder / f"1999-01-{day:02d}.json.gz")
+
+    def test_unpacking_a_copy_never_costs_an_older_day(self):
+        names = [f"2000-01-{day:02d}.json.gz" for day in range(1, 15)]
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                folder = home / "backups"
+                folder.mkdir(mode=0o700)
+                for number, name in enumerate(names[:13], 1):
+                    self.put_copy(folder, name, number, entry)
+                # Finder dates an unpacked copy from now, gunzip like the original.
+                for number, name in enumerate(names[:13], 1):
+                    if number in (1, 2) or number > 6:
+                        self.put_copy(folder, name[:-3], number, entry, time.time() if number % 2 else None)
+                before = {path.name for path in folder.iterdir()}
+                entry = request("PUT", ENTRY, dict(entry, text="1"))["body"]
+                self.assertNotIn("backupWarning", entry)
+                self.assertEqual({path.name for path in folder.iterdir()}, before | {TODAY})
+                # The next day only the oldest one goes, with its unpacked copy.
+                os.utime((folder / TODAY).rename(folder / names[13]), (datetime(2000, 1, 14, 12).timestamp(),) * 2)
+                entry = self.reopen(home)("PUT", ENTRY, dict(entry, text="2"))["body"]
+                self.assertNotIn("backupWarning", entry)
+                self.assertEqual({path.name for path in folder.iterdir()},
+                                 (before | {TODAY, names[13]}) - {names[0], names[0][:-3]})
+
+    def test_a_day_with_one_damaged_copy_still_counts_as_the_good_one(self):
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                folder = home / "backups"
+                folder.mkdir(mode=0o700)
+                good = self.put_copy(folder, "2000-01-01.json", 1, entry)
+                (folder / "2000-01-01.json.gz").write_bytes(b"cut off")
+                for day in range(2, 16):
+                    (folder / f"2000-01-{day:02d}.json").write_bytes(b"bad")
+                entry = request("PUT", ENTRY, dict(entry, text="after"))["body"]
+                self.assertIn("automatic backup", entry["backupWarning"])
+                self.assertTrue(good.is_file())
+                self.assertEqual(opened(folder / TODAY)["snapshotSequence"], 2)
+                self.assertEqual(sum(path.read_bytes() in (b"bad", b"cut off") for path in folder.iterdir()), 15)
+
+    def test_a_good_plain_copy_of_today_is_enough(self):
+        # From the version before an update on the same day, or unpacked here.
+        for beside in (None, b"", b"cut off"):
+            for home, request in self.stores():
+                with self.subTest(store=home.name, beside=beside):
+                    first = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                    second = request("PUT", ENTRY, dict(first, text="second"))["body"]
+                    folder = home / "backups"
+                    plain = gzip.decompress((folder / TODAY).read_bytes())
+                    (folder / TODAY).unlink()
+                    (folder / PLAIN).write_bytes(plain)
+                    if beside is not None:
+                        (folder / TODAY).write_bytes(beside)
+                    before = {path: path.read_bytes() for path in folder.iterdir()}
+                    reply = self.reopen(home)("PUT", ENTRY, dict(second, text="third"))["body"]
+                    self.assertNotIn("backupWarning", reply)
+                    self.assertEqual({path: path.read_bytes() for path in folder.iterdir()}, before)
+
+    def test_copies_that_never_leave(self):
+        """Those from before iCloud and before an update, the damaged ones, and what a crash left."""
+        for home, request in self.stores():
+            with self.subTest(store=home.name):
+                entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                folder = home / "backups"
+                folder.mkdir(mode=0o700)
+                others = ["before-icloud-2000-01-01.json", "before-icloud-2000-01-01-2.json.gz", "before-file-2000-01-01.json.gz",
+                          "before-1.0.8.sqlite3", "2000-01-01.json.gz.damaged-1", "2000-01-01.json.damaged-1", "notes.json.gz"]
+                for name in others:
+                    (folder / name).write_text("mine")
+                for day in range(1, 18):
+                    entry = request("PUT", ENTRY, dict(entry, text=str(day)))["body"]
+                    self.assertNotIn("backupWarning", entry)
+                    (folder / TODAY).rename(folder / f"2001-01-{day:02d}.json.gz")
+                names = {path.name for path in folder.iterdir()}
+                self.assertLessEqual(set(others), names)
+                self.assertEqual(len(names - set(others)), 14)
+                self.assertEqual({(folder / name).read_text() for name in others}, {"mine"})
+
+    def put_copy(self, folder, name, number, entry, at=None):
+        data = server.dumps(dict(snapshotSequence=number, entries=[entry])).encode()
+        copy = folder / name
+        copy.write_bytes(gzip.compress(data) if name.endswith(".gz") else data)
+        # By default, from noon on the day in its name.
+        at = datetime.fromisoformat(name[:10] + "T12:00").timestamp() if at is None else at
+        os.utime(copy, (at, at))
+        return copy
+
+    def test_copies_made_after_going_back_to_an_earlier_version_are_the_newest(self):
+        """1.2.1 doesn't see compressed copies, so it counts from the last plain one, or from 1."""
+        def dates(first, last):
+            return [f"2001-01-{day:02d}" for day in range(first, last + 1)]
+
+        for plain_before in (0, 3):
+            compressed = [(date + ".json.gz", 101 + i) for i, date in enumerate(dates(2 + plain_before, 15))]
+            before = [(date + ".json", 101 - plain_before + i) for i, date in enumerate(dates(2, 1 + plain_before))]
+            back = [(date + ".json", (100 if before else 0) + 1 + i) for i, date in enumerate(dates(16, 21))]
+            for home, request in self.stores():
+                with self.subTest(store=home.name, plain_before=plain_before):
+                    entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                    folder = home / "backups"
+                    folder.mkdir(mode=0o700)
+                    order = before + compressed + back
+                    for name, number in order:
+                        self.put_copy(folder, name, number, entry)
+                    names = [name for name, _ in order]
+                    for day in range(22, 31):
+                        request = self.reopen(home)
+                        entry = request("PUT", ENTRY, dict(entry, text=str(day)))["body"]
+                        self.assertNotIn("backupWarning", entry)
+                        self.assertEqual({path.name for path in folder.iterdir()}, {*names[-13:], TODAY})
+                        self.assertEqual(opened(folder / TODAY)["snapshotSequence"], compressed[-1][1] + day - 21)
+                        name = f"2001-01-{day:02d}.json.gz"
+                        os.utime((folder / TODAY).rename(folder / name), (datetime(2001, 1, day, 12).timestamp(),) * 2)
+                        names.append(name)
+
+    def test_no_day_is_lost_when_an_earlier_version_reaches_the_same_number(self):
+        """Eleven days in 1.2.1, some in this version, back on the last evening for five, then this one again."""
+        for days in (1, 2, 3, 5):
+            last = 11 + days
+            compressed = [(f"2001-01-{day:02d}.json.gz", day) for day in range(12, last + 1)]
+            # 1.2.1 goes on from its own last number, on the very day of the last compressed copy.
+            back = [(f"2001-01-{last + i:02d}.json", 12 + i) for i in range(5)]
+            for home, request in self.stores():
+                with self.subTest(store=home.name, days=days):
+                    entry = request("PUT", ENTRY, dict(text="before", revision=0))["body"]
+                    folder = home / "backups"
+                    folder.mkdir(mode=0o700)
+                    order = [(f"2001-01-{day:02d}.json", day) for day in range(1, 12)] + compressed + back
+                    for name, number in order:
+                        at = datetime.fromisoformat(name[:10] + "T12:00").timestamp()
+                        self.put_copy(folder, name, number, entry, at + 3600 * name.endswith(".json"))
+                        self.assertEqual(server.latest_backup(folder)[1].name[:10], name[:10])
+                    names = [name for name, _ in order]
+                    for day in range(last + 5, 31):
+                        entry = self.reopen(home)("PUT", ENTRY, dict(entry, text=str(day)))["body"]
+                        self.assertNotIn("backupWarning", entry)
+                        kept = sorted({name[:10] for name in names})[-13:]
+                        self.assertEqual({path.name for path in folder.iterdir()},
+                                         {name for name in names if name[:10] in kept} | {TODAY})
+                        name = f"2001-01-{day:02d}.json.gz"
+                        os.utime((folder / TODAY).rename(folder / name), (datetime(2001, 1, day, 12).timestamp(),) * 2)
+                        names.append(name)
+
+    def test_a_missing_journal_names_the_newest_copy_of_either_kind(self):
+        # The number inside counts, not the date, unless an earlier version made
+        # the plain copy after the compressed one. DataFolderTest asks the Mac app too.
+        future = 4100000000
+        for newest, number, other, lower in (
+            ("2000-01-05.json.gz", 7, "2000-01-04.json", 6), ("2000-01-09.json", 7, "2000-01-09.json.gz", 6),
+            ("2000-01-05.json.gz", 7, "2000-01-05.json", 7), ("2000-01-06.json", 1, "2000-01-05.json.gz", 7),
+            ("2000-01-05.json", 1, "2000-01-05.json.gz", 7), ("2000-01-05.json.gz", 7, "2099-01-01.json", 6),
+        ):
+            with self.subTest(newest=newest, other=other), tempfile.TemporaryDirectory() as root:
+                folder = Path(root) / "backups"
+                folder.mkdir()
+                entry = dict(date=DAY, text="old")
+                hour = datetime(2000, 1, 5, 12).timestamp()
+                self.put_copy(folder, newest, number, entry, hour + 60 * newest.endswith(".json"))
+                self.put_copy(folder, other, lower, entry, future if other.startswith("2099") else hour)
+                with self.assertRaisesRegex(ValueError, f"Newest backup is backups/{newest}\\. "):
+                    server.Journal(Path(root))
+
+    def test_a_failure_to_compress_leaves_the_save_and_the_older_copies(self):
+        with tempfile.TemporaryDirectory() as root:
+            journal = server.Journal(Path(root))
+            _, first = journal.save(DAY, dict(text="before", revision=0))
+            folder = journal.home / "backups"
+            folder.mkdir(mode=0o700)
+            (folder / "2000-01-01.json").write_text(server.dumps(dict(entries=[first])))
+            for failure in (OSError(errno.ENOSPC, "No space"), zlib.error("Compressor")):
+                with patch("server.zlib.compressobj", side_effect=failure):
+                    journal._snapshot_failure = None
+                    status, saved = journal.save(DAY, dict(first, text=first["text"] + " more"))
+                self.assertEqual(status, 200)
+                self.assertIn("Your writing is still being saved", saved.pop("backupWarning"))
+                self.assertEqual([path.name for path in folder.iterdir()], ["2000-01-01.json"])
+                first = saved
 
     def test_pruning_keeps_the_only_previous_good_copy_among_bad_ones(self):
         for home, request in self.stores():
@@ -449,7 +712,7 @@ class BackupTest(StoreTestCase):
                 self.assertEqual(reply["status"], 200)
                 self.assertEqual(good.read_text(), original)
                 self.assertEqual(sum(p.read_bytes() == b"bad" for p in folder.iterdir()), 14)
-                self.assertEqual(json.loads((folder / TODAY).read_text())["entries"], [first])
+                self.assertEqual(opened(folder / TODAY)["entries"], [first])
 
     def test_readback_failure_cannot_publish_or_prune(self):
         with tempfile.TemporaryDirectory() as root:

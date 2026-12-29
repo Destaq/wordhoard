@@ -162,12 +162,29 @@ struct Backups: Sendable {
         }
     }
 
+    // Earlier versions made plain JSON, and so is a copy that was unpacked
+    // here. Both kinds stay as they are. For rotation, those of one day are
+    // one backup, so unpacking a copy never costs an older day.
+    static let endings = [".json.gz", ".json"]
+
+    private func isVerified(_ info: stat) -> Bool { verified.withLock { $0.contains(Stamp(info)) } }
+
     private static func read(_ url: URL, limit: Int? = nil) throws -> Data {
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw JournalError.database }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        if let limit { return try file.read(upToCount: limit) ?? Data() }
-        return try file.readToEnd() ?? Data()
+        guard url.pathExtension == "gz" else {
+            if let limit { return try file.read(upToCount: limit) ?? Data() }
+            return try file.readToEnd() ?? Data()
+        }
+        var bytes = Data()
+        func take(_ piece: Data) -> Bool {
+            bytes.append(piece)
+            return limit.map { bytes.count < $0 } ?? true
+        }
+        if let limit { try Gzip.read(file, block: 512, take); return bytes.prefix(limit) }
+        try Gzip.read(file, take)
+        return bytes
     }
 
     // Keep the marker first so it travels with renamed copies and finding
@@ -176,29 +193,61 @@ struct Backups: Sendable {
 
     private static func sequence(_ url: URL, _ info: stat) -> Int? {
         guard info.st_mode & S_IFMT == S_IFREG else { return 0 }
-        guard let bytes = try? read(url, limit: 40) else { return nil } // Never prune an unreadable copy.
+        let bytes: Data
+        do { bytes = try read(url, limit: 40) }
+        catch is Gzip.Damaged { return 0 }
+        catch { return nil } // Never prune an unreadable copy.
         let header = String(decoding: bytes, as: UTF8.self)
         guard header.hasPrefix(prefix), let comma = header.firstIndex(of: ",") else { return 0 }
         let digits = String(header[..<comma].dropFirst(prefix.count))
         return Journal.matches(digits, "[0-9]{1,16}") ? Int(digits) ?? 0 : 0
     }
 
-    static func latest(_ folder: URL) throws -> (sequence: Int, name: String)? {
-        var newest: (Int, String)?
-        for name in try DataFolder.backupFiles(folder) {
+    private struct Copy {
+        let url: URL, info: stat, number: Int?
+        var place = (0, 0)
+
+        var day: Substring { url.lastPathComponent.prefix(10) }
+        var modified: (Int, Int) { (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec) }
+    }
+
+    // The numbers inside tell the age, since the calendar can run backwards.
+    // But versions up to 1.2.1 don't see compressed copies. After going back to
+    // one, plain copies start again at a low number. When both the name and the
+    // time of the file say that a plain copy came after a compressed one, place
+    // it there. A time in the future says only that the clock was wrong.
+    private static func copies(_ folder: URL, _ names: [String]) throws -> [Copy] {
+        var copies = try names.compactMap { name -> Copy? in
             let url = folder.appending(component: name)
-            guard let info = try DataFolder.info(url) else { continue }
-            let number = sequence(url, info) ?? 0
-            // Fall back to the original filename advice on unmarked copies.
-            if number >= (newest?.0 ?? 0) { newest = (number, name) }
+            return try DataFolder.info(url).map { Copy(url: url, info: $0, number: sequence(url, $0)) }
         }
-        return newest
+        let now = time(nil), compressed = copies.filter { $0.url.pathExtension == "gz" }
+        for i in copies.indices {
+            let copy = copies[i]
+            guard let number = copy.number else { continue }
+            copies[i].place = (number, 0)
+            guard copy.url.pathExtension != "gz", copy.modified.0 <= now else { continue }
+            // One of the same day with the same number is what it was unpacked from.
+            let earlier = compressed.filter {
+                $0.day <= copy.day && $0.modified < copy.modified && ($0.day != copy.day || $0.number != number)
+            }.compactMap(\.number).max() ?? 0
+            if earlier > 0, earlier >= number { copies[i].place = (earlier, 1) }
+        }
+        return copies
+    }
+
+    static func latest(_ folder: URL) throws -> (sequence: Int, name: String)? {
+        let copies = try copies(folder, DataFolder.backupFiles(folder))
+        // Fall back to the original filename advice on unmarked copies.
+        let newest = copies.max { ($0.place.0, $0.place.1, $0.number ?? 0, $0.url.path) < ($1.place.0, $1.place.1, $1.number ?? 0, $1.url.path) }
+        return newest.map { (copies.compactMap(\.number).max() ?? 0, $0.url.lastPathComponent) }
     }
 
     private func valid(_ url: URL, _ info: stat) throws -> Bool {
         guard info.st_mode & S_IFMT == S_IFREG else { return false }
-        if verified.withLock({ $0.contains(Stamp(info)) }) { return true }
-        let bytes = try Self.read(url)
+        if isVerified(info) { return true }
+        let bytes: Data
+        do { bytes = try Self.read(url) } catch is Gzip.Damaged { return false }
         guard (try? Self.validate(bytes)) != nil else { return false }
         remember(info)
         return true
@@ -209,23 +258,22 @@ struct Backups: Sendable {
         guard renamex_np(url.path, aside.path, UInt32(RENAME_EXCL)) == 0 else { throw JournalError.database }
     }
 
-    // Oldest first.
-    private func copies(_ folder: URL, _ names: [String]) throws -> [(url: URL, info: stat, sequence: Int)] {
-        var copies: [(url: URL, info: stat, sequence: Int)] = []
-        for name in names {
-            let url = folder.appending(component: name)
-            if let info = try DataFolder.info(url), let number = Self.sequence(url, info) {
-                copies.append((url, info, number))
-            }
-        }
-        copies.sort {
-            if $0.sequence != $1.sequence { return $0.sequence < $1.sequence }
-            if $0.sequence != 0 { return $0.url.path < $1.url.path }
+    // The copies of each day, oldest day first. Its newest copy gives its place.
+    private static func days(_ folder: URL, except keeping: Set<String>) throws -> [[Copy]] {
+        let kept = Set(keeping.map { $0.prefix(10) })
+        let names = try DataFolder.backupFiles(folder).filter { !kept.contains($0.prefix(10)) }
+        let copies = try copies(folder, names).filter { $0.number != nil }.sorted {
+            if $0.place != $1.place { return $0.place < $1.place }
+            if $0.number != $1.number { return $0.number! < $1.number! }
             // Only legacy, unnumbered copies retain their old rotation order.
-            let a = $0.info.st_mtimespec, b = $1.info.st_mtimespec
-            return (a.tv_sec, a.tv_nsec, $0.url.path) < (b.tv_sec, b.tv_nsec, $1.url.path)
+            if $0.number == 0, $0.modified != $1.modified { return $0.modified < $1.modified }
+            return $0.url.path < $1.url.path
         }
-        return copies
+        var days = [[Copy]]()
+        for copy in copies.reversed() {
+            if let i = days.firstIndex(where: { $0[0].day == copy.day }) { days[i].append(copy) } else { days.append([copy]) }
+        }
+        return days.reversed()
     }
 
     private static func available(_ folder: URL) -> Int? {
@@ -234,45 +282,44 @@ struct Backups: Sendable {
         return Int(clamping: volume.f_bavail) * Int(volume.f_bsize)
     }
 
-    // Make room for today's copy with the oldest ones, but keep a week of them
+    // Make room for today's copy with the oldest days, but keep a week of them
     // and never delete the last that can be read. Today's copy will be about as
     // large as the newest, so delete nothing when that still wouldn't fit.
     private func removeOldest(_ folder: URL, keeping: Set<String>) throws -> Bool {
-        let all = try copies(folder, DataFolder.backupFiles(folder).filter { !keeping.contains($0) })
-        let room = all.dropLast(7).prefix(2).reduce(Self.available(folder) ?? 0) { $0 + Int($1.info.st_size) }
-        guard let newest = all.last, room >= Self.reserve + Int(newest.info.st_size),
-              let oldest = try all.dropLast(7).first(where: { try valid($0.url, $0.info) }),
-              try all.suffix(7).contains(where: { try valid($0.url, $0.info) }) else { return false }
-        return unlink(oldest.url.path) == 0
+        let days = try Self.days(folder, except: keeping)
+        let room = days.dropLast(7).prefix(2).joined().reduce(Self.available(folder) ?? 0) { $0 + Int($1.info.st_size) }
+        func usable(_ copy: Copy) throws -> Bool { try valid(copy.url, copy.info) }
+        guard let newest = days.last?.map({ Int($0.info.st_size) }).min(), room >= Self.reserve + newest,
+              let oldest = try days.dropLast(7).first(where: { try $0.contains(where: usable) }),
+              try days.suffix(7).joined().contains(where: usable) else { return false }
+        return try oldest.filter(usable).allSatisfy { unlink($0.url.path) == 0 }
     }
 
     // The calendar can run backwards. Protect today's snapshot independently
-    // and retain at least one verified older copy, even among damaged files.
+    // and retain at least one verified older day, even among damaged files.
     private func rotate(_ folder: URL, keeping: Set<String>) throws -> String? {
-        let names = try DataFolder.backupFiles(folder).filter { !keeping.contains($0) }
-        guard names.count > 13 else { return nil }
-        var copies = try copies(folder, names)
+        var days = try Self.days(folder, except: keeping)
         var warning: String?
-        func usable(_ url: URL, _ file: stat) throws -> Bool {
-            if try valid(url, file) { return true }
-            try setAside(url)
+        func usable(_ copy: Copy) throws -> Bool {
+            if try valid(copy.url, copy.info) { return true }
+            try setAside(copy.url)
             warning = Damage(item: "automatic backup").warning
             return false
         }
-        while copies.count > 13, let (url, info, _) = copies.last, try !usable(url, info) { copies.removeLast() }
-        for (url, info, _) in copies.dropLast(13) {
-            if try usable(url, info), unlink(url.path) != 0 { throw JournalError.database }
+        while days.count > 13, let last = days.last, try last.filter(usable).isEmpty { days.removeLast() }
+        for old in days.dropLast(13).joined() {
+            if try usable(old), unlink(old.url.path) != 0 { throw JournalError.database }
         }
         return warning
     }
 
-    // Stream validated pre-change rows and check the entire synced file
-    // before publication. Memory use depends on the largest individual row.
-    private func write(_ db: SQLite, to file: FileHandle, settings: String, sequence: Int) throws -> SHA256.Digest? {
+    // Compress validated pre-change rows as they come, and check the entire
+    // synced file before publication. Memory use depends on the largest row.
+    private func write(_ db: SQLite, to file: Gzip.Writer, settings: String, sequence: Int) throws -> SHA256.Digest? {
         var expected = SHA256()
         func writeBytes(_ bytes: Data) throws {
             expected.update(data: bytes)
-            try file.write(contentsOf: bytes)
+            try file.write(bytes)
         }
         func append(_ text: String) throws { try writeBytes(Data(text.utf8)) }
         var hasWriting = false
@@ -290,19 +337,23 @@ struct Backups: Sendable {
             try append("]")
         }
         try append("}\n")
+        try file.finish()
         return hasWriting ? expected.finalize() : nil
     }
 
     func publish(_ db: SQLite, in folder: URL, day: String, protected: Set<String>, again: Bool = false,
                  settings: () throws -> String) throws -> String? {
-        let name = day + ".json"
-        let target = folder.appending(component: name)
+        let names = Self.endings.map { day + $0 }
+        let target = folder.appending(component: names[0])
         if let directory = try DataFolder.info(folder), directory.st_mode & S_IFMT != S_IFDIR { throw JournalError.database }
-        let prior = try DataFolder.info(target)
-        if let prior {
-            guard prior.st_mode & S_IFMT != S_IFLNK else { throw JournalError.database }
-            if try valid(target, prior) { return nil }
+        // An earlier version may have made today's copy.
+        let prior = try names.compactMap { name in
+            let url = folder.appending(component: name)
+            return try DataFolder.info(url).map { (url: url, info: $0) }
         }
+        guard prior.allSatisfy({ $0.info.st_mode & S_IFMT != S_IFLNK }) else { throw JournalError.database }
+        if prior.contains(where: { isVerified($0.info) }) { return nil }
+        if try prior.contains(where: { try valid($0.url, $0.info) }) { return nil }
         // A damaged row should not make every autosave scan the whole book.
         if !again, let last = failed.withLock({ $0 }), last.day == day, last.retry > .now { throw last.error }
         guard try db.scalar("SELECT 1 FROM entries UNION ALL SELECT 1 FROM projects UNION ALL SELECT 1 FROM day_drafts LIMIT 1") != nil
@@ -310,9 +361,9 @@ struct Backups: Sendable {
         var removed = 0
         while true {
             do {
-                return try copy(db, to: target, prior, protected.union([name]), day, settings)
+                return try copy(db, to: target, prior.map(\.url), protected.union(names), day, settings)
             } catch where Self.outOfSpace(error) {
-                if removed < 2, try removeOldest(folder, keeping: protected.union([name])) {
+                if removed < 2, try removeOldest(folder, keeping: protected.union(names)) {
                     removed += 1
                     continue
                 }
@@ -330,7 +381,7 @@ struct Backups: Sendable {
         return outOfSpace(error) ? error : JournalError.database
     }
 
-    private func copy(_ db: SQLite, to target: URL, _ prior: stat?, _ keeping: Set<String>, _ day: String,
+    private func copy(_ db: SQLite, to target: URL, _ prior: [URL], _ keeping: Set<String>, _ day: String,
                       _ settings: () throws -> String) throws -> String? {
         let folder = target.deletingLastPathComponent()
         guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { throw Self.systemError() }
@@ -342,7 +393,7 @@ struct Backups: Sendable {
         let expected: SHA256.Digest
         do {
             let sequence = (try Self.latest(folder)?.sequence ?? 0) + 1
-            guard let digest = try write(db, to: file, settings: settings(), sequence: sequence) else { return nil }
+            guard let digest = try write(db, to: Gzip.Writer(to: file), settings: settings(), sequence: sequence) else { return nil }
             expected = digest
         } catch {
             failed.withLock { $0 = (day, .now + .seconds(60), error) }
@@ -352,15 +403,17 @@ struct Backups: Sendable {
         try file.synchronize()
         try file.seek(toOffset: 0)
         var actual = SHA256()
-        while let block = try file.read(upToCount: 1024 * 1024), !block.isEmpty { actual.update(data: block) }
-        guard actual.finalize() == expected else { throw Damage(item: "automatic backup") }
+        do {
+            try Gzip.read(file) { actual.update(data: $0); return true }
+            guard actual.finalize() == expected else { throw Gzip.Damaged() }
+        } catch is Gzip.Damaged { throw Damage(item: "automatic backup") }
         if let left = Self.available(folder), left < Self.reserve { throw POSIXError(.ENOSPC) }
         try file.close()
-        if prior != nil { try setAside(target) }
+        for damaged in prior { try setAside(damaged) }
         guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0,
               let info = try DataFolder.info(target) else { throw JournalError.database }
         remember(info)
         let warning = try rotate(folder, keeping: keeping)
-        return prior == nil ? warning : "Wordhoard found a problem with today's automatic backup. It kept the damaged file and made a new copy."
+        return prior.isEmpty ? warning : "Wordhoard found a problem with today's automatic backup. It kept the damaged file and made a new copy."
     }
 }

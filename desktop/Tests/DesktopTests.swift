@@ -39,7 +39,7 @@ struct DesktopTests {
             }
             return
         }
-        // The store of the iPhone and iPad app, which keeps what it imports.
+        // The store of the apps, which keeps what it imports.
         if args.count == 3, args[1] == "--keep-originals" {
             umask(0o077)
             let home = URL(filePath: args[2])
@@ -93,6 +93,7 @@ struct DesktopTests {
         try testSQLiteText(in: folder.appending(component: "damaged"), root: root)
         try testJournal(service.journal, home: home)
         try testUpdateCopy(service.journal, home: home)
+        try testGzip(in: folder)
         try testBackupReadback(service.journal)
         try testBackupWithoutRoom(service.journal)
         try testAssets(service)
@@ -182,10 +183,10 @@ struct DesktopTests {
         let backups = orphaned.appending(component: "backups")
         try files.createDirectory(at: orphaned, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         try files.createDirectory(at: backups, withIntermediateDirectories: false)
-        try Data().write(to: backups.appending(component: "2024-02-29.json"))
+        try Data().write(to: backups.appending(component: "2024-02-29.json.gz"))
         let recovery = try WebService(home: orphaned, publicRoot: root, openImmediately: false)
         let failure = recovery.respond(to: entries)
-        precondition(failure.status == 500 && String(decoding: failure.body, as: UTF8.self).contains("backups/2024-02-29.json"))
+        precondition(failure.status == 500 && String(decoding: failure.body, as: UTF8.self).contains("backups/2024-02-29.json.gz."))
         let link = folder.appending(component: "alias")
         try files.createSymbolicLink(at: link, withDestinationURL: root)
         for home in [root, root.appending(component: "child"), link.appending(path: "new/home")] {
@@ -245,6 +246,29 @@ struct DesktopTests {
         precondition(imported["imported"] as? Int == 1 && imported["skipped"] as? Int == 1)
         let entries = try journal.read()["entries"] as? [Journal.Record]
         precondition(entries?.count == 2 && entries?.last?["text"] as? String == "Druhá")
+    }
+
+    // Pieces larger and smaller than a block, text that shrinks a lot and text that doesn't.
+    static func testGzip(in folder: URL) throws {
+        let file = folder.appending(component: "copy.gz")
+        let noise = Data((0..<700_000).map { _ in UInt8.random(in: 0...255) }), words = Data(String(repeating: "Řeka. ", count: 500_000).utf8)
+        for pieces in [[], [Data("a".utf8)], [Data(), words, noise, Data("b".utf8)], [noise.prefix(128 * 1024), words.prefix(128 * 1024)]] {
+            try Data().write(to: file)
+            let handle = try FileHandle(forWritingTo: file), writer = try Gzip.Writer(to: handle)
+            for piece in pieces { try writer.write(piece) }
+            try writer.finish()
+            let packed = try Data(contentsOf: file)
+            try syncCheck(unpacked(file) == pieces.reduce(Data(), +))
+            // Whoever wants only the start gets no more, also from a file that is damaged further on.
+            try packed.dropLast(1).write(to: file)
+            var start = 0
+            if !pieces.isEmpty { try Gzip.read(FileHandle(forReadingFrom: file), block: 16) { start += $0.count; return false } }
+            precondition(start <= 16)
+            for damaged in [packed.dropLast(1), packed.dropLast(9), packed + Data("x".utf8), Data()] {
+                try damaged.write(to: file)
+                do { _ = try unpacked(file); preconditionFailure("Read a damaged file") } catch is Gzip.Damaged {}
+            }
+        }
     }
 
     static func testBackupReadback(_ journal: Journal) throws {

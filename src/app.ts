@@ -13,7 +13,7 @@ import { differences,draftView } from './unsaved.ts';
 import { unreadable } from './recovery-files.ts';
 import { api,journalHeaders,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,earned,goal,entryFor,setGoal,finishDay,endWritingDay,canMark,mark,stage,keepPrevious,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,usedPart,drafts,findDraftFiles,keepDraftNow,keepComposed,keepHeld,keepLoose,unsaved,badgeDrafts,mergeUnderWay,pairsOf,choosePairs } from './store.ts';
 import { datedTexts } from './drafts.ts';
-import { chapterError,exportBackup,exportRecovery,exportText,previewImport,readWritingFile,recoveryError } from './transfer.ts';
+import { chapterError,exportBackup,exportRecovery,exportText,isCompressed,previewImport,readCompressed,readWritingFile,recoveryError } from './transfer.ts';
 import { bookSource,chapterName,chapterTexts } from './manuscript.ts';
 import { exportEntry,exportJournal,exportMenu,submissionDetails } from './submission.ts';
 import { renderInsights,scoringHelp,scoringRules } from './insights.ts';
@@ -25,7 +25,7 @@ import { acknowledgments } from './acknowledgments.ts';
 import { setupSelectionRows,splitRows } from './selection-rows.ts';
 import { canHighlight,setupSpelling } from './spelling.ts';
 import { setupOutline } from './outline.ts';
-import { breakAt,editedChapters,exportPassage,firstHeading,formatNames,importPassage,markedChapters,scenes,splitScenes,startScene,unitOf,unitTitle,withoutMarkers } from './scenes.ts';
+import { breakAt,editedChapters,exportDay,exportPassage,firstHeading,formatNames,importPassage,markedChapters,scenes,splitScenes,startScene,unitOf,unitTitle,withoutMarkers } from './scenes.ts';
 import { fountainActs,readFountain,scriptHtml } from './script.ts';
 import { draftFiles,isDocument,leftOut,readDraft,type Draft } from './import-file.ts';
 import { plainText } from './prose.ts';
@@ -128,7 +128,7 @@ function readingText(text: string){
   return chapterMarkdown(project.chapters.map(c=>c===chapter?text:c.text),project.chapters.indexOf(chapter));
 }
 const downloadMarkdown=(name: string,text: string)=>download(name+'.md',exportPassage(text));
-const titled=({title,text}: Pick<Entry,'title' | 'text'>)=>(title?'# '+headingTitle(title)+'\n\n':'')+text;
+const downloadDay=(name: string,day: Pick<Entry,'title' | 'text'>)=>download(name+'.md',exportDay(day));
 const writing=()=>page==='write' && (!!active || date===today);
 
 function rememberPlace(){
@@ -150,6 +150,8 @@ const routes=new Map<string,Route>();
 // The manuscript on screen, and the undo history of the chapters visited in it.
 let book: ReturnType<typeof bookPage> | undefined;
 const histories=new Map<string,History>();
+// After following a link, also of the page it was on.
+let linked=false;
 let route: string | undefined, pendingPop: string | undefined;
 let navigation=0;
 function currentRoute(): Route | undefined {
@@ -559,7 +561,7 @@ function showHeldDay(){
   document.querySelector('#held-day')?.remove();
   if(active || page!=='write' || date!==today || today<=iso())return;
   document.querySelector('.day-top h1')?.insertAdjacentHTML('afterend',
-    `<p id="held-day" class="hint">Still ${weekday(today)} ${dayMonth(today)} here. ${weekday(shift(today,1))} starts at midnight.</p>`);
+    `<p id="held-day" class="hint">Still ${weekday(today)} ${dayMonth(today)} here. The next page starts on ${weekday(shift(today,1))}.</p>`);
 }
 function showPage(where: Destination,options: Options={},pop?: string){
   const current=currentRoute();
@@ -593,7 +595,9 @@ function showPage(where: Destination,options: Options={},pop?: string){
   pushRoute(where,options.echo?{id:options.id,chapter:options.chapter}:options,pop);
   // Another chapter of the same manuscript only moves the editor.
   const stay=!!book && page==='write' && !!next && active?.project.id===next.project.id && main.contains(book.root);
-  if(!stay){book?.dispose();book=undefined;histories.clear();}
+  const keepUndo=stay || linked || !!options.back;
+  if(!keepUndo)histories.clear();
+  if(!stay){book?.dispose();book=undefined;linked=!!options.back;}
   insights?.dispose();insights=undefined;
   disposeSearch?.();disposeSearch=undefined;
   // WebKit loses the next focus() if the button that opened the dialog has gone.
@@ -603,7 +607,8 @@ function showPage(where: Destination,options: Options={},pop?: string){
   if(!stay)setFocus(false,false);
   previousInput=0;
   const previous=writer?.editor;
-  if(stay && previous?.dataset.chapter)histories.set(previous.dataset.chapter,previous.history());
+  const left=previous?.dataset.chapter??previous?.dataset.date;
+  if(keepUndo && previous && left)histories.set(left,previous.history());
   previous?.dispose();writer=undefined;
   if(where==='today' || where==='day' || where==='project'){
     active=next??null;
@@ -748,9 +753,9 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
       ed.dataset.project=active.project.id;
       ed.dataset.chapter=active.chapter.id;
     }else ed.dataset.date=date;
+    const saved=histories.get(active?.chapter.id??date);
+    if(saved)ed.resume(saved);
     if(active){
-      const saved=histories.get(active.chapter.id);
-      if(saved)ed.resume(saved);
       if(!book){
         const id=active.project.id;
         book=bookPage(place=>{moveTo({id,...place}).catch(report);});
@@ -1097,12 +1102,23 @@ function speechTarget(){
     return edit.caret;
   }};
 }
+// Someone writing through midnight finishes the sentence on the page it began
+// on. The new page waits for a short rest or the next paragraph, but only for
+// the first minutes of the day.
+const sentenceRest=10000, sentenceLimit=300000;
+function midSentence(day: string){
+  const now=Date.now(), ed=writer?.editor;
+  if(!ed || active || page!=='write' || date!==today || day!==shift(today,1) || entries.get(today)?.survivors ||
+    now-previousInput>=sentenceRest || now-Date.parse(day+'T00:00')>=sentenceLimit)return false;
+  const at=ed.selectionStart;
+  return at>0 && ed.value[at-1]!=='\n';
+}
 // The clock check may be waiting for yesterday's save. Switch before the
 // editor takes its selection and undo snapshot, keeping the first keystroke.
 function startWriting(ed: Editor){
   const day=currentDay();
   // A merge still belongs to the day it started on. The next key turns the page.
-  if(day===today || ed.composition || !writer || writer.editor!==ed || !currentWriter(writer) || locked() || mergeUnderWay())return;
+  if(day===today || midSentence(day) || ed.composition || !writer || writer.editor!==ed || !currentWriter(writer) || locked() || mergeUnderWay())return;
   finishBlock();
   updateDay(day);
   endWritingDay();
@@ -1288,8 +1304,10 @@ function newProject(){
     if(!draft)return;
     const script=kind()==='script', read=draft.read(script), text=draftText(read,title.value.trim()), chapters=importChapters(kind(),text,title.value);
     const words=chapters.reduce((sum,c)=>sum+countWords(c.text),0);
+    const page=script?readFountain(text):undefined, name=page?.title && page.title.slice(0,250)!==title.value.trim()?page.title:'';
+    const front=page?[name,page.front].filter(Boolean).join('\n'):read.front && read.title===title.value.trim()?plainText(read.front):'';
     status.textContent=[plural(words,'word')+(chapters.length>1?' in '+plural(chapters.length,unitOf({kind:kind()==='script'?'script':kind()==='book'?'book':'story'})):'')+'.',
-      read.front && read.title===title.value.trim()?'The title page (“'+plainText(read.front).replace(/\n+/g,', ')+'”) won’t be imported.':'',leftOut(draft.left),
+      front?'The title page (“'+front.replace(/\n+/g,', ')+'”) won’t be imported.':'',leftOut(draft.left),
       'Imported words don’t count toward your daily goal.'].filter(Boolean).join(' ');
   }
   for(const k of kinds)k.onchange=()=>{chosen=true;describe();};
@@ -1308,7 +1326,7 @@ function newProject(){
       const read=await readDraft(file);
       if(!status.isConnected || source.files?.[0]!==file)return;
       draft=read;
-      const {title:found,text}=read.read(false);
+      const {title:first,text}=read.read(false), found=first || kind()==='script' && readFountain(text).title;
       if(found)suggest(found);
       // A document with several chapter headings is most likely a book.
       if(!chosen && isDocument(name) && kind()==='story' && (text.match(/^## (?:chapter|part) /gim)??[]).length>1)pick('book');
@@ -1330,24 +1348,32 @@ function importChapters(kind: string | undefined,text: string,title: string){
 }
 // The empty lines around a heading belong to the file, not to the chapter.
 const chapterText=(text: string)=>text.replace(/^(?:[^\S\n]*\n)+/,'').trimEnd();
-// For ordinary Markdown, split on level-two headings outside code blocks.
+// For ordinary Markdown, split on level-two headings outside code blocks. A
+// file from another app may only have headings of level one. In Wordhoard's
+// own files those are scenes.
 function importBook(source: string,title: string){
   source=bookSource(source,title);
   const marked=markedChapters(source)??editedChapters(source);
   if(marked)return marked.map(({title,text})=>newChapter(title,text));
+  const ours=source;
   source=withoutMarkers(source);
-  if(!/^## [^\n]+$/m.test(source))return [newChapter('',chapterText(source))];
+  if(!/^##? [^\n]+$/m.test(source))return [newChapter('',chapterText(source))];
   const lines=source.split('\n'), context=blocks(lines);
+  const headings=(level: number)=>new Set(lines.flatMap((line,i)=>context[i]?.heading===level && line.startsWith('#'.repeat(level)+' ') && line.slice(level+1).trim()?[i]:[]));
+  let starts=headings(2);
+  const tops=headings(1), top=!starts.size && tops.size>1 && source===ours;
+  if(top)starts=tops;
   const chapters: Chapter[]=[];
   let at=0, body=0, chapter: Chapter | undefined;
   for(const [i,line] of lines.entries()){
     const start=at;
     at+=line.length+1;
-    if(context[i]?.heading!==2||!line.startsWith('## ')||!line.slice(3).trim())continue;
+    if(!starts.has(i))continue;
     const previous=chapterText(source.slice(body,start));
     if(chapter)chapter.text=previous;
     else if(previous)chapters.push(newChapter('Opening',previous));
-    chapter=newChapter(line.slice(3).trimEnd());
+    // Google Docs prints its headings in bold.
+    chapter=newChapter(top?line.slice(2).trim().replace(/^\*\*([^*]+)\*\*$/,'$1'):line.slice(3).trimEnd());
     chapters.push(chapter);
     body=at;
   }
@@ -1844,7 +1870,7 @@ function monthPanel(){
   const days=monthKeys().map(key=>entries.get(key)).filter(e=>e!==undefined).filter(hasEntry);
   popup(monthTitle(month),`<div class="month-pick">${ib('month-prev','chevron-left','Previous month')}
     <input id="jump" type="month" aria-label="Go to month" value="${month}" max="${today.slice(0,7)}">${ib('month-next','chevron-right','Next month',month>=today.slice(0,7)?'disabled':'')}</div>
-    <p>${plural(days.reduce((n,e)=>n+dailyCount(e),0),'word')} over ${plural(days.length,'day')} · ${days.filter(done).length} goals reached</p>
+    <p>${plural(days.reduce((n,e)=>n+dailyCount(e),0),'word')} over ${plural(days.length,'day')} · ${plural(days.filter(done).length,'goal')} reached</p>
     <div class="month-list">${days.map(e=>`<button class="row" data-action="date" data-day="${e.date}"><span>${esc(e.title||fullDate(e.date))}</span><small>${number(dailyCount(e))}</small></button>`).join('')}</div>
     <div class="actions">${btn('export-month','Export journal','download','btn',days.some(e=>e.text)?'':'disabled')}${btn('journal','All entries','notebook-text')}</div>`);
   const jump=input('#jump');
@@ -2091,6 +2117,7 @@ async function rereadImport(day: string,confirmed:boolean){
 }
 // The words in a document become one entry, like a Markdown file.
 async function readImport(file: File){
+  if(isCompressed(file.name))return readCompressed(file);
   if(!isDocument(file.name))return {name:file.name,data:await readWritingFile(file)};
   return {name:file.name.replace(/\.[^.]+$/,'.md'),data:withTitle((await readDraft(file)).read(false))};
 }
@@ -2098,7 +2125,7 @@ function importPanel(){
   upload=null;
   popup('Import writing',`<div class="menu-list">${btn('new','Manuscript from Word, Google Docs or text','book-open','menu-btn')}</div>
     <p>Choose a plain-text journal export, a Word or Markdown file, or a Wordhoard backup. Wordhoard keeps your existing writing and version history. You can import text for a day that has manuscript drafts but no journal entry.</p>
-    <label>Journal, document or backup<input type="file" id="file" accept=".json,${draftFiles}"></label>
+    <label>Journal, document or backup<input type="file" id="file" accept=".json,.gz,${draftFiles}"></label>
     <p class="hint">For a single entry, Wordhoard uses the date in the filename or, if there’s no date, today. Imported text doesn’t count toward your goal. A full backup keeps your writing history.</p><div id="import-result" role="status"></div>`);
   const file=input('#file');
   file.onchange=async ()=>{
@@ -2203,7 +2230,7 @@ function exportDraft(d?: Pending | null,plain=false){
     const day=d.entry?.date??date, name=(p.title||'Manuscript')+'-'+day+'-draft';
     if(plain)download(name+'.txt','# '+p.title+'\n\n'+chapterTexts(p).join('\n\n'));
     else download(name+'.json',exportRecovery([{project:p,date:day}]));
-  }else if(d?.entry)downloadMarkdown(d.entry.date+'-draft',titled(d.entry));
+  }else if(d?.entry)downloadDay(d.entry.date+'-draft',d.entry);
 }
 // Words a closed or killed app didn't save. The line stays until they are
 // used or discarded.
@@ -2508,13 +2535,13 @@ async function handle(action: string,el: HTMLButtonElement){
     case 'restore':return saveDialogChange(restore);
     case 'old-download':{
       const old=preview;
-      if(old && 'text' in old)downloadMarkdown(date+'-v'+old.revision,titled(old));
+      if(old && 'text' in old)downloadDay(date+'-v'+old.revision,old);
       break;
     }
     case 'submission-details':submissionDetails();break;
     case 'export-one':{
       if(active)return latestBook(active.project,exportMenu,active.chapter);
-      await latestDay(({date,title,text})=>exportEntry({date,title,text},fullDate(date),()=>downloadMarkdown(date,titled({title,text}))));
+      await latestDay(({date,title,text})=>exportEntry({date,title,text},fullDate(date),()=>downloadDay(date,{title,text})));
       break;
     }
     case 'book-export':return managed && latestBook(managed,exportMenu);
@@ -2918,7 +2945,7 @@ async function midnight(){
   while(operation){
     if(!await operation || currentDay()===today || modal.open)return;
   }
-  if(locked() || modal.open)return;
+  if(locked() || modal.open || midSentence(currentDay()))return;
   const owner=dialogId, start=route;
   const ready=await finishWriting();
   if(currentDay()===today || modal.open || locked() || dialogId!==owner || route!==start || pendingPop)return;
@@ -2975,7 +3002,7 @@ function lineAt(){
 }
 const showMerged: PageSide['show']=(changes,order,{message,gone})=>{
   knowBadges(changes.badges,today);
-  for(const id of [...changes.chapters.keys(),...changes.gone])histories.delete(id);
+  for(const id of [...changes.days.keys(),...changes.chapters.keys(),...changes.gone])histories.delete(id);
   const line=page==='write' && scrollY>0?lineAt():undefined;
   if(page==='write' && writer){
     const ed=writer.editor, place=active;

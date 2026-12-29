@@ -5,8 +5,9 @@ import { countWords } from '../src/journal.ts'
 import { leftOut, readDraft } from '../src/import-file.ts'
 import { documentPaste } from '../src/paste-document.ts'
 import { prepareScript, prepareSubmission } from '../src/docx.ts'
+import { manuscript } from '../src/manuscript.ts'
 import { plainText } from '../src/prose.ts'
-import { scriptRows } from '../src/script.ts'
+import { printedRows, scriptRows } from '../src/script.ts'
 import { DocumentError } from '../src/unzip.ts'
 import { crc32, zip } from '../src/zip.ts'
 
@@ -109,6 +110,18 @@ test('text that looks like Markdown stays text', async () => {
     assert.equal(plainText(got), line + ' soft')
     assert.ok(got.endsWith('*soft*'), got)
   }
+})
+
+test('a chapter keeps its name as it was written, without backslashes', async () => {
+  const xml = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+  const names = ['1. Rain', '2) Sun', '- Ash -', '+ One', '> Two', '| Three', '= Four =', ': Five', '* One *', 'Q&A & more', '7 ~ 8', 'snake_case', 'a < b', '[Anne]', 'C:\\new', '1984. A year', 'Rain!']
+  const read = async (runs: string[]) => (await text(runs.map(run => p(run, style('berschrift1')) + p(r('Rain.'))).join(''))).split('\n').filter(line => line.startsWith('## ')).map(line => line.slice(3))
+  assert.deepEqual(await read(names.map(name => r(xml(name)))), names)
+  // These would turn into something else, so they need their backslashes.
+  const marked = ['The *Storm*', 'Q&amp;A', '7~8~9', '`Rain`', 'Rain #', 'One #two', '__init__', '<b>Rain</b>', '[a](https://example.org)']
+  const lines = await read(marked.map(name => r(xml(name))))
+  assert.deepEqual(lines.map(line => plainText('## ' + line)), marked)
+  assert.deepEqual(await read([r('1. ') + r('Rain', '<w:i/>'), r('2. The *Storm* ') + r('Rain', '<w:i/>')]), ['1. *Rain*', '2. The \\*Storm* *Rain*'])
 })
 
 test('random runs keep every letter and every style', async () => {
@@ -282,6 +295,54 @@ test('RTF tables keep every cell, closed or not, and nested ones keep words apar
   assert.equal(await read(String.raw`Before\par\pard\intbl Lost text\par\pard After\par`), 'Before\n\nLost text\n\nAfter\n')
   assert.equal(await read(String.raw`Before\par\pard\intbl A\cell B\cell\row\pard\intbl C\cell D`), 'Before\n\n| A | B |\n| --- | --- |\n| C | D |\n')
   assert.equal(await read(String.raw`\pard\intbl\itap2 in a\nestcell in b\nestcell{\*\nesttableprops\trowd\nestrow}{\nonesttables\par}\pard\intbl out\cell\row\pard End\par`), 'in a\n\nin b\n\nout\n\nEnd\n')
+})
+
+test('an RTF file can use other letters for each font', async () => {
+  const read = async (fonts: string, body: string, page = 1252) =>
+    (await open(String.raw`{\rtf1\ansi\ansicpg${page}\deff0\uc1{\fonttbl${fonts}}` + body + '}', 'draft.rtf')).read(false).text.trim()
+  const samples: [number, string, string][] = [[204, String.raw`\'cf\'f0\'e8\'e2\'e5\'f2`, 'Привет'], [238, String.raw`\'e8a\'9e`, 'čaž'],
+    [161, String.raw`\'e3\'e5\'e9\'e1`, 'γεια'], [162, String.raw`\'fe\'fd\'f0`, 'şığ'], [177, String.raw`\'f9\'ec\'e5\'ed`, 'שלום'],
+    [178, String.raw`\'e3\'d1\'cd\'c8\'c7`, 'مرحبا'], [186, String.raw`\'f0al\'e8ius`, 'šalčius'], [222, String.raw`\'e4\'b7\'c2`, 'ไทย'],
+    [128, String.raw`\'82\'a0\'83A\'95\'5c`, 'あア表'], [129, String.raw`\'b0\'a1`, '가'], [134, String.raw`\'c4\'e3`, '你'], [136, String.raw`\'a7A`, '你'],
+    [0, String.raw`na\'efve`, 'naïve'], [1, String.raw`na\'efve`, 'naïve']]
+  for (const [charset, letters, expected] of samples) {
+    const fonts = String.raw`{\f0\froman\fcharset0 Times;}{\f41\froman\fcharset${charset}{\*\falt Caf\'e9;}Other;}`
+    // The way WordPad writes it, then Word, then a file with one font.
+    assert.equal(await read(fonts, String.raw`\pard\f0 Caf\'e9 \f41 ${letters}\f0  caf\'e9\par`), `Café ${expected} café`)
+    assert.equal(await read(fonts, String.raw`{\hich\af0\dbch\af0\loch\f41 ${letters}} caf\'e9{\f41 ${letters}\plain  caf\'e9}\par`), `${expected} café${expected} café`)
+    assert.equal(await read(String.raw`{\f0\fcharset${charset} Times;}`, letters), expected)
+  }
+  // A font without letters of its own uses those of the file.
+  assert.equal(await read(String.raw`{\f0\fcharset0 Times;}`, String.raw`\f0 \'cf\'f0`, 1251), 'Пр')
+  assert.equal(await read(String.raw`{\f0 Times;}`, String.raw`\f7 \'cf\'f0`, 1251), 'Пр')
+  assert.equal(await read(String.raw`{\f0\fcharset0 Times;}{\f1\fcharset204 Times;}`, String.raw`One{\footnote\pard\f1 \'c4\'e0} caf\'e9`), 'One[^1] café\n\n[^1]: Да')
+})
+
+test('footnotes in a script become notes that never print', async () => {
+  const script = async (body: string) => (await open(`{\\rtf1 ${body}}`, 'draft.rtf')).read(true).text
+  assert.equal(await script(String.raw`INT. BARN - DAY\par\par Rain falls.{\footnote\pard {\super 1} Ask {\i Emma}\par about [[rain]] machines.} Hard.\par\par {\footnote Cut?}\par`),
+    'INT. BARN - DAY\n\nRain falls.[[1 Ask *Emma* about [ [rain] ] machines.]] Hard.\n\n[[Cut?]]\n')
+  assert.equal(await script(String.raw`Rain.{\footnote }\par`), 'Rain.\n')
+  const files = {'word/footnotes.xml':`<w:footnotes ${w}><w:footnote w:id="2">${p('<w:r><w:footnoteRef/></w:r>' + r(' Ask the producer.'))}</w:footnote></w:footnotes>`}
+  const body = p(r('INT. BARN - DAY')) + p(r('Rain falls.') + '<w:r><w:footnoteReference w:id="2"/></w:r>') + p(r('MARA'), '<w:ind w:left="2880"/>') + p(r('Hello.') + '<w:r><w:footnoteReference w:id="9"/></w:r>', '<w:ind w:left="1440"/>')
+  const {text} = (await open(word({body, more:files}))).read(true)
+  assert.equal(text, 'INT. BARN - DAY\n\nRain falls.[[Ask the producer.]]\n\nMARA\nHello.\n')
+  assert.deepEqual(printedRows(text).filter(row => row.kind !== 'blank').map(row => row.text), ['INT. BARN - DAY', 'Rain falls.', 'MARA', 'Hello.'])
+})
+
+test('invisible hyphens inside words stay behind', async () => {
+  const soft = 'An extra\u00adordinary har\u00adbour.', plain = 'An extraordinary harbour.'
+  assert.equal((await open(soft, 'draft.txt')).read(false).text, plain)
+  assert.equal((await open(soft, 'draft.fountain')).read(true).text, plain)
+  assert.equal((await open(`<html><body><h1>Chap\u00adter One</h1><p>${soft}</p></body></html>`, 'draft.html')).read(false).text, `## Chapter One\n\n${plain}\n`)
+  assert.equal((await open(String.raw`{\rtf1 An extra\'adordinary har\-bour.}`, 'draft.rtf')).read(false).text, plain + '\n')
+  const row = (cell: string) => `<w:tr><w:tc>${p(r(cell))}</w:tc><w:tc>${p(r('x'))}</w:tc></w:tr>`
+  const files = {'word/footnotes.xml':`<w:footnotes ${w}><w:footnote w:id="2">${p(r(soft))}</w:footnote></w:footnotes>`}
+  assert.equal(await text({body:p(r(soft) + '<w:r><w:footnoteReference w:id="2"/></w:r>') + `<w:tbl>${row(soft)}${row('y')}</w:tbl>`, more:files}),
+    `${plain}[^1]\n\n| ${plain} | x |\n| --- | --- |\n| y | x |\n\n[^1]: ${plain}\n`)
+  // A manuscript that Wordhoard exported comes back letter for letter.
+  const own = manuscript({kind:'book', title:'Low Tide', chapters:[{title:'One', text:soft}]})
+  assert.equal((await open(own, 'own.md')).read(false).text, own)
 })
 
 test('an RTF file never brings in a null character', async () => {

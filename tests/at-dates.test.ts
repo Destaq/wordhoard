@@ -61,6 +61,12 @@ test('the list understands days as people type them', () => {
   assert.deepEqual(offered('saturday'), ['2026-12-26', '2027-01-02', '2026-12-19'])
   assert.deepEqual(offered('jan 5'), ['2027-01-05', '2026-01-05'])
   assert.deepEqual(offered('feb 29'), ['2028-02-29', '2024-02-29'])
+  // Two digits can end the year or begin it.
+  for (const typed of ['12/31/26', 'dec 31 26', 'dec 31, 26', '31.12.26', '31 dec 26'])
+    assert.deepEqual(offered(typed), ['2026-12-31'], typed)
+  assert.deepEqual(offered('1/5/27'), ['2027-01-05'])
+  assert.deepEqual(offered('12/31/2'), ['2026-12-31', '2025-12-31'])
+  assert.deepEqual(offered('12/31/20'), ['2026-12-31', '2025-12-31'])
   assert.deepEqual(offered('tomorrow'), ['2026-12-27'])
   assert.deepEqual(offered('zítra', ['cs', ...us]), ['2026-12-27'])
   assert.deepEqual(offered('31. prosince', ['cs', ...us]), ['2026-12-31', '2025-12-31'])

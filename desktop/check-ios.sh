@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # The iOS target in ios/Wordhoard.xcodeproj lists these files one by one.
-shared=(Assets Backups BridgeRequest Clock Closeness CloudKitCloud DataFolder ExternalLinks HandoffFile Journal JournalValidation
+shared=(Assets Backups BridgeRequest Clock Closeness CloudKitCloud DataFolder ExternalLinks Gzip HandoffFile Journal JournalValidation
         LockSession RecoveryFiles Reminders SQLite SchemeHandler
         SyncAncestry SyncApply SyncInbox SyncLibrary SyncLineCheck SyncLoop SyncParts
         SyncRecords SyncRoutes SyncRunner SyncStore SyncTables SyncTypes SyncWriter WebService)

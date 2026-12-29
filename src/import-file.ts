@@ -3,7 +3,7 @@ import { readDocx } from './read-docx.ts'
 import { hasText, readHtml } from './read-html.ts'
 import { openDocument } from './read-odt.ts'
 import { readRtf, westernText } from './read-rtf.ts'
-import { toFountain, toMarkdown, type ImportedText, type LeftOut, type RichText } from './rich-text.ts'
+import { toFountain, toMarkdown, type ImportedText, type LeftOut, type RichText, type Run } from './rich-text.ts'
 import { readWritingFile } from './transfer.ts'
 import { damaged, DocumentError, locked, partLimit, tooLarge, unzip } from './unzip.ts'
 import { XmlError } from './xml.ts'
@@ -75,11 +75,25 @@ async function readDocument(file: File): Promise<RichText> {
   throw damaged(name)
 }
 
+// E-books and web pages mark where a word may break. Nobody sees the marks,
+// but each one would count as a new word and hide the whole one from Find.
+const whole = (text: string) => text.replaceAll('\u00ad', '')
+function joinWords(document: RichText) {
+  const join = (runs: Run[]) => { for (const run of runs) run.text = whole(run.text) }
+  for (const block of document.blocks) {
+    join(block.runs)
+    block.rows?.flat().forEach(join)
+  }
+  document.notes.forEach(join)
+}
+
 export async function readDraft(file: File): Promise<Draft> {
   if (!isDocument(file.name)) {
     const text = (await readWritingFile(file)).replace(/\r\n?/g, '\n')
     if (text.includes('\0')) throw Error('Choose a text or Markdown document.')
-    return {read:() => ({title:'', text})}
+    // Wordhoard's own files list places in the text, so they stay as they are.
+    const prose = text.includes('[wordhoard-chapter') ? text : whole(text)
+    return {read:() => ({title:'', text:prose})}
   }
   const {name} = file
   function check<T>(read: () => T) {
@@ -95,6 +109,7 @@ export async function readDraft(file: File): Promise<Draft> {
   }
   let document: RichText
   try { document = await readDocument(file) } catch (error) { throw explain(error) }
+  joinWords(document)
   if (!hasText(document)) throw new DocumentError(`Wordhoard couldn’t find any writing in “${name}”.`)
   let prose: ImportedText | undefined
   return {left:document.left, read:script => check(() => script ? toFountain(document) : prose ??= toMarkdown(document))}

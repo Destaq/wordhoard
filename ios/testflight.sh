@@ -101,6 +101,7 @@ WordhoardICloud $environment
 WordhoardICloudZone $zone
 LIST
     [[ "$(info NSFaceIDUsageDescription)" != none ]] && ok "Face ID text" || no "no Face ID text"
+    [[ "$(info NSPhotoLibraryAddUsageDescription)" != none ]] && ok "Photos text" || no "no Photos text"
     [[ "$(info CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName)" == AppIcon &&
        "$(info CFBundleIcons~ipad.CFBundlePrimaryIcon.CFBundleIconName)" == AppIcon &&
        -f "$app/Assets.car" ]] && ok "icons for iPhone and iPad" || no "an icon is missing"

@@ -15,13 +15,14 @@ const make = async (book: Book, size: SizeName, layout?: PageLayout, large = fal
 const near = (a: number, b: number, by = .01) => assert.ok(Math.abs(a - b) < by, `${a} isn’t ${b}`)
 
 test('with the defaults, a PDF is the same as in 1.0.7', async () => {
-  // Taken from the code of 1.0.7, before it had a page layout.
+  // Taken from the code of 1.0.7, before it had a page layout. The Hebrew book
+  // differs only in the name of its contents, which was English until 1.2.1.
   const before = {
     'novel paperback': ['9a8327f94b3e6286', '0fa6bbd94b82905c'], 'novel trade': ['0f3ff5856172791b', '85691688b089c507'],
     'novel a5': ['7487beb48a8b25c1', '072c7eaee0ffe137'], 'novel pocket': ['dacbc169bcc483b6', '64d1bda4e2b6571c'],
     'novel letter': ['8ee4400fe381731f', '9edc738e0bcd8961'], 'novel a4': ['38368ee0594c3386', '992110ccc58030d4'],
-    'rightward paperback': ['0bcb92d8f3ec4963', 'a717735d6e65f2e3'], 'rightward pocket': ['b63b72fb0e918bb5', 'fbe0e8ba0d892bb1'],
-    'rightward a4': ['1b85e2ca2e5e6b47', '68ddc8046b8689df'], 'story paperback': ['d22314dc8aca720e', 'c78ae76275c980f6'],
+    'rightward paperback': ['e2c636cefd8e3c51', 'f40712d8a3dedca7'], 'rightward pocket': ['fe6653efe76f89af', '60b1f3c83cf1cef6'],
+    'rightward a4': ['63e87f8bd248de79', '021e488fd56ad2f2'], 'story paperback': ['d22314dc8aca720e', 'c78ae76275c980f6'],
     'story letter': ['22d5706026abe6a8', 'e80fa72b46d0431a'], 'journal a5': ['4ef4d5987d717bad', '21299b954e1d04fa'],
     'journal letter': ['c61e3b407ce899b8', 'fefa32fbacd9d56c'],
   }

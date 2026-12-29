@@ -394,6 +394,22 @@ export function importPassage(source: string) {
   return source.slice(0, at) + (passage?.text ?? withoutMarkers(file))
 }
 
+// The file of a day opens with its title. A heading that was typed at the top
+// of a day without one stands below a marker.
+const titleLine = (title: string) => exportMarkdown('# ' + headingTitle(title))
+export function exportDay({title, text}: Pick<Entry, 'title' | 'text'>) {
+  const file = exportPassage(text)
+  if (title) return titleLine(title) + '\n\n' + file
+  return file === text && readDay(text.replace(/\r\n?/g, '\n')).title ? firstLabel + 'text]: #1\n\n' + text : file
+}
+export function readDay(source: string): Pick<Entry, 'title' | 'text'> {
+  const [all, line] = /^(# [^\n]+)(?:\n\n|\n?$)/.exec(source) ?? [], name = line?.slice(2).trim()
+  // Nobody names a day with a whole paragraph.
+  if (!all || !name || name.length > 250) return {text:importPassage(source)}
+  const typed = name.replace(/&lt;/g, '<').replace(/^\\(?=#+$)|(?<=[ \t])\\(?=#$)/, '')
+  return {title:titleLine(typed) === line ? typed : name, text:importPassage(source.slice(all.length))}
+}
+
 // Reserve a label that occurs nowhere else, even in examples.
 const firstLabel = '[wordhoard-chapter:'
 function unusedLabel(texts: string[]) {

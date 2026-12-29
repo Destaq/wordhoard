@@ -1,7 +1,7 @@
 {
   "reply": {
     "body": {
-      "copy": "backups/before-icloud-2027-01-10.json",
+      "copy": "backups/before-icloud-2027-01-10.json.gz",
       "enabled": true,
       "held": {
         "linked": 1,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
 import { bookSource, manuscript, type Manuscript } from '../src/manuscript.ts'
-import { editedChapters, exportPassage, importPassage, markedChapters, withoutMarkers } from '../src/scenes.ts'
+import { editedChapters, exportDay, exportPassage, importPassage, markedChapters, withoutMarkers } from '../src/scenes.ts'
 import { parseFile } from '../src/transfer.ts'
 import { Marked } from '../src/vendor/marked.esm.ts'
 
@@ -63,17 +63,32 @@ test('a day, a version and a draft saved as Markdown return to the journal as th
   const pages = ['Woke at six. <sigh>\nMum rang.\n\n[Mum]: Okay.\n\n###\n\n1984. That was the year.', 'Woke at six.\nMum rang.\n\nSlept badly.',
     'Plain.\n\n\tA tab. \n', 'One.\n\nTwo.', '=== BODY ===\nof work', 'One.\n[wordhoard-chapter:text]: #1\n\nTwo\nlines.',
     '[wordhoard-chapter:text]: #1\n\nCopied.', '[wordhoard-chapter:x', 'Trailing  \nspaces   \nhere ']
-  for (const text of pages) for (const typed of [text, '# A title\n\n' + text]) {
-    const [day] = parseFile('2026-12-20.md', exportPassage(typed), '2026-12-24')
-    assert.equal(day?.date, '2026-12-20')
-    assert.equal(day.text, typed)
+  const titles = [undefined, 'A title', '###', 'Low <sigh> *tide* #', 'One\\', 'R&D &amp; [Mum]']
+  for (const text of [...pages, '']) for (const typed of [text, '# A heading\n\n' + text, '# A heading']) {
+    for (const title of titles) {
+      const [day] = parseFile('2026-12-20.md', exportDay({title, text:typed}) || ' x', '2026-12-24')
+      assert.equal(day?.date, '2026-12-20')
+      assert.equal(day.title, title)
+      if (typed || title) assert.equal(day.text, typed)
+    }
     assert.equal(importPassage(exportPassage(typed)), typed)
   }
+  // Other readers see the title, the heading and no marker.
+  assert.equal(exportDay({title:'A title', text:'One.\n\nTwo.'}), '# A title\n\nOne.\n\nTwo.')
+  assert.equal(elsewhere(exportDay({title:'Low <sigh>', text:'# Rain\n\nOne.'})).textContent, 'Low <sigh>\nRain\nOne.\n')
+  assert.equal(elsewhere(exportDay({text:'# Rain\n\nOne.'})).textContent, 'Rain\nOne.\n')
+  // A day that version 1.2.1 saved in this form, too.
+  assert.deepEqual((({title, text}) => ({title, text}))(parseFile('2026-12-20.md', '# Low tide\n\nOne.', '2026-12-24')[0]!), {title:'Low tide', text:'One.'})
+  // Neither a draft with no date nor a whole paragraph names the day.
+  assert.equal(parseFile('draft.md', '# Low tide\n\nOne.', '2026-12-24')[0]?.title, undefined)
+  const long = `# ${'word '.repeat(60)}\n\nOne.`
+  assert.equal(parseFile('2026-12-20.md', long, '2026-12-24')[0]?.text, long)
   // Changed in another app: nothing typed there is lost, and no marker shows.
   const file = exportPassage('Woke at six.\nMum rang.')
   const edited = (text: string) => parseFile('2026-12-20.md', text, '2026-12-24')[0]?.text
   assert.equal(edited(file.replace('six', 'ten')), 'Woke at ten.\nMum rang.')
-  assert.equal(edited('# Sunday\n\n' + file), '# Sunday\n\nWoke at six.\nMum rang.')
+  assert.equal(edited('For Mum.\n\n' + file), 'For Mum.\n\nWoke at six.\nMum rang.')
+  assert.equal(edited('# Sunday\n\n' + file), 'Woke at six.\nMum rang.')
   assert.equal(edited(file + '\n\n' + file), 'Woke at six.  \nMum rang.\n\nWoke at six.  \nMum rang.')
 })
 
