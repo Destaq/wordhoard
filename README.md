@@ -4,15 +4,17 @@
 
 <h1 align="center">Wordhoard</h1>
 
-<p align="center"><strong>A Mac app to get you writing every day, in your journal or your novel.</strong></p>
+<p align="center"><strong>An app for Mac, iPhone and iPad to get you writing every day, in your journal or your novel.</strong></p>
 
 <p align="center">The goal starts at 750 words a day, which is about three pages.</p>
 
 <p align="center">
   <a href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg"><img src="docs/readme/download.png" height="48" alt="Download for Mac"></a>
+  &nbsp;
+  <a href="https://apps.apple.com/app/id6851901481"><img src="docs/readme/app-store.svg" height="48" alt="Download on the App Store"></a>
 </p>
 
-<p align="center"><sub>Free and open source, for macOS 14 or later. Also for <a href="https://apps.apple.com/app/id6851901481">iPhone and iPad</a> with iOS 27 or later.</sub></p>
+<p align="center"><sub>Free and open source. The Mac app needs macOS 14 or later, the iPhone and iPad app iOS 27 or later.</sub></p>
 
 <p align="center">
   <a href="https://wordhoard.simonilincev.com">Website</a> ·

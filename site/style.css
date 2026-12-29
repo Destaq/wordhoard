@@ -67,6 +67,8 @@ nav .button {min-height:2.5rem;padding:.5rem 1.1rem}
 .requirements {font-size:.875rem;line-height:1.5;color:var(--muted);margin-top:1rem;text-wrap:balance}
 .requirements + .requirements {margin-top:.25rem}
 .requirements a {text-decoration:underline;text-underline-offset:.15em}
+.store {display:flex;border-radius:.5rem}
+.store img {height:3.125rem;width:auto}
 
 /* The daily page */
 .hero,.closing,.night {text-align:center}
@@ -334,4 +336,11 @@ footer > a,footer > span {margin-inline:.4rem}
   .button,.strip span,.month span {border:1px solid}
   .strip .today,.month .today {outline:2px solid}
   .emblem,.sounds button::before {background:CanvasText}
+}
+/* On a phone or tablet the App Store comes first, since a Mac download is no use there. */
+.for-touch {display:none}
+@media (hover:none) and (pointer:coarse) {
+  .for-mac {display:none}
+  .for-touch {display:flex}
+  .actions .store {order:-1}
 }
