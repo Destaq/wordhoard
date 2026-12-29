@@ -12,7 +12,7 @@
   <a href="https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg"><img src="docs/readme/download.png" height="48" alt="Download for Mac"></a>
 </p>
 
-<p align="center"><sub>Free and open source, for macOS 14 or later</sub></p>
+<p align="center"><sub>Free and open source, for macOS 14 or later. Also for <a href="https://apps.apple.com/app/id6851901481">iPhone and iPad</a> with iOS 27 or later.</sub></p>
 
 <p align="center">
   <a href="https://wordhoard.simonilincev.com">Website</a> ·
@@ -163,7 +163,7 @@ There are six page sizes. Wordhoard hyphenates and justifies the lines, and the 
 
 There’s no Wordhoard account, and there are no ads or tracking. You can write offline. Your writing is on your Mac, and I can’t see it.
 
-Your Macs can share one journal and the same manuscripts through your own iCloud account. The iPhone and iPad app isn’t out yet, and it will sync too. Turn on **Settings → Sync with iCloud** on each device, with the same Apple Account. Macs need Wordhoard 1.1.0 or later. Sync is off until you do, and Wordhoard saves a full copy on your Mac before it sends anything. The [guide](https://wordhoard.simonilincev.com/guide#sync) has the steps, and [Privacy](https://wordhoard.simonilincev.com/privacy#sync) says what Apple can see.
+Your Macs, iPhones and iPads can share one journal and the same manuscripts through your own iCloud account. Turn on **Settings → Sync with iCloud** on each device, with the same Apple Account. Macs need Wordhoard 1.1.0 or later. Sync is off until you do, and Wordhoard saves a full copy on your Mac before it sends anything. The [guide](https://wordhoard.simonilincev.com/guide#sync) has the steps, and [Privacy](https://wordhoard.simonilincev.com/privacy#sync) says what Apple can see.
 
 The journal is one SQLite file in your Mac’s Library folder, with up to 14 daily backups next to it. **Settings → Full backup** saves a copy to Downloads, earlier versions included. Keep that one on another disk.
 
@@ -174,6 +174,8 @@ Once a day Wordhoard asks GitHub if there’s a new version. Before it installs 
 ## Install
 
 [Download Wordhoard.dmg](https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg), open it and drag Wordhoard to Applications. It needs macOS 14 or later, runs on Apple silicon and Intel, and is notarized by Apple.
+
+The iPhone and iPad app is on the [App Store](https://apps.apple.com/app/id6851901481) and needs iOS 27 or iPadOS 27.
 
 The [guide](https://wordhoard.simonilincev.com/guide) goes through the app part by part and lists the main keyboard shortcuts.
 
