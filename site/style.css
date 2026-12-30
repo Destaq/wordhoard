@@ -43,7 +43,7 @@ a,button {transition:color .15s,background-color .15s,border-color .15s}
 
 /* Masthead and links */
 .mast {border-bottom:1px solid var(--line)}
-.mast .wrap,nav,.actions,.button,.logo {display:flex;align-items:center}
+.mast .wrap,nav,.actions,.button,.source,.logo {display:flex;align-items:center}
 .mast .wrap {min-height:5rem;justify-content:space-between;gap:1rem}
 .logo {gap:.48rem;font:700 1.65rem/1 var(--serif);letter-spacing:-.05em;white-space:nowrap}
 .emblem {
@@ -53,7 +53,7 @@ a,button {transition:color .15s,background-color .15s,border-color .15s}
 }
 nav {gap:2rem;font-size:.9375rem;font-weight:550}
 nav a {display:flex;align-items:center;min-height:2.5rem}
-nav a:hover,footer a:hover {color:var(--accent)}
+nav a:hover,.source:hover,footer a:hover {color:var(--accent)}
 .button {
   justify-content:center;gap:.625rem;background:var(--accent);color:var(--paper);
   min-height:3.125rem;padding:.75rem 1.4rem;border-radius:.5rem;font-weight:600;
@@ -61,10 +61,10 @@ nav a:hover,footer a:hover {color:var(--accent)}
 nav .button {min-height:2.5rem;padding:.5rem 1.1rem}
 .button:hover {background:color-mix(in srgb,var(--accent) 80%,var(--ink));color:var(--paper)}
 .actions {justify-content:center;gap:1.75rem;margin-top:1.75rem;font-size:1rem;flex-wrap:wrap}
-nav a:not(.button):hover,.example button:hover,.earned-card a:hover {text-decoration:underline}
+.source {gap:.35rem;min-height:2.75rem;font-weight:550}
+.source .icon {width:1em;height:1em}
+.source:hover,nav a:not(.button):hover,.example button:hover,.earned-card a:hover {text-decoration:underline}
 .requirements {font-size:.875rem;line-height:1.5;color:var(--muted);margin-top:1rem;text-wrap:balance}
-.requirements + .requirements {margin-top:.25rem}
-.requirements a {text-decoration:underline;text-underline-offset:.15em}
 
 /* The daily page */
 .hero,.closing,.night {text-align:center}
@@ -332,17 +332,4 @@ footer > a,footer > span {margin-inline:.4rem}
   .button,.strip span,.month span {border:1px solid}
   .strip .today,.month .today {outline:2px solid}
   .emblem,.sounds button::before {background:CanvasText}
-}
-.actions {gap:1rem}
-.button {white-space:nowrap}
-.actions .button {min-width:15.5rem}
-.button.plain {background:none;color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
-.button.plain:hover {background:color-mix(in srgb,var(--accent) 9%,transparent);color:var(--accent)}
-/* On a phone or tablet the App Store comes first, since a Mac download is no use there. */
-.nav-touch {display:none}
-@media (hover:none) and (pointer:coarse) {
-  .nav-mac {display:none}
-  .nav-touch {display:flex}
-  .actions .plain {order:-1;background:var(--accent);color:var(--paper)}
-  .actions .for-mac {background:none;color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
 }

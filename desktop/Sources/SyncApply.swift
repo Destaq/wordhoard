@@ -93,7 +93,11 @@ extension Journal {
             for (name, choice) in answers {
                 guard let choice = choice as? String else { throw JournalError.invalid }
                 switch name {
-                case "first": if choice == "combine" { try SyncTables.set(db, "first", choice) }
+                case "first":
+                    guard choice == "combine" else { continue }
+                    let settings = try SyncSettings(db, clock)
+                    if settings["first"] == nil { try SyncTables.keepDays(db, SyncLibrary(self, db, writer: settings["writer"] ?? "").writtenDays()) }
+                    try SyncTables.set(db, "first", choice)
                 case "ahead": try SyncTables.set(db, "ahead", Self.day(choice))
                 case "bring": try SyncTables.set(db, "allowed", Self.day(choice))
                 case "wait": try SyncTables.set(db, "waitFor", Self.day(choice))

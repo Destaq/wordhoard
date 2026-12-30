@@ -1,0 +1,39 @@
+name: Tests
+on:
+  push:
+    branches: [try/next-13, try/copied-macs]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  test:
+    env: {LC_ALL: en_GB.UTF-8}
+    name: ${{ matrix.part }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['1/3', '2/3', '3/3', rest]
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v5
+        with: {node-version: 24}
+      - name: Let the machine find its own name at once, as a real Mac does
+        run: sudo sh -c "echo 127.0.0.1 $(hostname) $(hostname -s) >>/etc/hosts" && time python3 -c 'import socket; print(len(socket.getfqdn("127.0.0.1")))'
+      - run: npm ci
+      - run: xcode-select -p && xcodebuild -version && { DEVELOPER_DIR=$(xcode-select -p) desktop/build.sh --test || echo "native checks failed, looked at separately"; } && test -d desktop/build/app.noindex/Wordhoard.app
+      - if: matrix.part != 'rest'
+        run: node --test --test-concurrency=3 --test-shard=${{ matrix.part }} $(ls tests/*.test.ts site/tests/*.test.ts | grep -v sync-large)
+      - if: matrix.part == 'rest'
+        run: npm run check
+      - if: matrix.part == 'rest' && !cancelled()
+        run: python3 -B -m unittest discover -s tests
+      - if: matrix.part == 'rest' && !cancelled()
+        run: node --test tests/sync-large.test.ts

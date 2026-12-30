@@ -92,7 +92,7 @@ extension Journal: SyncStoring {
     private func reset(_ db: SQLite, library: String, account: String) throws {
         try keepInbox(db, account)
         try SyncTables.dropBase(db)
-        for table in ["sync_sent", "sync_inbox"] { try db.run("DELETE FROM \(table)") }
+        for table in ["sync_sent", "sync_inbox", "sync_day"] { try db.run("DELETE FROM \(table)") }
         for name in ["token", "complete", "pause", "group", "stopped", "answers", "waiting", "together", "apart", "rejected", "rejectedOn", "failures", "first", "waitFor", "deleted", "unseen", "whole", "had", "lost", "others", "changes", "lastSent", "lastReceived"] {
             try SyncTables.set(db, name, nil)
         }

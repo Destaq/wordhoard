@@ -19,6 +19,11 @@ final class SyncInbox {
         var asks = false                // he hasn't agreed to combine it yet
         var item: [Any] { [file ? name + " " + cloud.batch : name, cloud.line, cloud.n, cloud.hash, answer.verdict.rawValue, answer.base?.line ?? "", answer.base?.n ?? 0,
                            base.map { (try? SyncRecords.bodyHash($0)) ?? "?" } ?? "", hereHash, revision, keep] }
+        func with(base: Record?) -> Candidate {
+            var next = Candidate(name: name, cloud: cloud, tag: tag, answer: answer, base: base, here: here, hereHash: hereHash, revision: revision)
+            (next.keep, next.file, next.mark, next.asks) = (keep, file, mark, asks)
+            return next
+        }
     }
 
     let library: SyncLibrary
@@ -246,6 +251,7 @@ final class SyncInbox {
             if version == nil { closed.insert(name) }
         }
         uploading = !open.isEmpty
+        if !uploading, received.values.allSatisfy({ $0.group.map(found.contains) ?? true }) { try findParting() }
         try considerFiles(taken)
         hold(open, found)
         try link(rows.filter { if case .known = $0.reading { false } else { $0.name != "library" } }.map(\.name) + masked)
@@ -352,6 +358,93 @@ final class SyncInbox {
         if let gone = here, gone["gone"] as? Bool == true, let old = base { here = SyncRecords.goneBody(old, after: gone["after"] as? String) }
         candidates[name] = Candidate(name: name, cloud: cloud, tag: tag, answer: answer, base: base, here: here, hereHash: hash,
                                      revision: library.revision(name), keep: settings.answer(name, cloud) == "keep", file: file, asks: asks)
+    }
+
+    /// The first meeting of two journals that were one before either had sync. What a
+    /// chapter said when they parted can't be told from its text alone, which may have
+    /// been here twice. The copies of each day say more. All of them have to be here.
+    private func findParting() throws {
+        let open = candidates.values.filter {
+            $0.name.hasPrefix("chapter.") && [.otherLine, .none].contains($0.answer.verdict) && $0.cloud.library == id && $0.cloud.merged.isEmpty &&
+                library.base[$0.name] == nil && library.past[$0.name] == nil && library.files[$0.name] == nil && library.sent($0.name).isEmpty
+        }
+        if open.isEmpty { return }
+        let now = try settings["first"] == nil ? library.writtenDays() : nil
+        var books = [String: [Envelope]]()
+        for item in open {
+            guard let book = item.cloud.body["book"] as? String else { continue }
+            let mine = try now.map { $0[item.name] ?? [:] } ?? library.keptDays(item.name)
+            if books[book] == nil {
+                books[book] = Set(library.base.keys).union(received.keys).filter { $0.hasPrefix("bookday.") && $0.hasSuffix("." + book) }
+                    .compactMap { received[$0] ?? library.envelope($0) }
+            }
+            let theirs = copies(item, books[book] ?? [])
+            // One that can't be read may hide a later day.
+            let whole = !closed.union(library.damaged).contains { $0.hasPrefix("bookday.") && $0.hasSuffix("." + book) }
+            if whole, let base = parting(item, mine, theirs) { candidates[item.name] = item.with(base: base) }
+            else if item.base != nil, cameBack(item, mine, theirs) { candidates[item.name] = item.with(base: nil) }
+        }
+    }
+    /// The first device's copies of this chapter. `pure` if no other device has had a part in them.
+    private typealias Dated = (day: String, at: Int, row: Record, text: String, pure: Bool)
+    private func copies(_ item: Candidate, _ books: [Envelope]) -> [Dated] {
+        guard let writer = item.cloud.trail.first?.writer else { return [] }
+        let key = SyncRecords.key(item.name)
+        return books.compactMap { copy in
+            guard let day = copy.body["date"] as? String, let row = (copy.body["rows"] as? [Record])?.first(where: { $0["chapterId"] as? String == key }) else { return nil }
+            return (day, row["updatedAt"] as? Int ?? 0, row, SyncRecords.textHash(row), isPure(copy, writer))
+        }
+    }
+    private func isPure(_ version: Envelope, _ writer: String) -> Bool {
+        version.merged.isEmpty && version.trail.first?.n == 1 && version.trail.allSatisfy { $0.writer == writer }
+    }
+
+    /// The chapter when the two parted, if that is certain. A change leaves a copy on
+    /// its day. One made while they were still one left it on both sides, where only
+    /// a later change on the same day can have replaced it. So if there is no day of
+    /// which they have different copies, the newest that both have was the last change.
+    private func parting(_ item: Candidate, _ mine: [String: Int], _ theirs: [Dated]) -> Record? {
+        let cloud = item.cloud, name = item.name
+        guard let here = item.here, let writer = cloud.trail.first?.writer, writer != SyncAncestry.short(library.writer), isPure(cloud, writer),
+              ![here, cloud.body].contains(where: { $0["gone"] as? Bool == true || !($0["origins"] is [Any]) }),
+              let book = cloud.body["book"] as? String, here["book"] as? String == book else { return nil }
+        // Written in on both sides on one day. Did they part before that, or between?
+        let both = theirs.filter { mine[$0.day] != nil }
+        guard both.allSatisfy({ $0.pure && $0.at > 0 && abs(mine[$0.day] ?? 0) == $0.at }), let last = both.max(by: { $0.at < $1.at }),
+              mine[last.day] ?? 0 > 0, last.row["kind"] == nil, last.row["origins"] is [Any],
+              // Text can also come without a copy, there
+              theirs.filter(\.pure).max(by: { $0.at < $1.at })?.text == SyncRecords.textHash(cloud.body) else { return nil }
+        // or here. And a clock may have been wrong.
+        let saves = earlier(name).saves, days = Array(mine.mapValues(abs)) + theirs.map { ($0.day, $0.at) }
+        let next = mine.filter { abs($0.value) > last.at }.keys.min() ?? "9999", date = Date.ISO8601FormatStyle(timeZone: library.journal.clock.zone()).year().month().day()
+        if days.contains(where: { $0.1 > last.at ? $0.0 <= last.day : $0.0 > last.day }) || zip(saves, saves.dropFirst()).contains(where: { $0.at < $1.at }) ||
+            saves.contains(where: { $0.at > last.at && $0.text != last.text && Date(timeIntervalSince1970: Double($0.at) / 1000).formatted(date) < next }) { return nil }
+        func joined(_ body: Record) -> Set<String> { Set(body["joinedIds"] as? [String] ?? []) }
+        guard joined(here) == joined(last.row), joined(cloud.body) == joined(last.row) else { return nil }
+        var base = SyncRecords.chapterBody(book, last.row.merging(["id": SyncRecords.key(name)]) { $1 })
+        if !SyncRecords.same(base["title"] as? String ?? "", cloud.body["title"] as? String ?? "") { base["title"] = "" }
+        return base
+    }
+
+    /// The text that seems to be the common version was here, but perhaps not when the
+    /// two parted. It can have been cut before that, and put back on one of them after
+    /// it. Compared with that text, it would look deleted on the other one.
+    private func cameBack(_ item: Candidate, _ mine: [String: Int], _ theirs: [Dated]) -> Bool {
+        guard let text = item.base.map(SyncRecords.textHash) else { return false }
+        let known = earlier(item.name), sent = item.cloud.trail.first { $0.text == text }?.day
+        let backup = (try? library.imported(item.name, text, "book." + (item.cloud.body["book"] as? String ?? ""))) ?? nil
+        let shared = theirs.filter { copy in abs(mine[copy.day] ?? 0) == copy.at || known.saves.contains { $0.at == copy.at } }.max { $0.at < $1.at }
+        let since = shared?.at ?? 0
+        // The first device saved it again after they had parted, or had by then saved
+        // something else. What was saved before a backup was made was in both.
+        if theirs.contains(where: { copy in
+            copy.at > max(since, backup?.saved ?? 0) && (copy.text == text || sent.map { copy.day < $0 } == true)
+        }) { return true }
+        // Or it was here, then something else, when they may have parted, and then it again.
+        let places = (known.places[text] ?? []).sorted(), until = known.saves.filter { $0.at >= since }.map(\.age).max() ?? 0
+        if zip(places, places.dropFirst()).contains(where: { $1 - $0 > 1 && $0 < until }) { return true }
+        // Or they were still one with something else, and it wasn't here after that.
+        return shared.map { $0.text != text } == true && places.first != 0 && backup?.at ?? 0 < since && !known.saves.contains { $0.text == text && $0.at > since }
     }
 
     /// No text was taken out of any document here that iCloud doesn't know of. So

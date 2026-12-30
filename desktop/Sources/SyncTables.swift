@@ -32,6 +32,7 @@ enum SyncTables {
             name TEXT NOT NULL, writer TEXT NOT NULL, base TEXT NOT NULL, last TEXT NOT NULL, PRIMARY KEY (name,writer)
         );
         CREATE TABLE IF NOT EXISTS sync_past (name TEXT PRIMARY KEY, batches TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sync_day (name TEXT NOT NULL, day TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (name,day));
         """
 
     static func make(_ db: SQLite) throws {
@@ -69,6 +70,14 @@ enum SyncTables {
             }
         }
         try set(db, "writer", writer)
+    }
+
+    /// On which days each chapter was written in here, before anything is combined.
+    /// After that, the copy of a day can be another device's.
+    static func keepDays(_ db: SQLite, _ days: [String: [String: Int]]) throws {
+        try make(db)
+        try db.run("DELETE FROM sync_day")
+        for (name, days) in days { for (day, at) in days { try db.run("INSERT INTO sync_day (name,day,at) VALUES (?,?,CAST(? AS INTEGER))", [name, day, String(at)]) } }
     }
 
     /// The record will start again at 1, because iCloud no longer has it. The
@@ -243,6 +252,8 @@ extension SyncLibrary {
         // When each was here: 0 is now, and a higher number is longer ago.
         // Empty if only the text is known.
         var places = [String: [Int]]()
+        // When the manuscript was saved with each text of a chapter in it.
+        var saves = [(at: Int, text: String, age: Int)]()
     }
     /// Earlier versions of one page or chapter, by the hash of their text.
     func earlier(_ name: String) throws -> Earlier {
@@ -250,19 +261,21 @@ extension SyncLibrary {
         if let here = try body(name), here["gone"] as? Bool != true { found.places[SyncRecords.textHash(here)] = [0] }
         let key = SyncRecords.key(name), chapter = name.hasPrefix("chapter.")
         let book = try chapter ? (body(name)?["book"] as? String ?? envelope(name)?.body["book"] as? String) : nil
-        func add(_ document: Record, _ book: String?) {
+        func add(_ document: Record, _ book: String?, _ at: Int? = nil) {
             guard let text = document["text"] as? String, !text.isEmpty else { return }
             let hash = SyncRecords.hash(text)
             found.places[hash, default: []].append(age)
+            if let at { found.saves.append((at, hash, age)) }
             if found.bodies[hash] == nil { found.bodies[hash] = { chapter ? SyncRecords.chapterBody(book ?? "", document) : SyncRecords.dayBody(document) } }
         }
         // The newest first. The first one found is the one that is used.
         if chapter, let book {
             try db.run("""
-                SELECT c.value FROM project_revisions r, json_each(r.body,'$.chapters') c
+                SELECT coalesce(json_extract(r.body,'$.updatedAt'),0)||char(10)||c.value FROM project_revisions r, json_each(r.body,'$.chapters') c
                 WHERE r.id=? AND json_extract(c.value,'$.id')=? ORDER BY r.revision DESC
-                """, [book, key], skipInvalidUTF8: true) {
-                if let row = SyncRecords.parse($0) { add(row, book) }
+                """, [book, key], skipInvalidUTF8: true) { row in
+                let row = row.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                if let chapter = SyncRecords.parse(row[1]) { add(chapter, book, Int(row[0])) }
                 age += 1
             }
         } else if !chapter {
@@ -285,5 +298,50 @@ extension SyncLibrary {
     func root(_ name: String) throws -> String? {
         guard try db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_root'") != nil else { return nil }
         return try db.scalar("SELECT text FROM sync_root WHERE name=? AND text<>''", [name])
+    }
+    /// When a backup brought exactly this text, and when its manuscript had last been saved.
+    func imported(_ name: String, _ text: String, _ book: String) throws -> (at: Int, saved: Int)? {
+        guard try db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_root'") != nil,
+              let row = try db.scalar("""
+                SELECT at||' '||coalesce((SELECT json_extract(body,'$.updatedAt') FROM sync_root WHERE name=?),0) FROM sync_root WHERE name=? AND text=?
+                """, [book, name, text]) else { return nil }
+        let times = row.split(separator: " ").compactMap { Int($0) }
+        return times.count == 2 ? (times[0], times[1]) : nil
+    }
+}
+
+// Two journals that were one before either of them had sync. Each has a copy of a
+// chapter for every day it was written in, and the first one's are in iCloud. A
+// copy of a day that both have, from the very same save, was there before they
+// parted.
+extension SyncLibrary {
+    /// For each chapter the days it was written in here, and when the copy of that day was
+    /// saved: below 0 if it can't be the version both had. Only while nothing has been combined.
+    func writtenDays() throws -> [String: [String: Int]] {
+        guard files.isEmpty, past.isEmpty else { return [:] }
+        var days = [String: [String: Int]](), last = [String: (at: Int, text: String)]()
+        try db.run("""
+            SELECT chapterId||char(10)||day||char(10)||CASE WHEN json_valid(body) THEN coalesce(json_extract(body,'$.updatedAt'),0)||char(10)||
+                (json_type(body,'$.kind') IS NULL AND json_type(body,'$.origins') IS 'array')||char(10)||coalesce(json_extract(body,'$.text'),'')
+                ELSE '0'||char(10)||'0'||char(10) END
+            FROM day_drafts WHERE chapterId<>''
+            """, skipInvalidUTF8: true) { row in
+            let row = row.split(separator: "\n", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+            let name = "chapter." + row[0], at = Int(row[2]) ?? 0
+            days[name, default: [:]][row[1]] = row[3] == "1" ? at : -at
+            if at > last[name]?.at ?? 0 { last[name] = (at, SyncRecords.hash(row[4])) }
+        }
+        // Text can also come without a copy, as when two chapters are joined.
+        return try days.filter { name, _ in try isLive(name) && body(name).map(SyncRecords.textHash) == last[name]?.text }
+    }
+    /// The same, as it was when he agreed to combine.
+    func keptDays(_ name: String) throws -> [String: Int] {
+        guard try db.scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_day'") != nil else { return [:] }
+        var days = [String: Int]()
+        for row in try stored("SELECT day||' '||at FROM sync_day WHERE name=?", [name]) {
+            let row = row.split(separator: " ").map(String.init)
+            days[row[0]] = Int(row[1])
+        }
+        return days
     }
 }
