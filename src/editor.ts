@@ -18,6 +18,7 @@ import { wordConnector } from './journal.ts'
 import { paintMatch } from './highlight.ts'
 import { withoutRows } from './selection-rows.ts'
 import { shortcutModifier } from './shortcuts.ts'
+import { sameEnds } from './same-ends.ts'
 import { attributed, copiedSource, normalizeTyping, transform, uniform, validIds, validOrigins, validSources } from './origins.ts'
 import { isRecord, type EditSelection, type TextRanges } from './types.ts'
 import { documentPaste, type PastePlace } from './paste-document.ts'
@@ -30,7 +31,7 @@ import { appendDefinitions, bookDefinitions, combineChapters, manuscriptChapters
 import { glass, longPress } from './glass.ts'
 import { parsedProse, plainText } from './prose.ts'
 import { elided, type Marks } from './language.ts'
-import { curl, curlText, inWord, marksFor, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
+import { curl, foreign, curlText, inWord, marksFor, ownQuotes, quoteKind, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
 import { dateLinks } from './at-dates.ts'
 import { emptied, follow, manuscriptOf, placeOf } from './places.ts'
 import type { Token } from './vendor/marked.esm.ts'
@@ -56,6 +57,7 @@ export interface Editor extends HTMLDivElement {
   choose(start: number, end: number, text: string): void
   plainAt(at: number): boolean
   insertText(text: string): void
+  steadily(change: () => void): void
   insertSpeech(phrase: string, start: number, end: number): number
   setReadOnly(locked: boolean): void
   undo(): void
@@ -65,7 +67,9 @@ export interface Editor extends HTMLDivElement {
   history(): History
   resume(history: History): void
 }
-export interface History { text: string, past: Snapshot[], future: Snapshot[] }
+export interface History { text: string, past: Snapshot[], future: Snapshot[], spared?: Spared }
+// Straight or curly quotes an Undo gave back. The writer wants those.
+interface Spared { text: string, at: number[] }
 
 export interface EchoSelection { source: string, start: number, end: number, text: string }
 
@@ -87,7 +91,7 @@ export function selectEcho(ed: Editor, {source, start, end, text}: EchoSelection
 }
 
 interface Caret { node: Node, offset: number }
-interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string, pending?: Pending, quote?: boolean }
+interface Snapshot extends Pick<TextRanges, 'origins' | 'sources' | 'ids'> { start: number, end: number, text: string, replacement?: boolean, cut?: string, pending?: Pending, quote?: boolean, evened?: boolean }
 interface Reach { start: number, end: number }
 interface Kept { styles: Delimiter[], left: number }
 // Some letters typed in a style stay outside its delimiters: spaces at an
@@ -569,6 +573,14 @@ const wordsIn = (run: Run) => verbatim(run) || run.shortcut || run.destination &
 // still become a definition.
 const unfinishedDefinition = /^ {0,3}\[(?!\^)[^\]]+\]:\s*(\S+)(?:\s+(?:"[^"]*|'[^']*|\([^)]*)?)?$/
 
+// Whether a mark after this start of a line could belong to code, an address or
+// a tag that has no closing half yet.
+const unfinishedSyntax = (source: string, quote: string, script: boolean) =>
+  /(?:^|[^\\])(?:\\\\)*\\$|\]\([^)]*$|<\/?[a-z][\w-]*(?:\s[^<>]*)?$/i.test(source.slice(-2000)) ||
+  quote === "'" && /(?:https?:\/\/|www\.)\S*$/i.test(source.slice(-2000)) || script && /\(CONT$/i.test(source)
+const openCode = (source: string) => (source.match(/(?<!\\)`/g)?.length ?? 0) % 2 === 1
+const openDefinition = (source: string) => address.test(unfinishedDefinition.exec(source)?.[1] ?? '')
+
 // The words on either side of a quote about to be typed, or undefined where a
 // straight one is part of the syntax. That may not have its closing half yet.
 function aroundQuote(line: string, a: number, b: number, quote: string, block?: Block, script = false) {
@@ -577,44 +589,73 @@ function aroundQuote(line: string, a: number, b: number, quote: string, block?: 
   const source = line.slice(0, a), runs = lineRuns(line, block)
   if (runs.some(r => a >= r.from && a <= r.from + r.text.length && r.styles.some(d => symbol(d).startsWith('`')) ||
       a > r.from && a < r.from + r.text.length && verbatim(r) || r.destination && a > r.destination.start && a < r.destination.end)) return
-  if (/(?:^|[^\\])(?:\\\\)*\\$|\]\([^)]*$|<\/?[a-z][\w-]*(?:\s[^<>]*)?$/i.test(source) ||
-      address.test(unfinishedDefinition.exec(source)?.[1] ?? '') ||
-      (source.match(/(?<!\\)`/g)?.length ?? 0) % 2 || quote === "'" && /(?:https?:\/\/|www\.)\S*$/i.test(source) ||
-      script && /\(CONT$/i.test(source)) return
+  if (unfinishedSyntax(source, quote, script) || openDefinition(source) || openCode(source)) return
   const from = block?.cells?.findLast(cell => cell.from <= a)?.from ?? block?.prefix.length ?? 0
   const words = runs.filter(r => r.token !== 'html' && r.from >= from)
   return {left:visible(clip(words, 0, a)), right:visible(clip(words, b, Infinity))}
 }
 
-// Find every quote that isn't of the kind the writer types now. Without marks
-// the text gets straight ones.
+// A command or a line of a program. Curly quotes would break it.
+const program = /&&|[\w\])]\s?=\s?["']|[\w\])]\(["']|\{\s*["']|\["[^"]*",\s*["'[{\d]|^\s*(["'])[^"']*\1\s*:\s*(?:["'[{\d]|true\b|false\b|null\b)|\s-[A-Za-z]\s+["']|["']\$[A-Za-z_{(]|^\s*(?:\$\s)?[a-z][\w./-]*\s(?:.*\s)?--[a-z][\w-]*\s+["']/
+const mailbox = /[\w.+'-]*@\w[\w-]*\.\w/y
+
+// Every quote in a line that isn't of the writer's own kind. Without marks the
+// text gets straight ones. In a line still being written, a mark can belong to
+// syntax that has no closing half yet. `known` are the marks that were there
+// before, and `judged` gets what each one among the words should be.
+export interface Uneven { start: number, end: number, replacement: string }
+function unevenInLine(line: string, block: Block | undefined, use: Marks | undefined, script: boolean, live = false,
+    known?: (at: number) => string | undefined, judged?: (at: number, mark: string) => void) {
+  const found: Uneven[] = [], wrong = use ? /["']/g : /[“”‘’]/g
+  if (line.search(wrong) < 0 || !use && foreign(line) || locked(block) || block?.definition && !block.note) return found
+  const words = lineRuns(line, block).filter(r => r.token !== 'html' && r.from >= (block?.prefix.length ?? 0)), all = visible(words)
+  if (use && program.test(words.map(run => wordsIn(run) ? run.text.slice(0, wordsIn(run)) : ' ').join(''))) return found
+  let at = 0, left = ''
+  for (const run of words) {
+    let from = 0
+    for (const {0: mark, index} of run.text.slice(0, wordsIn(run)).matchAll(wrong)) {
+      left += run.text.slice(from, index)
+      from = index + 1
+      const start = run.from + index, source = live ? line.slice(0, start) : ''
+      const syntax = live && (unfinishedSyntax(source, mark, script) || /\[\^[^\]\s]{0,200}$/.test(source) || openDefinition(source) || openCode(source)) ||
+        use && (script && /\(CONT$/i.test(left) || mark === "'" && inMailbox(all, at + index))
+      const next = syntax ? mark : !use ? straighten(mark) :
+        known?.(start) ?? curl(mark, left.slice(-2000), all.slice(at + index + 1, at + index + 501), use)
+      if (!syntax) judged?.(start, next)
+      if (next !== mark) found.push({start, end:start + 1, replacement:next})
+      left += next
+    }
+    left += run.text.slice(from)
+    at += run.text.length
+  }
+  return found
+}
+// The apostrophe in o'neil@example.com.
+function inMailbox(text: string, at: number) {
+  if (!/[\w.+-]/.test(text.charAt(at - 1)) || !text.includes('@', at)) return false
+  mailbox.lastIndex = at
+  return mailbox.test(text)
+}
+// The marks in a line that belong to code, a link, a tag or a note's name.
+function syntaxQuotes(line: string, block?: Block) {
+  if (!/["'“”‘’]/.test(line)) return []
+  const words = locked(block) || block?.definition && !block.note ? [] : lineRuns(line, block).filter(r => r.token !== 'html' && r.from >= (block?.prefix.length ?? 0))
+  return Array.from(line.matchAll(/["'“”‘’]/g), m => m.index).filter(at => !words.some(r => at >= r.from && at < r.from + wordsIn(r)))
+}
 export function unevenQuotes(source: string, use?: Marks, definitions?: Definitions, script = false) {
-  const found: {start: number, end: number, replacement: string}[] = []
-  const wrong = use ? /["']/g : /["'“”„‘’‚]/g, lines = source.split('\n')
+  const found: Uneven[] = [], lines = source.split('\n'), wrong = use ? /["']/ : /[“”‘’]/
   let context: Block[] | undefined, start = 0
   for (const [i, line] of lines.entries()) {
-    if (line.search(wrong) >= 0) {
-      const block = (context ??= lineBlocks(lines, definitions, script))[i]
-      const runs = locked(block) || block?.definition && !block.note ? [] : lineRuns(line, block)
-      const words = runs.filter(r => r.token !== 'html' && r.from >= (block?.prefix.length ?? 0)), all = visible(words)
-      let at = 0, left = ''
-      for (const run of words) {
-        let from = 0
-        for (const {0: mark, index} of run.text.slice(0, wordsIn(run)).matchAll(wrong)) {
-          left += run.text.slice(from, index)
-          const next = !use ? straighten(mark) : script && /\(CONT$/i.test(left) ? mark :
-            curl(mark, left.slice(-2000), all.slice(at + index + 1, at + index + 21), use)
-          if (next !== mark) found.push({start:start + run.from + index, end:start + run.from + index + 1, replacement:next})
-          left += next
-          from = index + 1
-        }
-        left += run.text.slice(from)
-        at += run.text.length
-      }
-    }
+    if (wrong.test(line)) for (const mark of unevenInLine(line, (context ??= lineBlocks(lines, definitions, script))[i], use, script))
+      found.push({...mark, start:start + mark.start, end:start + mark.end})
     start += line.length + 1
   }
   return found
+}
+export function putQuotes(text: string, found: readonly Uneven[]) {
+  let out = '', at = 0
+  for (const {start, end, replacement} of found) { out += text.slice(at, start) + replacement; at = end }
+  return out + text.slice(at)
 }
 
 const speechWords = (phrase: string) => phrase.replace(/\r\n?/g, '\n').replace(/^[ \t]+|[ \t]+$/g, '')
@@ -631,8 +672,7 @@ export function speechEdit(text: string, start: number, end: number, phrase: str
   const attachedRight = wordConnector.test(right.charAt(0)) && inWord(visible(clip(last, 0, b)), right.slice(1))
   const before = attachedLeft ? '' : spaceBetween(left, words)
   const after = attachedRight ? '' : spaceBetween(words, right)
-  if (quoteStyle() === 'straight') words = straighten(words)
-  else if (quoteStyle() === 'curly' && /["']/.test(words)) words = curlText(words, left + before, after + right, marksFor([text.slice(Math.max(0, start - 3000), end + 1000)]))
+  words = ownQuotes(words, left + before, after + right, () => marksFor([text.slice(Math.max(0, start - 3000), end + 1000)]))
   const tail = style?.tail ?? '', insert = before + words + after
   const edit = editMarkdown(text, start - tail.length, end, tail + insert, style?.styles,
     definitions, {phrase:true, separator:after.length})
@@ -1475,7 +1515,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   let beside: Pending | undefined
   let own = false, disposed = false
   let past: Snapshot[] = [], future: Snapshot[] = [], lastKind = '', lastTime = 0, lastCaret = -1
-  let before: Snapshot = {text: '', start: 0, end: 0}, replaced = false
+  let before: Snapshot = {text: '', start: 0, end: 0}, linesBefore = lines, contextBefore = context, replaced = false
+  let evened: EditSelection['quotes'], spared: Spared | undefined, steady = false
   let pendingSelection: EditSelection | undefined, selectionBeforeInput: EditSelection | undefined
   let pending: Pending | null = null, kept: Kept | undefined, composedStyle: Delimiter[] | undefined
   // The last quote typed, and the straight one Undo brings back.
@@ -1757,6 +1798,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   function snapshot(selection = readSelection() || saved) {
     committed = undefined
     before = {text: value(), ...selection}
+    linesBefore = lines
+    contextBefore = context
     if (pending?.at === selection.start && pending.at === selection.end) before.pending = pending
   }
   // Consecutive keystrokes without a pause or caret move form one undo
@@ -1791,6 +1834,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     remember(type === 'deleteByCut' ? type : merge)
     if (next.text !== value()) setText(next.text)
     select(next.start, next.end)
+    evenOut(type, selection)
     lastCaret = saved.end
     offerStraight()
     // A drop or dictation can target a different range from the caret.
@@ -1807,7 +1851,96 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     quote = {at, key, mark}
     if (mark === key) return
     const caret = at + key.length
-    past.push({text:all.slice(0, at) + key + all.slice(end), start:caret, end:caret, quote:true})
+    past.push({text:all.slice(0, at) + key + all.slice(end), start:caret, end:caret, quote:true, evened:true})
+  }
+  // Marks that stay as they are, because they were undone or belong to a number,
+  // keep their place in the text while it changes around them.
+  function sparedIn(all: string) {
+    if (!spared) return []
+    if (spared.text !== all) {
+      const old = spared.text, {head, tail} = sameEnds(old, all), end = old.length - tail, by = all.length - old.length
+      const at = spared.at.flatMap(n => n < head ? [n] : n >= end ? [n + by] : [])
+      spared = at.length ? {text:all, at} : undefined
+    }
+    return spared?.at ?? []
+  }
+  function spareUndone(from: string) {
+    const all = value(), kept = sparedIn(all), kind = quoteKind(all)
+    if (!kind) return
+    const {head, tail} = sameEnds(from, all), end = all.length - tail, use = kind === 'curly' ? marksAt(head) : undefined
+    const at = [...kept]
+    for (let i = lineIndex(head), start = lineStart(i); i < lines.length && start < end; start += (lines[i++]?.length ?? 0) + 1)
+      for (const mark of unevenInLine(lines[i] ?? '', context[i], use, script))
+        if (start + mark.start >= head && start + mark.start < end) at.push(start + mark.start)
+    if (at.length) spared = {text:all, at:[...new Set(at)]}
+  }
+  // A paragraph the writer changes gets one kind of quotes throughout, in the
+  // same undo step. Every other paragraph stays as it is, so nothing is saved
+  // or synced that nobody worked on.
+  function evenOut(type: string, selection?: EditSelection) {
+    evened = undefined
+    const kept = sparedIn(value())
+    if (steady || !/^(?:insert|delete)/.test(type) || type === 'insertLink' || selection?.restore ||
+      type === 'insertReplacementText' && (!selection || selection.internal)) return
+    const old = linesBefore
+    let head = 0, tail = 0
+    while (head < old.length && head < lines.length && old[head] === lines[head]) head++
+    while (tail < old.length - head && tail < lines.length - head && old.at(-1 - tail) === lines.at(-1 - tail)) tail++
+    const changed = lines.slice(head, lines.length - tail)
+    if (!changed.some(line => /["'“”‘’]/.test(line))) return
+    const all = value(), kind = quoteKind(all)
+    if (!kind) return
+    let start = lineStart(head)
+    const use = kind === 'curly' ? marksAt(start) : undefined, matches: Uneven[] = [], from = start
+    const was = old.slice(head, old.length - tail), wasText = was.join('\n'), nowText = changed.join('\n')
+    const ends = sameEnds(wasText, nowText), end = wasText.length - ends.tail, by = nowText.length - wasText.length
+    // Where a mark that was there before is now, unless the edit took it.
+    const place = (at: number) => at < ends.head ? at : at >= end ? at + by : -1
+    // Halfway through a word in front of a quotation, its first mark would look
+    // like the last one. So go by how each mark stood before this edit.
+    const known = new Map<number, string>(), stay = new Set(kept)
+    if (use) {
+      let at = 0
+      for (const [i, line] of was.entries()) {
+        unevenInLine(line, contextBefore[head + i], use, script, false, undefined, (n, mark) => {
+          if (place(at + n) >= 0) known.set(place(at + n), mark)
+        })
+        at += line.length + 1
+      }
+    }
+    for (const [i, line] of changed.entries()) {
+      const here = start - from
+      for (const mark of unevenInLine(line, context[head + i], use, script, true,
+        at => stay.has(start + at) ? line[at] : known.get(here + at), (at, mark) => { if (mark === line[at]) stay.add(start + at) }))
+        if (!stay.has(start + mark.start)) matches.push({...mark, start:start + mark.start, end:start + mark.end})
+      start += line.length + 1
+    }
+    // A link whose bracket is gone for a moment looks like words. Its marks
+    // stay, or it would be no link once the bracket is back.
+    if (matches.length) {
+      let at = 0
+      for (const [i, line] of was.entries()) {
+        for (const n of syntaxQuotes(line, contextBefore[head + i])) {
+          const now = from + place(at + n), found = place(at + n) < 0 ? -1 : matches.findIndex(m => m.start === now)
+          if (found >= 0) { matches.splice(found, 1); stay.add(now) }
+        }
+        at += line.length + 1
+      }
+    }
+    if (stay.size) spared = {text:all, at:[...stay]}
+    if (!matches.length) return
+    const moved = (at: number) => matches.reduce((n, m) => m.end <= at ? n + m.replacement.length - 1 : n, at)
+    // The mark just typed can be one of them.
+    const typed = straight && matches.find(m => m.end === saved.end)
+    if (straight && typed && straight.mark === all.slice(typed.start, typed.end)) straight.mark = typed.replacement
+    const text = putQuotes(all, matches), last = past.at(-1)
+    if (spared) spared = {text, at:spared.at.map(moved)}
+    if (last) last.evened = true
+    evened = {text:all, matches}
+    const caret = {start:moved(saved.start), end:moved(saved.end)}
+    setText(text)
+    select(caret.start, caret.end)
+    lastCaret = saved.end
   }
   function marksAt(at: number) {
     const nearby = value().slice(Math.max(0, at - 3000), at + 1000)
@@ -1820,6 +1953,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const i = lineIndex(start), from = lineStart(i), line = lines[i] ?? ''
     const around = aroundQuote(line, start - from, Math.min(line.length, end - from), text, context[i], script)
     if (!around) return
+    if (program.test(text)) return
     const marks = marksAt(start)
     if (!text.includes('\n')) return curlText(text, around.left, around.right, marks)
     // Several lines can bring syntax of their own.
@@ -1831,8 +1965,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Put an apostrophe right once the letters after it have shown what it is.
   function settleQuote(at: number, next: string) {
     const last = quote
-    if (last?.key !== "'" || quoteStyle() !== 'curly') return false
     quote = undefined
+    if (last?.key !== "'" || quoteStyle() !== 'curly') return false
     const all = value(), i = lineIndex(last.at), from = lineStart(i), row = lines[i] ?? '', a = last.at - from, b = a + last.mark.length
     if (at < from + b || at > from + row.length || row.slice(a, b) !== last.mark) return false
     const since = row.slice(b, at - from) + next
@@ -1988,6 +2122,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   function restore(state: Snapshot, inputType: 'historyUndo' | 'historyRedo') {
     snapshot()
     before.replacement = state.replacement
+    before.evened = state.evened
     if (state.cut) {
       if (inputType === 'historyRedo') {
         redoCut(state.cut)
@@ -1998,6 +2133,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     else past.push(before)
     setText(state.text)
     select(state.start, state.end)
+    if (inputType === 'historyUndo' && state.evened) spareUndone(before.text)
     pending = state.pending ?? null
     // Undo/redo of Find is the same structural edit in the opposite direction.
     announce(inputType, undefined, {start:before.start, end:before.end, restore:state, internal:state.replacement})
@@ -2262,6 +2398,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Capture, so the text is current before the page's own input listeners run.
   el.addEventListener('input', ev => {
     selectionBeforeInput = pendingSelection ? {...pendingSelection, capture:before} : saved
+    if (own && evened) selectionBeforeInput = {...selectionBeforeInput, quotes:evened}
+    evened = undefined
     pendingSelection = undefined
     // A final speech result can still arrive while typing is locked.
     if (own) return
@@ -2285,6 +2423,9 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     }
     remember(typed.test(ev.inputType) ? 'type' : ev.inputType?.startsWith('delete') ? ev.inputType : '')
     const outer = sync(ev.inputType === 'insertText' && !!ev.data && !ev.data.includes('\n'))
+    evenOut(ev.inputType ?? '', selectionBeforeInput)
+    if (evened) selectionBeforeInput = {...selectionBeforeInput, quotes:evened}
+    evened = undefined
     pending = null
     if (outer && saved.start === saved.end) {
       const {first, a} = section(value(), saved.end, saved.end, definitions)
@@ -2337,6 +2478,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       } else {
         pending = null
         remember('')
+        evenOut('insertCompositionText')
         announce('insertCompositionText', ev.data, {start, end})
       }
       committed = ev.data
@@ -2671,7 +2813,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     correct(start: number, end: number, text: string) {
       const original = value()
       if (disposed || !canEdit() || value() !== original) return
-      replace(start, end, quoteStyle() === 'straight' ? straighten(text) : curled(start, end, text) ?? text, 'insertReplacementText')
+      replace(start, end, curled(start, end, text) ?? text, 'insertReplacementText')
     },
     // What was chosen from the list after an @ takes the place of what was typed.
     choose(start: number, end: number, text: string) {
@@ -2708,15 +2850,21 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       const edit = speechEdit(value(), start, end, phrase, definitions, style)
       if (!edit.words) return start
       apply({text:edit.text, start:edit.caret, end:edit.caret}, 'insertFromDictation', '', edit.insert, {start, end})
-      if (style && edit.words.endsWith('\n')) pending = {at:edit.caret, styles:style.styles}
-      return edit.caret
+      if (style && edit.words.endsWith('\n')) pending = {at:saved.end, styles:style.styles}
+      return saved.end
     },
-    history: () => ({text: value(), past, future}),
+    history: () => ({text: value(), past, future, spared}),
     // Undo continues when the writer comes back to a chapter.
     resume(history: History) {
       if (history.text !== value()) return
       past = history.past
       future = history.future
+      spared = history.spared
+    },
+    // Changes that only add or remove a marker leave the words as they are.
+    steadily(change: () => void) {
+      steady = true
+      try { change() } finally { steady = false }
     },
     dispose() {
       disposed = true
@@ -2737,6 +2885,8 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
         // Some system tools edit without announcing it first. The first
         // undo must still return to this text, never to a blank page.
         before = {text: value(), start: 0, end: 0}
+        linesBefore = lines
+        contextBefore = context
         pending = null
         pendingSelection = selectionBeforeInput = undefined
         saved = {start: 0, end: 0}

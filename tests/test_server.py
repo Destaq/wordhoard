@@ -71,6 +71,17 @@ class StartupTest(unittest.TestCase):
             self.assertFalse((backups / "2001-01-01.json").exists())
             self.assertEqual(len(list(backups.iterdir())), 15)
 
+    def test_the_start_never_waits_for_this_computers_name(self):
+        with tempfile.TemporaryDirectory() as root, \
+                patch("socket.getfqdn", side_effect=AssertionError("looked up a name")):
+            try:
+                httpd = server.LocalServer(0, Path(root) / "notes")
+            except PermissionError:
+                self.skipTest("this sandbox forbids bind()")
+            with httpd:
+                self.assertEqual(httpd.server_address, ("127.0.0.1", httpd.server_port))
+                self.assertGreater(httpd.server_port, 0)
+
     def test_server_checks_its_own_asset_directory(self):
         with tempfile.TemporaryDirectory() as root, patch.object(server.LocalServer, "server_bind"), \
                 patch.object(server.LocalServer, "server_activate"):

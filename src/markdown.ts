@@ -238,6 +238,12 @@ class ManuscriptTokenizer extends Tokenizer {
     if (former || !spoken(src)) return super.def(src)
   }
 
+  // A straight quote after a bare address isn't part of it. Neither is a curly one.
+  override url(src: string) {
+    const link = super.url(src), end = former || !link ? -1 : link.raw.search(/[“”„«»]|[‘’‚](?![\p{L}\p{N}])/u)
+    return end < 0 ? link : super.url(src.slice(0, end))
+  }
+
   // Indented code cannot interrupt a paragraph. An ornament can end it
   // (including a lazy quote), but after a blank line it's genuine code.
   override code(src: string) {

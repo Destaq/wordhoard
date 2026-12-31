@@ -79,7 +79,7 @@ final class HostTests: PageTestCase {
             try await wait(for: "the sheet to close") { root.presentedViewController == nil }
             try await Task.sleep(for: .milliseconds(300))
             let line = try await call(web, "return document.querySelector('#last-backup').textContent")
-            XCTAssertEqual(line.hasPrefix("No backup exported yet."), !saved, line)
+            XCTAssertEqual(line.contains("Last full backup: "), saved, line)
         }
         TemporaryCopies.remove()
     }

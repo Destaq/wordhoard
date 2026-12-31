@@ -153,29 +153,35 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
         download.delegate = downloads
     }
 
+    // What the page's own script returns. WebKit has a Swift version of this call.
+    // Below iOS 18.4 it is in another library, which the simulators of 18.4 and
+    // 18.5 can't find, so an app with it in doesn't even open there.
+    func answer(_ script: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
+        try await __callAsyncJavaScript(script, arguments: arguments, inFrame: nil, in: .page)
+    }
+
     // The page reads these as "wordhoard-native" events.
     func send(_ detail: [String: String]) {
-        callAsyncJavaScript("window.dispatchEvent(new CustomEvent('wordhoard-native', {detail}))",
-                            arguments: ["detail": detail], in: nil, in: .page, completionHandler: nil)
+        __callAsyncJavaScript("window.dispatchEvent(new CustomEvent('wordhoard-native', {detail}))",
+                              arguments: ["detail": detail], inFrame: nil, in: .page)
     }
 
     // One of the names in src/commands.ts.
     func run(_ command: String) {
-        callAsyncJavaScript("window.wordhoard?.command?.(name)", arguments: ["name": command], in: nil, in: .page, completionHandler: nil)
+        __callAsyncJavaScript("window.wordhoard?.command?.(name)", arguments: ["name": command], inFrame: nil, in: .page)
     }
 
     // Lets the page combine what came from other devices. One try: "busy" if it
     // has to finish something first, and nil without a page.
     func merge() async -> String? {
         guard isReady else { return nil }
-        return try? await callAsyncJavaScript("return await window.wordhoard?.merge?.() ?? null", arguments: [:], in: nil, contentWorld: .page) as? String
+        return try? await answer("return await window.wordhoard?.merge?.() ?? null") as? String
     }
 
     // Saves what has been typed. False if the page couldn't confirm it. By then
     // whatever isn't in the journal is in a recovery file.
     func flush() async -> Bool {
-        let saved = try? await callAsyncJavaScript("return await window.wordhoard?.flush() === true",
-                                                   arguments: [:], in: nil, contentWorld: .page)
+        let saved = try? await answer("return await window.wordhoard?.flush() === true")
         await files.settled()
         return saved as? Bool == true
     }

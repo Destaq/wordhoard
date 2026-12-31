@@ -71,8 +71,8 @@ final class SpellingTests: XCTestCase {
     private func find(_ title: String) -> Bool {
         for _ in 0..<4 {
             if item(title).waitForExistence(timeout: 2) { return true }
-            let more = app.buttons.matching(NSPredicate(format: "label == 'Next Page'")).firstMatch
-            guard more.exists else { return false }
+            let more = app.buttons.matching(NSPredicate(format: "label IN {'Next Page', 'Forward'}")).firstMatch
+            guard more.waitForExistence(timeout: 5) else { continue }
             more.tap()
         }
         return false
@@ -127,9 +127,9 @@ final class SpellingTests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(page.waitForExistence(timeout: 60))
-        sleep(2)
-        // Without the keyboard the page is lower, under its header. A badge below
-        // the line can bring red confetti.
+        // Without the keyboard the page is lower, under its header. A badge comes
+        // with confetti, and some of it is red.
+        sleep(8)
         func top() -> CGRect { CGRect(x: 0, y: page.frame.minY, width: app.frame.width, height: text.height) }
         XCTAssertEqual(try red("spelling-8-again", top()), 0)
         name.tap()
@@ -142,5 +142,73 @@ final class SpellingTests: XCTestCase {
         the.tap()
         sleep(1)
         XCTAssertGreaterThan(try red("spelling-9-forgotten", top()), 0)
+    }
+
+    // Whatever is on the keys now, letters or numbers.
+    private func press(_ keys: String...) {
+        for key in keys {
+            let it = app.keyboards.keys[key]
+            for _ in 0..<2 where !it.waitForExistence(timeout: 2) { app.keyboards.keys["more"].firstMatch.tap() }
+            XCTAssertTrue(it.exists, "No key \(key): \(app.keyboards.firstMatch.debugDescription)")
+            it.tap()
+        }
+    }
+    // As someone who has just installed the app and changed nothing. Spell check is
+    // off then, and iOS gives the quotes straight.
+    func testQuotesOnTheFirstDay() throws {
+        app.launch()
+        XCTAssertTrue(page.waitForExistence(timeout: 60))
+        sleep(2)
+        _ = picture("quotes-1-first-launch")
+        XCTAssertFalse(app.webViews.staticTexts["Write on all your devices"].exists, "Nothing to sync yet")
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.keys.firstMatch.waitForExistence(timeout: 20))
+        sleep(1)
+        press("\"", "N", "o", "\"", "space", "i", "t", "'", "s", "space", "\"", "m", "e", "\"", "space")
+        sleep(1)
+        _ = picture("quotes-2-typed")
+        let line = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'me'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(line.label.trimmingCharacters(in: .whitespacesAndNewlines), "“No” it’s “me”")
+    }
+
+    // A day too long for the screen, opened the next time at its end.
+    func testHeaderOnALongDay() throws {
+        app.launch()
+        XCTAssertTrue(page.waitForExistence(timeout: 60))
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.keys.firstMatch.waitForExistence(timeout: 20))
+        sleep(1)
+        app.typeText((1...40).map { "Line \($0)" }.joined(separator: "\n"))
+        sleep(4)
+        app.terminate()
+        app.launch()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 60))
+        sleep(3)
+        _ = picture("header-1-opened")
+        XCTAssertTrue(app.webViews.staticTexts["Line 40"].firstMatch.isHittable, "It opens at the end")
+        XCTAssertTrue(settings.isHittable, "The header is in view at the end of a long day")
+        func drag(from: CGFloat, to: CGFloat) {
+            let place = { (y: CGFloat) in self.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)) }
+            place(from).press(forDuration: 0.05, thenDragTo: place(to))
+            sleep(2)
+        }
+        drag(from: 0.4, to: 0.8)
+        XCTAssertTrue(settings.isHittable)
+        drag(from: 0.7, to: 0.55)
+        _ = picture("header-2-reading-on")
+        XCTAssertFalse(settings.isHittable, "Reading on puts the header away")
+        drag(from: 0.4, to: 0.5)
+        _ = picture("header-3-pulled")
+        XCTAssertTrue(settings.isHittable, "A short pull brings it back")
+        app.webViews.buttons["Writing options"].firstMatch.tap()
+        sleep(1)
+        _ = picture("header-4-options")
+        XCTAssertTrue(app.webViews.buttons["Find in entry"].firstMatch.exists)
+        app.webViews.buttons["Close"].firstMatch.tap()
+        settings.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Daily word goal"].firstMatch.waitForExistence(timeout: 10))
+        _ = picture("header-5-settings")
     }
 }

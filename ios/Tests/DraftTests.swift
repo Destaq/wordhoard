@@ -16,8 +16,7 @@ final class DraftTests: PageTestCase {
             """)
     }
     private func type(_ web: WebHost, _ text: String) async throws {
-        let value = try await web.callAsyncJavaScript("const ed = document.querySelector('#editor'); ed.insertText(text); return ed.value",
-                                                      arguments: ["text": text], in: nil, contentWorld: .page)
+        let value = try await web.answer("const ed = document.querySelector('#editor'); ed.insertText(text); return ed.value", ["text": text])
         XCTAssertEqual((value as? String)?.hasSuffix(text), true)
     }
     private func draftTexts() async -> [String] {

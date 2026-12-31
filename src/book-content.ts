@@ -1,4 +1,5 @@
 import { bookLanguage, typeset } from './language.ts'
+import { printedQuotes } from './own-quotes.ts'
 import { chapterName, chapterTexts, type Manuscript } from './manuscript.ts'
 import { breakMark, headingTitle, markdown, renderChapters } from './markdown.ts'
 import { chapterMarkdown } from './references.ts'
@@ -170,7 +171,8 @@ function polish(blocks: Block[], language: string) {
 
 const inline = (html: string) => readBlocks(element(html), true).flatMap(b => b.kind === 'text' ? b.spans : [])
 
-export function readBook(project: Manuscript, only?: number, locale?: string): Book {
+export function readBook(manuscript: Manuscript, only?: number, locale?: string): Book {
+  const project = printedQuotes(manuscript, 'curly')
   const bodies = project.chapters.map(c => c.text), language = bookLanguage(bodies, locale)
   const cover = '# ' + headingTitle(project.title), chapter = only === undefined ? undefined : project.chapters[only]
   if (only !== undefined && !chapter) throw Error('This chapter is missing.')
@@ -216,7 +218,9 @@ function formatted(text: string, source = text): Span[] {
 }
 
 // A journal has a chapter for each month and a heading for each day.
-export function readJournal(title: string, days: readonly {month: string, heading: string, text: string}[], locale?: string): Book {
+export function readJournal(title: string, pages: readonly {month: string, heading: string, text: string}[], locale?: string): Book {
+  const printed = printedQuotes({title, kind:'story', chapters:pages.map(({heading, text}) => ({title:heading, text}))}, 'curly').chapters
+  const days = pages.map((day, i) => ({...day, heading:printed[i]?.title ?? day.heading, text:printed[i]?.text ?? day.text}))
   const language = bookLanguage(days.map(d => d.text), locale), chapters: BookChapter[] = [], notes: Span[][] = []
   for (const day of days) {
     let month = chapters.at(-1)
@@ -228,15 +232,19 @@ export function readJournal(title: string, days: readonly {month: string, headin
       renumber([block], before)
       month.blocks.push(block)
     }
-    for (const html of own) notes.push(inline(html))
+    for (const html of own) {
+      const spans = inline(html)
+      polish([{kind:'text', spans}], language)
+      notes.push(spans)
+    }
   }
   return {title, cover:[{text:title}], kind:'journal', language, chapters, notes}
 }
 
 // One day on its own, with the date above its title.
 export function readEntry(date: string, title: string, text: string, locale?: string): Book {
-  const {language, chapters, notes} = readJournal(date, [{month:date, heading:'', text}], locale), name = typeset([title], language)[0]!
-  const blocks = chapters[0]!.blocks.slice(1)
+  const {language, chapters, notes} = readJournal(date, [{month:date, heading:title, text}], locale), [heading, ...blocks] = chapters[0]!.blocks
+  const name = heading?.kind === 'heading' ? plain(heading.spans) : ''
   return {title:date + (name ? ' · ' + name : ''), cover:[], source:date, kind:'journal', language, chapters:[{title:[{text:name || date}], blocks}], notes}
 }
 

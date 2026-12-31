@@ -106,11 +106,46 @@ test('writing on an iPhone', async t => {
     assert.ok(document.activeElement !== editor())
     still(media)
   })
+  await t.test('after a turn the page brings the caret back, also if iOS moves it late', () => {
+    const ed = editor(), old = {scrollBy, setTimeout, clearTimeout}, width = window.innerWidth
+    const set = (name: keyof typeof old, value: unknown) => Object.defineProperty(globalThis, name, {value, configurable:true})
+    let hidden = 0, moves = 0, last = 0
+    const waiting = new Map<number, [() => void, number]>()
+    set('scrollBy', () => { moves++; hidden = -300 })
+    set('setTimeout', (run: () => void, ms: number) => { waiting.set(++last, [run, ms]); return last })
+    set('clearTimeout', (id: number) => { waiting.delete(id) })
+    Object.defineProperty(ed, 'caretRect', {value: () => new window.DOMRect(0, window.innerHeight + hidden, 1, 20), configurable:true})
+    // How often the page moved, with the caret under the keyboard again.
+    const after = (ms: number) => {
+      moves = 0
+      hidden = 100
+      const [id, timer] = [...waiting].find(([, timer]) => timer[1] === ms) ?? []
+      waiting.delete(id ?? 0)
+      timer?.[0]()
+      return moves
+    }
+    const turn = (to: number) => {
+      Object.defineProperty(window, 'innerWidth', {value: to, configurable:true})
+      window.dispatchEvent(new Event('resize'))
+    }
+    ed.focus()
+    turn(width + 200)
+    assert.deepEqual([after(400), after(1000)], [1, 1])
+    // The writer's own scrolling is left alone.
+    turn(width)
+    assert.equal(after(400), 1)
+    ed.dispatchEvent(new window.Event('pointerdown', {bubbles:true}))
+    assert.equal(after(1000), 0)
+    Reflect.deleteProperty(ed, 'caretRect')
+    for (const name of ['scrollBy', 'setTimeout', 'clearTimeout'] as const) set(name, old[name])
+    blur()
+  })
   await t.test('one line stands in for the row of days', async () => {
     assert.equal(!!document.querySelector('.days'), false)
     const month = new Intl.DateTimeFormat('en-US', {month:'long'}).format(new Date(today + 'T12:00'))
-    const day = +today.slice(8)
-    assert.equal(get('.month-nav .month-title').textContent, `${month}, ${sameMonth ? 2 : 1} of ${day} day${day === 1 ? '' : 's'}`)
+    // The line below counts the days, so this one doesn't count them again.
+    assert.equal(get('.month-nav .month-title').textContent, month)
+    assert.match(get('#writing-days').textContent ?? '', new RegExp(`${sameMonth ? '2 days' : '1 day'} this month`))
     await click('.month-nav .month-title')
     assert.ok(get('#modal').hasAttribute('open'))
     await click('[data-action=close]')
@@ -417,10 +452,8 @@ test('writing on an iPhone', async t => {
     assert.equal(await window.wordhoard?.flush(), true)
     await click('[data-go=today]')
   })
-  await t.test('the backup date and advice live in Settings', async () => {
+  await t.test('autocorrect is off until someone turns it on in Settings', async () => {
     await click('[data-go=settings]')
-    assert.match(get('#last-backup').textContent ?? '', /^No backup exported yet\./)
-    assert.equal(!!document.querySelector('#backup-due'), false)
     const setting = get<HTMLInputElement>('[data-opt=autocorrect]')
     // Off until the device test (gate G1) shows it is safe.
     assert.equal(setting.checked, false)

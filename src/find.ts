@@ -10,8 +10,7 @@ import { clearMatch, markMatches, readerRange } from './highlight.ts'
 import { chapterError } from './transfer.ts'
 import { appleKeyboard } from './shortcuts.ts'
 import { context } from './search-all.ts'
-import { curlText, marksFor, quoteStyle } from './quotes.ts'
-import { findMatches, manuscriptChanges, quoteChanges, replacementEdit, type ChapterChanges, type FindOptions, type Match } from './find-text.ts'
+import { findMatches, manuscriptChanges, replacementEdit, type ChapterChanges, type FindOptions, type Match } from './find-text.ts'
 
 interface Replacement { matches: readonly Match[], replacement?: string }
 export interface Actions {
@@ -27,30 +26,16 @@ type Reveal = (start?: number, end?: number, draft?: ReaderDraft) => void
 export function previewReplacement(project: Project, actions: Actions, query: string, replacement: string, options: FindOptions) {
   const changes = manuscriptChanges(project, query, replacement, options)
   if (!changes.length) return popup('Replace in manuscript', '<p>No changes in this manuscript.</p>')
-  preview('Replace in manuscript', count => plural(count, 'change'), actions, changes, project, undefined, replacement)
+  preview(actions, changes, project, replacement)
 }
 
-// One kind of quotes in the whole manuscript, or in the open journal entry.
-export const quoteCommand = () => quoteStyle() === 'straight' ? 'Change curly quotes to straight' : 'Change straight quotes to curly'
-export function previewQuotes(editor: Editor, project: Project | undefined, actions: Actions) {
-  const title = quoteCommand(), straight = quoteStyle() === 'straight', texts = project?.chapters.map(c => c.text) ?? [editor.value]
-  const changes = quoteChanges(project ?? {chapters:[{id:'', title:'', text:editor.value}]})
-  const [old, other] = straight ? ['curly', 'straight'] : ['straight', 'curly']
-  if (!changes.length) return popup(title, `<p>There are no ${old} quotes or apostrophes to change in this ${project ? 'manuscript' : 'entry'}.</p>`)
-  // Show the marks of the language the text is in.
-  const typed = '"It\'s late"', curly = straight ? '“It’s late”' : curlText(typed, '', '', marksFor(texts)), [from, to] = straight ? [curly, typed] : [typed, curly]
-  preview(title, count => (count === 1 ? '1 quote or apostrophe' : number(count) + ' quotes and apostrophes') + ' will change', actions, changes, project, editor, undefined,
-    `<p>${old === 'curly' ? 'Curly' : 'Straight'} quotes and apostrophes will become ${other}.<br>${escape(from)} → ${escape(to)}</p>`)
-}
-
-function preview(title: string, summary: (count: number) => string, actions: Actions, changes: ChapterChanges[],
-    project?: Project, editor?: Editor, replacement?: string, before = '') {
+function preview(actions: Actions, changes: ChapterChanges[], project: Project, replacement: string) {
   const count = changes.reduce((n, c) => n + c.matches.length, 0)
-  const drafts = project?.chapters.map(({id, text}) => ({id, text})) ?? [], draft = editor?.value
+  const drafts = project.chapters.map(({id, text}) => ({id, text}))
   const size = 50
   let start = 0
-  popup(title, `${before}
-    <p>${summary(count)}${project ? ` in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history` : editor ? '. You can undo this' : ''}.</p>
+  popup('Replace in manuscript', `
+    <p>${plural(count, 'change')} in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history.</p>
     <div class="actions" ${count <= size ? 'hidden' : ''}>
       <button type="button" class="btn" id="changes-prev">Previous</button>
       <span id="changes-count" role="status"></span>
@@ -70,11 +55,11 @@ function preview(title: string, summary: (count: number) => string, actions: Act
       const a = Math.max(0, start - i), b = Math.min(matches.length, end - i)
       i += matches.length
       if (a >= b) continue
-      html += (project ? '<h3>' + escape(actions.chapterName(project, chapter)) + '</h3>' : '') + '<ol start="' + (a + 1) + '">'
+      html += '<h3>' + escape(actions.chapterName(project, chapter)) + '</h3><ol start="' + (a + 1) + '">'
       for (const found of matches.slice(a, b)) {
-        const {before, match, after} = context(visible, found), next = found.replacement ?? replacement
+        const {before, match, after} = context(visible, found)
         html += '<li>' + escape(before) + '<del>' + escape(match) + '</del>' +
-          (next ? ' → <ins>' + escape(next) + '</ins>' : '') + escape(after) + '</li>'
+          (replacement ? ' → <ins>' + escape(replacement) + '</ins>' : '') + escape(after) + '</li>'
       }
       html += '</ol>'
     }
@@ -88,23 +73,14 @@ function preview(title: string, summary: (count: number) => string, actions: Act
   next.onclick = () => { start += size; render(); if (next.disabled) prev.focus() }
   function current() {
     if (!modal.open || !list.isConnected) return false
-    if (project ? (project.chapters.length !== drafts.length ||
-        project.chapters.some((c, i) => c.id !== drafts[i]?.id || c.text !== drafts[i]?.text)) : editor?.value !== draft) {
-      $('#change-status').textContent = 'The ' + (project ? 'manuscript' : 'entry') + ' changed. Close this preview and open a new one.'
+    if (project.chapters.length !== drafts.length || project.chapters.some((c, i) => c.id !== drafts[i]?.id || c.text !== drafts[i]?.text)) {
+      $('#change-status').textContent = 'The manuscript changed. Close this preview and open a new one.'
       return false
     }
     return true
   }
   $('#changes-apply').onclick = () => {
     if (!current()) return
-    const [first] = changes
-    if (!project && editor && first) {
-      return void actions.replace(first.text, editor.selectionStart, current, {matches:first.matches, replacement}).then(() => {
-        if (editor.value !== first.text || !list.isConnected) return
-        modal.close()
-        editor.focus()
-      })
-    }
     const plan = new Map(changes.map(c => [c.chapter.id, {matches:c.matches, replacement}]))
     actions.replaceBook(new Map(changes.map(c => [c.chapter.id, c.text])), current, plan)
   }

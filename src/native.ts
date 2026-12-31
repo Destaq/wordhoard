@@ -1,7 +1,7 @@
 import type { Editor } from './editor.ts'
 import { focusControl, host, journalDevice, lockHelp, lockName, wording } from './host.ts'
 import { dailyCount, done, pad, shift, writingToday } from './journal.ts'
-import { installQuotes, useQuotes } from './quotes.ts'
+import { followKeyboard, installQuotes, useQuotes } from './quotes.ts'
 import { entries, flush, goal, projects } from './store.ts'
 import { isRecord } from './types.ts'
 import { $, icon, modal, tell } from './ui.ts'
@@ -422,6 +422,7 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
     find?: (action: 'find' | 'replace' | 'search-all') => void) {
   installQuotes()
   // An iPhone or iPad keyboard has its own setting for smart quotes.
+  if (host.platform === 'ios') followKeyboard()
   if (!handler) useQuotes({on: true})
   if (!bridge) return
   const app = bridge

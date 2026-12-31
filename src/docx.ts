@@ -6,6 +6,7 @@ import { titleText, wordContent, type Paragraph, type Run, type Table } from './
 import { exportPassage } from './scenes.ts'
 import { bookLanguage, namesFor } from './language.ts'
 import { bare, inline, printedRows, writeFountain } from './script.ts'
+import { printedQuotes } from './own-quotes.ts'
 import { zip } from './zip.ts'
 
 export type { Manuscript }
@@ -282,12 +283,21 @@ export function prepareScript(project: Manuscript, only?: number) {
     fountain: (author?: string) => writeFountain(title, acts, author),
     docx(details: SubmissionDetails) {
       const author = details.byline.trim() || details.legalName.trim()
-      return zipDocx(title, author, styles('Courier New', 240), scriptHeader(), scriptDocument(cover, acts, details, author))
+      // Only the document gets one kind of quotes. Fountain is the text as it is.
+      const {title:name, chapters:printed} = printedQuotes({title:cover, kind:project.kind, chapters})
+      return zipDocx(title, author, styles('Courier New', 240), scriptHeader(),
+        scriptDocument(name, only === undefined ? printed : printed.slice(only, only + 1), details, author))
     },
   }
 }
 
-export function prepareSubmission(project: Manuscript, only?: number) {
+interface Submission {
+  title: string
+  markdownName: string
+  readonly markdown: string
+  docx(details: SubmissionDetails): Uint8Array<ArrayBuffer>
+}
+export function prepareSubmission(project: Manuscript, only?: number, printed = false): Submission {
   // Snapshot the writing when the menu opens. A novel only needs rendering
   // once the writer has chosen a format and completed the contact form.
   const source = {title:project.title, kind:project.kind, chapters:project.chapters.map(({title, text}) => ({title, text:text.replaceAll('\0', '')}))}
@@ -308,6 +318,8 @@ export function prepareSubmission(project: Manuscript, only?: number) {
       return only === undefined ? manuscript(source) : exportPassage(chapterMarkdown(bodies, only))
     },
     docx(details: SubmissionDetails) {
+      // Only the document gets one kind of quotes. The Markdown is the text as it is.
+      if (!printed) return prepareSubmission(printedQuotes(source), only, true).docx(details)
       // Re-parsing Word runs would count list labels and endnotes, and
       // interpret literal code twice. Count the original chapter bodies.
       const refs = definitions ?? bookDefinitions(bodies)
@@ -329,7 +341,9 @@ export function manuscriptDocx(work: Manuscript, details: SubmissionDetails) {
 
 // A journal entry is an ordinary document. It has none of the contact details,
 // headers and double spacing of a manuscript.
-export function entryDocx({title, date, text}: {title: string, date: string, text: string}, paper: SubmissionDetails['paper']) {
+export function entryDocx({date, ...own}: {title: string, date: string, text: string}, paper: SubmissionDetails['paper']) {
+  const printed = printedQuotes({title:own.title, kind:'story', chapters:[{title:'', text:own.text}]})
+  const title = printed.title, text = printed.chapters[0]?.text ?? ''
   const {width, height} = paperSizes[paper], {chapters:[entry], notes} = wordContent(text.replaceAll('\0', ''))
   const after = '<w:spacing w:after="160"/>', heading = (runs: Run[], level: 1 | 2) =>
     prose(runs, `<w:pStyle w:val="Heading${level}"/>${keep}${after}`)

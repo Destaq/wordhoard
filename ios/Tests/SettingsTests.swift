@@ -161,6 +161,12 @@ final class SettingsTests: PageTestCase {
     }
 
     func testAlertsAndConfirms() async throws {
+        // Xcode 26 describes the method for confirms differently, so an app built
+        // with it never hears of one. Xcode 27 can't run iOS 18, so tests there
+        // are built with 26.
+        #if compiler(<6.4)
+        throw XCTSkip("The app answers confirms only if Xcode 27 or later built it.")
+        #else
         let (web, _) = try await openPage()
         let root = try controller
         func press(_ name: String) async throws {
@@ -180,6 +186,7 @@ final class SettingsTests: PageTestCase {
             let value = try await answer.value
             XCTAssertEqual(value, expected)
         }
+        #endif
     }
 
     // Copies of the writing don't pile up, and none goes while it may be read.

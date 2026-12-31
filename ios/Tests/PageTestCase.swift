@@ -142,7 +142,7 @@ class PageTestCase: XCTestCase {
     }
 
     func call(_ web: WebHost, _ script: String) async throws -> String {
-        let value = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        let value = try await web.answer(script)
         return try XCTUnwrap(value as? String, "\(String(describing: value))")
     }
 

@@ -66,6 +66,26 @@ test('example D: a sentence added at the end meets a changed beginning', () => {
   // A short line proves nothing.
   assert.equal(mergeText(typed('Dark.'), typed('So dark.'), typed('Dark. Cold.')).text, 'So dark.\nDark. Cold.')
 })
+test('quotes changed on one device don’t keep a paragraph from being merged', () => {
+  const straight = `"Go," he said, and Anna's boat left the quay.`, curly = '“Go,” he said, and Anna’s boat left the quay.', old = typed(straight)
+  const on = (doc: Doc, text: string): Doc => {
+    // The same letters, so the same addresses.
+    const extra = text.length - doc.text.length
+    return extra ? {text, origins:[[0, doc.text.length, 'typed', today], [doc.text.length, text.length, 'typed', today]], ids:{0:doc.ids![0]!, 1:[`a0000000-0000-4000-8000-${String(++made).padStart(12, '0')}`, 0]}} : {...doc, text}
+  }
+  const front = typed('Early on. ' + straight), end = on(old, curly + ' It rained.')
+  for (const [cloud, here, text] of [
+    [front, end, 'Early on. ' + curly + ' It rained.'], [end, front, 'Early on. ' + curly + ' It rained.'],
+    [on(old, curly), on(old, straight + ' It rained.'), curly + ' It rained.'], [on(old, straight + ' It rained.'), on(old, curly), curly + ' It rained.'],
+    [on(old, curly + ' It rained.'), on(old, straight + ' It rained.'), curly + ' It rained.'], [on(old, straight + ' It rained.'), on(old, curly + ' It rained.'), curly + ' It rained.'],
+    [on(old, curly + ' It'), on(old, straight + ' It rained.'), curly + ' It rained.'],
+  ] as const) {
+    const doc = mergeText(old, cloud, here)
+    assert.equal(doc.text, text)
+    assert.deepEqual(doc.made, [])
+    covered(doc)
+  }
+})
 test('a line that took over a word from the line above keeps its count on both devices', () => {
   // "Mac 0." became "Mac 1.\nMac 0." by typing "1.\nMac " after the first word.
   const [a, b, c] = [uuid(901), uuid(902), uuid(903)], run = (from: number, to: number) => [from, to, 'typed', today] as [number, number, 'typed', string]

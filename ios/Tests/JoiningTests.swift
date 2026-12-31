@@ -166,7 +166,7 @@ final class JoiningTests: PageTestCase {
         try await see(web, "#sync", "turn on Sync with iCloud in its Settings. Use the same Apple Account on both")
         try await picture(web, "6-empty-settings")
         try await tap(web, "[data-go=write]")
-        try await see(web, "#sync-line", "Turn on sync on your Mac too")
+        try await see(web, "#sync-line", "If you write on a Mac too, turn on sync there as well.")
         try await picture(web, "7-empty-page")
         XCTAssertFalse(writing.names().contains { $0.hasPrefix("day.") || $0.hasPrefix("book.") })
 
@@ -180,6 +180,52 @@ final class JoiningTests: PageTestCase {
         let cards = try await text(web, ".sync-card")
         XCTAssertFalse(cards.contains("Nothing from another device"), cards)
         try await picture(web, "8-arrived")
+    }
+
+    /// A page from yesterday, written before the app is opened.
+    private func wroteYesterday() throws {
+        let service = try WebService(home: folder.appending(component: "Wordhoard"), publicRoot: WebService.assets(), syncs: true)
+        XCTAssertEqual(try service.journal.save(day(1), ["text": trying, "revision": 0, "pageWords": 4, "peakWords": 4]).0, 200)
+    }
+    private func isOpen(_ web: WebHost) async throws -> String { try await call(web, "return String(!!document.querySelector('dialog[open]'))") }
+
+    // On the first day there is hardly anything to sync, so the app doesn't even ask
+    // who is signed in.
+    func testTheFirstDayHasNoOfferOfSync() async throws {
+        let web = try await open("Writing")
+        try controller.returned()
+        try await Task.sleep(for: .seconds(2))
+        let shown = try await isOpen(web)
+        XCTAssertEqual(shown, "false")
+        XCTAssertEqual(Set(writing.asked.map { "\($0)" }), [])
+    }
+
+    // Later, until the tap, it only asks if someone is signed in.
+    func testAWriterIsOfferedSyncOnce() async throws {
+        try wroteYesterday()
+        let web = try await open("Writing")
+        try await see(web, "dialog[open]", "Write on all your devices")
+        try await picture(web, "0-offer")
+        try controller.returned()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(Set(writing.asked.map { "\($0)" }), ["status"])
+        XCTAssertEqual(writing.names(), [])
+        try await tap(web, "dialog[open] [data-action=sync-enable]")
+        try await wait(for: "yesterday's page in iCloud") { writing.names().contains("day." + day(1)) }
+        try await wait(for: "the end of the question") { try await isOpen(web) == "false" }
+        try await settings(web)
+        try await see(web, ".sync-status", "Up to date with iCloud")
+    }
+
+    func testNobodyIsOfferedSyncWhileSignedOut() async throws {
+        writing.status = .noAccount
+        try wroteYesterday()
+        let web = try await open("Writing")
+        try await wait(for: "the question") { !writing.asked.isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        let shown = try await isOpen(web)
+        XCTAssertEqual(shown, "false")
+        XCTAssertEqual(Set(writing.asked.map { "\($0)" }), ["status"])
     }
 
     private func entries() throws -> [String] {

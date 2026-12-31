@@ -3,16 +3,18 @@ import { isRecord,projectLook } from './types.ts';
 import type { Chapter, DatedChapter, EditSelection, EntriesResponse, Entry, ImportRequest, ImportResponse, Project, ProjectsResponse, Version } from './types.ts';
 import type { Pending,Recovery } from './store.ts';
 import type { Editor, EchoSelection } from './editor.ts';
-import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,dismiss,recovery as recoveryScreen,showRecovery,say,tell,download,remember,read,whenSaved,weekdays,startOfWeek } from './ui.ts';
-import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,chapterSize,projectSize,prepareManuscript,plural,number,recordEdit,recordManuscriptEdit,replaceChapters,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,done,hasEntry,placeholder,closeDay,beginEdit,holdingProgress,settleProgress,writingToday,calendarLabel,shift } from './journal.ts';
+import { $,escape as esc,icon,ib,btn,art,modal,dialogId,popup,dismiss,recovery as recoveryScreen,showRecovery,say,tell,download,remember,read,newPlace,whenSaved,weekdays,startOfWeek } from './ui.ts';
+import { blankEntry,iso,fullDate,pad,monthTitle,daysInMonth,monthShift,dailyCount,countWords,chapterSize,projectSize,prepareManuscript,plural,number,recordEdit,recordManuscriptEdit,replaceChapters,splitChapter,joinChapters,restoreChapters,restoreEntry,importProject,recordImport,done,hasEntry,placeholder,closeDay,beginEdit,holdingProgress,settleProgress,writingToday,calendarLabel,shift } from './journal.ts';
 import { journalDevice,readHost,saves,tellHost,wording } from './host.ts';
 import { asTyped,glass,setCorrections,typing } from './glass.ts';
 import { heldText } from './held-text.ts';
-import { isCommand,reportState,runCommand,watchKeyboard } from './commands.ts';
+import { isCommand,reportState,runCommand,showHeader,watchKeyboard } from './commands.ts';
 import { differences,draftView } from './unsaved.ts';
 import { unreadable } from './recovery-files.ts';
 import { api,journalHeaders,listenForLaunch,differentJournal,expired,loadAll,importWriting,checkImport,UnconfirmedImport,SaveError,entries,projects,earned,goal,entryFor,setGoal,finishDay,endWritingDay,canMark,mark,stage,keepPrevious,rejected,flush,dirty,problem,discardLocal,canReopen,pendingDrafts,reopenSaved,keepDictation,discardDraft,usedPart,drafts,findDraftFiles,keepDraftNow,keepComposed,keepHeld,keepLoose,unsaved,badgeDrafts,mergeUnderWay,pairsOf,choosePairs } from './store.ts';
 import { datedTexts } from './drafts.ts';
+import { ownTexts,ownTitle } from './own-quotes.ts';
+import { keyboardCurls, straighten } from './quotes.ts';
 import { chapterError,exportBackup,exportRecovery,exportText,isCompressed,previewImport,readCompressed,readWritingFile,recoveryError } from './transfer.ts';
 import { bookSource,chapterName,chapterTexts } from './manuscript.ts';
 import { exportEntry,exportJournal,exportMenu,submissionDetails } from './submission.ts';
@@ -37,7 +39,7 @@ import { breakForm,projectIcon,readBreakForm } from './project-look.ts';
 import { quickSwitch,rememberDocument } from './switcher.ts';
 import { appleKeyboard,shortcutModifier } from './shortcuts.ts';
 import { bookOrder,bookOrders,browseJournal,cacheHistory,entryRows,onThisDay,progress,sortBooks } from './browse.ts';
-import { openFind,openPastFind,refreshPastFind,closeFind,findEdge,findQuery,previewQuotes,previewReplacement,quoteCommand,selectedProse,type Actions,type ReaderDraft } from './find.ts';
+import { openFind,openPastFind,refreshPastFind,closeFind,findEdge,findQuery,previewReplacement,selectedProse,type Actions,type ReaderDraft } from './find.ts';
 import { openSearch } from './search-all.ts';
 import { collectionStats,renderBadges } from './badges.ts';
 import { watchBadges } from './celebrate.ts';
@@ -52,7 +54,7 @@ import { bookPage } from './book-page.ts';
 import { bookDefinitions,chapterMarkdown } from './references.ts';
 import { afterMerge,merge,startSync,type PageSide } from './sync.ts';
 import { chosenText,samePlace,type Choice } from './sync-work.ts';
-import { chosen,drawLine,openWasDeleted,showSyncSettings,startSyncUI,syncAction,syncKeeps,syncSection,type Kept } from './sync-ui.ts';
+import { chosen,drawLine,openWasDeleted,showSyncSettings,offerSync,startSyncUI,syncAction,syncSection,type Kept } from './sync-ui.ts';
 import type { Pair } from './records.ts';
 
 type Page = 'write' | 'library' | 'stats' | 'badges' | 'settings';
@@ -88,6 +90,9 @@ interface Writer { editor: Editor, manuscript: Manuscript | null, entry: Entry }
 const host=readHost(), inApp=host.platform!=='web', ios=host.platform==='ios', phone=host.idiom==='phone';
 const main=$('#main'), dock=$('#dock'), root=document.documentElement;
 let initialized=false;
+// A new iPhone or iPad starts on the paper that goes with the system. Whoever
+// was here before keeps the white one until they choose.
+if(ios && newPlace())remember('theme','auto');
 const prefs={theme:'day',face:'serif',size:21,spacing:1.75,typewriter:true,count:true,spell:false,...(ios && {autocorrect:glass.autocorrect})};
 function setPreference(key: string, value: unknown){
   if((key==='theme' || key==='face') && typeof value==='string')prefs[key]=value;
@@ -217,6 +222,7 @@ function applyStyle(){
   if(ios){
     root.toggleAttribute('data-spelling',!!spelling);
     setCorrections(!!prefs.autocorrect);
+    keyboardCurls(prefs.spell);
   }
   const ed=editor();
   if(ed && ios)typingAids(ed);
@@ -264,7 +270,9 @@ function updateCount(){
   if(date===today)nativeProgress(today,count);
   const el=$('#wordcount');
   el.classList.toggle('complete',done(e));
-  const check=done(e)?icon('circle-check'):'',label=plural(count,'word')+(active?' today':'');
+  // On a phone nothing else on the page says what the goal is.
+  const check=done(e)?icon('circle-check'):'',label=active?plural(count,'word')+' today':
+    ios && !check && date===today?number(count)+' of '+plural(e?.goal||goal,'word'):plural(count,'word');
   // Change only the number while the check stays. WebKit leaves a new icon
   // blank for a few frames, so drawing it on every keystroke made it flicker.
   if(drawn.get(el)===check && el.lastChild)el.lastChild.nodeValue=label;
@@ -668,7 +676,6 @@ function showPage(where: Destination,options: Options={},pop?: string){
     remember('last-page',active && page==='write'?{where:'project',id:active.project.id,chapter:active.chapter.id}:
       page==='write'?date===today?{where:'today'}:{where:'day',date}:{where:page});
     showUnsaved();
-    showBackupNotice();
     updateState();
   }
   drawLine(true);
@@ -767,7 +774,6 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
     ed.addEventListener('input',ev=>{
       echo=undefined;
       if(!currentWriter(source) || locked())return;
-      document.querySelector('#backup-notice')?.remove();
       onInput(source,ed.value,ev.inputType,ev.data,ed.selectionBeforeInput);
       if(ev.inputType==='insertParagraph' && active?.project.kind==='story' && breakAt(ed.value,ed.selectionStart,ed.definitions))
         holdKeys(()=>sceneChange('start')).catch(report);
@@ -826,6 +832,7 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
       if(y===undefined && !near && !scene){
         centerCursor(true);
         outline?.hold();
+        showHeader();
       }
       if(end!==undefined){
         ed.highlight(pos,end);
@@ -837,7 +844,7 @@ function renderWriter(cursor?:number,end?:number,echo?: EchoSelection,{y,near,sc
   }
   $('#tools').hidden=!writing();
   document.querySelector('#writer-more')?.remove();
-  $('.dock-inner').insertAdjacentHTML('beforeend',ib('more','ellipsis','Entry options','id="writer-more"'));
+  $('.dock-inner').insertAdjacentHTML('beforeend',ib('more','ellipsis','Writing options','id="writer-more"'));
   updateCount();
 }
 
@@ -1021,8 +1028,9 @@ function calendar(){
 function monthLine(nav: Element){
   const days=monthKeys().filter(key=>key<=today), written=days.filter(key=>hasEntry(entries.get(key))).length;
   const name=month.slice(0,4)===today.slice(0,4)?monthName(month+'-01'):monthTitle(month);
-  const label=`${name}, ${written} of ${plural(days.length,'day')}`;
-  let top=`<button data-action="month" class="month-title" title="Open the month" aria-label="${label} written. Open the month">${label}</button>`+
+  // The line below counts the days of this month.
+  const label=month!==today.slice(0,7) && (written || [...entries.values()].some(hasEntry))?`${name}, ${written} of ${plural(days.length,'day')}`:name;
+  let top=`<button data-action="month" class="month-title" title="Open the month" aria-label="${label===name?name:label+' written'}. Open the month">${label}</button>`+
     (date!==today||month!==today.slice(0,7)?btn('today','Today','','text-btn today-link'):'');
   const resume=projects.get(read('last-book',''));
   if(resume && !resume.archived && date===today && month===today.slice(0,7))
@@ -1387,7 +1395,13 @@ async function createProject(kind: FormDataEntryValue | null){
   if(!title)throw Error('Enter a project title.');
   const f=input('#source').files?.[0];
   const text=f?draftText((await readDraft(f)).read(kind==='script'),title):'';
-  const chapters=importChapters(kind,text,title), only=chapters.length===1?chapters[0]:undefined;
+  const chapters=importChapters(kind,text,title);
+  const bodies=chapters.map(c=>c.text), own=ownTexts(bodies,kind==='script');
+  for(const [i,chapter] of chapters.entries()){
+    chapter.title=ownTitle(chapter.title,bodies);
+    chapter.text=own[i]??chapter.text;
+  }
+  const only=chapters.length===1?chapters[0]:undefined;
   const p: Project={id:crypto.randomUUID(),title,kind,chapters,revision:0,updatedAt:Date.now(),archived:false};
   // Each scene of an imported story gets its place in the list. Odd Markdown
   // around a break is no reason to refuse the file.
@@ -1967,9 +1981,9 @@ function settings(){
   const toggle=(key: keyof typeof prefs,label: string)=>`<label class="pref"><span>${label}</span><input type="checkbox" data-opt="${key}" ${prefs[key]?'checked':''}></label>`;
   const recovery=drafts();
   const weekStart=startOfWeek();
-  main.innerHTML=`<h1>Settings</h1>${backupDue()?`<p id="backup-due" role="status">${backupAdvice} ${btn('backup','Full backup','download','text-btn')}</p>`:''}
+  main.innerHTML=`<h1>Settings</h1>
     <section><h2>Daily writing</h2>
-      <form class="pref" id="goal-form"><label for="goal">Daily word goal<small>Your new goal starts today. Past goals stay the same.</small></label><div class="actions"><input id="goal" type="number" value="${goal}" min="1" max="100000" required><button class="btn primary">Save</button></div></form>
+      <form class="pref" id="goal-form"><label for="goal">Daily word goal<small>Your new goal starts today. Past goals stay the same.</small></label><div class="actions"><input id="goal" type="number" inputmode="numeric" value="${goal}" min="1" max="100000" required><button class="btn primary">Save</button></div></form>
       <p class="hint">${scoringHelp}</p>
       <details class="rules"><summary>What counts</summary><ul>${scoringRules.map(rule=>`<li>${rule}</li>`).join('')}</ul></details>
       <label class="pref"><span>Week starts on</span><select id="week-start">${weekdays.map((name,i)=>
@@ -1988,7 +2002,7 @@ function settings(){
     <section><h2>Manuscript exports</h2><p>Choose a paper size and font for Word exports. Add your contact details and byline for submissions.</p>
       ${btn('submission-details','Submission details','file-text')}</section>
     ${syncSection()}
-    <section><h2>Your writing</h2><p>Wordhoard saves your writing on ${journalDevice()}. ${wording.privacy}</p>
+    <section><h2>Your writing</h2><p>${wording.kept(journalDevice())}</p>
     <div class="actions">${btn('backup','Full backup','download')}${btn('import','Import','upload')}${btn('all-text','Export journal','file-down')}
       ${earlierBadges(today).length?btn('earlier-badges','Review earlier badges','','text-btn'):''}</div>${backupLine()}
     ${recovery.length?`<h3>Unsaved drafts</h3>${recovery.map(d=>{
@@ -2001,8 +2015,7 @@ function settings(){
     }).join('')}`:''}
     ${unreadable.length?`<p class="hint">Wordhoard couldn’t read a draft of words that weren’t saved. A copy of the file may still show some of them.</p>
       <div class="actions">${btn('save-unreadable',saves('Download'),'download')}</div>`:''}</section>
-    <section><h2>Help</h2>${webPages.map(([page,label])=>`<p class="pref"><a href="https://${site+page}" target="_blank" rel="noopener noreferrer">${label}</a></p>`).join('')}
-      <p class="hint">These three pages are on the web, so you need a connection to read them.</p>
+    <section><h2>Help</h2>${ios?`<div class="pref">${btn('formatting','How to format text','','text-btn')}</div>`:''}${webPages.map(([page,label])=>`<p class="pref"><a href="https://${site+page}" target="_blank" rel="noopener noreferrer">${label}</a></p>`).join('')}
       <div class="pref">${btn('acknowledgments','Acknowledgments','','text-btn')}</div>
       ${host.version?`<p class="pref" id="version"><span>Version</span> <span>${esc(host.version)}</span></p>`:''}</section>
     ${ios?'':`<section><h2>Keyboard shortcuts</h2><div class="pref">${btn('formatting','How to format text','','text-btn')}<kbd>?</kbd></div><p class="pref">Open another day or chapter<kbd>${mod} + P</kbd></p>
@@ -2037,34 +2050,11 @@ function settings(){
     remember('style',style);applyStyle();
   });
 }
-// Until writing syncs, a lost phone can take everything with it. It doesn't
-// have to, since iCloud or a computer may back up the whole phone, and Wordhoard
-// can't tell. Settings always says so. Today says it on one day a week at most.
-const lossWarning=`If you lose ${journalDevice()}, you could lose your writing too.`;
-const backupAdvice=lossWarning+' Export a backup each week.';
-const lastBackup=()=>{const at=read('last-backup');return typeof at==='number'?at:undefined;};
+// Only for whoever has made one.
 function backupLine(){
   if(!ios)return '';
-  const at=lastBackup();
-  return `<p class="hint" id="last-backup">${at?'Last backup: '+esc(fullDate(iso(new Date(at))))+'.':'No backup exported yet.'} ${syncKeeps()?'A backup also keeps your earlier versions.':backupAdvice}</p>`;
-}
-function backupDue(){
-  if(!ios || syncKeeps())return false;
-  const week=shift(today,-7), at=lastBackup();
-  return at?iso(new Date(at))<=week:[...entries.values()].some(e=>e.date<=week && hasEntry(e));
-}
-// Only when Today opens without words, and only if there is writing that the
-// last backup doesn't have. The first change to the text takes it away, so it
-// never comes between a writer and the text.
-function showBackupNotice(){
-  if(page!=='write' || active || date!==today || editor()?.value || root.dataset.keyboard || document.querySelector('#unsaved') || !backupDue())return;
-  const at=lastBackup()??0, note=read('backup-notice'), shown=isRecord(note) && typeof note.day==='string'?note.day:'';
-  if(shown===today?isRecord(note) && note.closed===true:shown<today && shown>shift(today,-7))return;
-  if(![...entries.values()].some(e=>e.updatedAt>=at && e.text.trim()) &&
-    ![...projects.values()].some(p=>p.updatedAt>=at && p.chapters.some(c=>c.text.trim())))return;
-  remember('backup-notice',{day:today,closed:false});
-  main.insertAdjacentHTML('afterbegin',`<div id="backup-notice" role="status"><p>${lossWarning}</p>
-    <span>${btn('backup','Full backup','','text-btn')}${ib('close-backup-notice','x','Not now')}</span></div>`);
+  const at=read('last-backup');
+  return `<p class="hint" id="last-backup"${typeof at==='number'?`>Last full backup: ${esc(fullDate(iso(new Date(at))))}. The file isn’t encrypted.`:' hidden>'}</p>`;
 }
 // Whoever was on something that has just gone would lose their place, so give
 // them another. A pressed button counts: it is off during a backup, and that
@@ -2073,32 +2063,15 @@ const stranded=(within:Element)=>{
   const at=document.activeElement;
   return !modal.open && (!at || at===document.body || at===main || within.contains(at));
 };
-function removeBackupNotice(){
-  const notice=document.querySelector('#backup-notice');
-  if(!notice)return;
-  const lost=stranded(notice);
-  notice.remove();
-  if(lost)main.focus({preventScroll:true}); // The editor would open the keyboard.
-}
-function closeBackupNotice(){
-  remember('backup-notice',{day:today,closed:true});
-  removeBackupNotice();
-}
-// Change only these two lines. Drawing Settings again would lose a goal that
-// is still being typed.
-function updateBackupLines(){
-  const line=document.querySelector('#last-backup'), due=document.querySelector('#backup-due');
-  if(line)line.outerHTML=backupLine();
-  if(!due || backupDue())return;
-  const lost=stranded(due);
-  due.remove();
-  if(lost)main.querySelector<HTMLElement>('.actions [data-action=backup]')?.focus({preventScroll:true});
-}
-// Date it from the start, so words saved after that still ask for a backup.
+// Change only this line. Drawing Settings again would lose a goal that is
+// still being typed.
 function recordBackup(started:number){
   whenSaved(()=>{
     remember('last-backup',started);
-    whenClosed(()=>{removeBackupNotice();updateBackupLines();});
+    whenClosed(()=>{
+      const line=document.querySelector('#last-backup');
+      if(line)line.outerHTML=backupLine();
+    });
   });
 }
 function prepareImport(name: string,data: string,day=currentDay(),confirmed=false){
@@ -2107,7 +2080,18 @@ function prepareImport(name: string,data: string,day=currentDay(),confirmed=fals
   const future=result.entries.some(e=>e.date>day) || result.dayDrafts.some(d=>d.date>day) ||
     Object.values(result.earned??{}).some(date=>date>day) || result.projects.some(p=>p.credit && p.credit.date>day);
   if(future && !/\.json$/i.test(name))throw Error('This file includes a future date. Check the dates and try again.');
-  return {...result,future,confirmed};
+  return {...result,future,confirmed,exact:/\.json$/i.test(name)};
+}
+// Writing from other places gets the kind of quotes this writer types.
+function withOwnQuotes<T extends Entry>(entry: T): T{
+  const text=ownTexts([entry.text])[0]??entry.text, title=entry.title && ownTitle(entry.title,[entry.text]);
+  if(text===entry.text && title===entry.title)return entry;
+  // A day that's already here is skipped. Check it against the words it has.
+  const saved=entries.get(entry.date);
+  if(saved && !placeholder(saved) && saved.text!==text)return entry;
+  const own={...entry,text,...(title!==undefined && {title})};
+  recordImport(own);
+  return own;
 }
 async function rereadImport(day: string,confirmed:boolean){
   const file=input('#file').files?.[0];
@@ -2175,25 +2159,24 @@ function skippedList(list: (Project | Entry)[]){
   if(!list.length)return '';
   const days=list.filter(item=>'date' in item).length, books=list.length-days;
   const parts=(item?: Project | Entry)=>!item?'':JSON.stringify('chapters' in item?[item.title,item.chapters.map(c=>[c.title,c.text])]:[item.title||'',item.text]);
+  // An earlier import can have changed the quotes, and nothing else.
+  const plain=(text:string)=>upload?.exact?text:straighten(text).replaceAll('\\"','"');
   const rows=list.map(item=>`<li>${esc('date' in item?fullDate(item.date)+(item.title?' · '+item.title:''):item.title||'Untitled')}${
-    parts(item)===parts('date' in item?entries.get(item.date):projects.get(item.id))?'':' <small>different title or text in this file</small>'}</li>`);
+    plain(parts(item))===plain(parts('date' in item?entries.get(item.date):projects.get(item.id)))?'':' <small>different title or text in this file</small>'}</li>`);
   const what=[books?plural(books,'manuscript'):'',days?plural(days,'journal day'):''].filter(Boolean).join(' and ');
   return `<p>${what} ${list.length>1?'are':'is'} already on ${journalDevice()}, so ${list.length>1?'they’ll':'it’ll'} be skipped. The ${list.length>1?'versions here stay as they are':'version here stays as it is'}.</p>
     <details class="rules" ${list.length>8?'':'open'}><summary>What’s skipped</summary><ul>${rows.join('')}</ul></details>`;
 }
+// Only what belongs to the open page. The header has Settings and the way to
+// another day, and the word count opens the day's stats while it is shown.
 function entryOptions(){
   popup('Writing options',`<div class="menu-list">
-    ${btn('switch','Open another day or chapter','book-marked','menu-btn')}
-    ${btn(writing() && !ios?'replace':'find',writing()?'Find and replace':'Find in entry','search','menu-btn')}
-    ${writing()?btn('quotes',quoteCommand()+'…','quote','menu-btn'):''}
+    ${writing() && !ios?btn('replace','Find and replace','search','menu-btn'):btn('find','Find in '+(active?unitOf(active.project):'entry'),'search','menu-btn')}
     ${btn('search-all','Search '+(active?'manuscript':'journal'),active?'book-open-text':'notebook-text','menu-btn')}
-    ${btn('daily','Stats for this day','chart-no-axes-column','menu-btn')}
     ${btn('preview','Read without editing','book-open','menu-btn')}
-    ${btn('formatting','How to format text','type','menu-btn')}
     ${btn('versions','Version history','history','menu-btn')}
     ${btn('export-one','Export this '+(active?unitOf(active.project):'entry')+'…','download','menu-btn')}
-    ${!active?btn('journal','All journal entries','notebook-text','menu-btn'):''}
-    ${btn('settings','Settings','settings','menu-btn')}</div>`);
+    ${prefs.count?'':btn('daily','Stats for this day','chart-no-axes-column','menu-btn')}</div>`);
 }
 function draftDownloads(){
   const list=pendingDrafts();
@@ -2427,10 +2410,19 @@ async function handle(action: string,el: HTMLButtonElement){
     case 'retry-drafts':return loadPastChapters(entryFor(date),$('#past-drafts'),$('.write>article'));
     case 'memories':popup('On this day',entryRows(onThisDay(entries,today),today));break;
     case 'switch':outline?.closeOverlay();quickSwitch(entries,projects,today);break;
+    // What nobody named like that may be in the text. The Library searches all of it.
+    case 'search-text':{
+      const query=el.dataset.query??'';
+      await go('library');
+      const field=document.querySelector<HTMLInputElement>('#find');
+      if(!field)return;
+      field.value=query;
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+      return field.focus();
+    }
     case 'outline':outline?.toggle();break;
     case 'find':case 'replace':outline?.closeOverlay();modal.close();find(action==='replace');break;
     case 'search-all':outline?.closeOverlay();return searchAll();
-    case 'quotes':if(writer)previewQuotes(writer.editor,writer.manuscript?.project,replacing(writer));break;
     case 'daily':return go('stats',{day:date});
     case 'craft':return go('stats',{id:project?.id});
     case 'book-stats':return go('stats',{id:managed?.id});
@@ -2556,7 +2548,6 @@ async function handle(action: string,el: HTMLButtonElement){
         ()=>download('wordhoard-'+(range||'journal')+'.txt',exportText(days)),d=>monthTitle(d.slice(0,7)),fullDate);break;
     }
     case 'acknowledgments':acknowledgments();break;
-    case 'close-backup-notice':closeBackupNotice();break;
     case 'backup':{
       if(page!=='settings' && dirty() && !await flush())return saveIssue();
       const owner=dialogId, from=page, text=editor()?.value, changes=dialogChanges, started=Date.now();
@@ -2637,6 +2628,8 @@ async function handle(action: string,el: HTMLButtonElement){
           return;
         }
         request=upload.submit({today:day,goal,existing:entries});
+        // A backup comes back exactly as it was.
+        if(!upload.exact)request.entries=request.entries.map(withOwnQuotes);
         receipt=await publishImport(request);
       }catch(error){
         // Batches are private until the final request. Keep the file and
@@ -2680,7 +2673,6 @@ async function verifyUpload(){
     check=await checkImport(refreshNeeded.request,priorBadges);
   }
   // The writer still has the file this came from. Don't ask for another today.
-  if(upload.history)remember('backup-notice',{day:currentDay(),closed:true});
   const {rejection}=refreshNeeded;
   refreshNeeded=undefined;
   active=null;date=today=currentDay();month=today.slice(0,7);
@@ -3271,7 +3263,7 @@ function install(){
   installed=true;
   if(ios){
     root.dataset.idiom=host.idiom;
-    document.addEventListener('visibilitychange',()=>returned().catch(report));
+    document.addEventListener('visibilitychange',()=>returned().then(offerSync).catch(report));
     watchKeyboard(()=>{
       fitEditor();clearCaret();
       // A badge may have waited for the keyboard to close.
@@ -3284,9 +3276,11 @@ function install(){
       width=window.innerWidth;
       // When the device turns, every line breaks elsewhere, and iOS moves the
       // page once more after this. In a long chapter that can be far from the caret.
+      // A slow phone with iOS 26 does it later. Once a finger is down, nothing moves.
       clearTimeout(turned);
-      turned=setTimeout(()=>clearCaret(true),400);
+      turned=setTimeout(()=>{clearCaret(true);turned=setTimeout(()=>clearCaret(true),1000);},400);
     });
+    window.addEventListener('pointerdown',()=>clearTimeout(turned),{capture:true,passive:true});
     const composed=(text: string)=>keepComposed(text,date,active?chapterName(active.project,active.chapter):'');
     main.addEventListener('compositionupdate',event=>{if(event.target===writer?.editor)composed(event.data);});
     main.addEventListener('compositionend',()=>{
@@ -3326,6 +3320,9 @@ function install(){
     open:()=>initialized && page==='write'?{today,entry:entryFor(date),project:active?.project??null,chapter:active?.chapter??null}:undefined,
     // Nobody is reading in a window that isn't in front.
     busy:()=>modal.open || holding>0 || !!writer?.editor.composition || document.hasFocus() && document.activeElement===writer?.editor,
+    // Not on the first day, when there is hardly anything to sync yet.
+    fresh:()=>initialized && page==='write' && !active && date===today && [...entries.values()].some(e=>e.date<today && hasEntry(e)) && !!writer && !document.hidden && !modal.open && !locked() && !previousInput && !dirty() &&
+      !root.dataset.keyboard && document.activeElement!==writer?.editor && !document.querySelector('#unsaved'),
     still(change){
       const line=lineAt();
       change();
@@ -3334,13 +3331,6 @@ function install(){
     },
     go:openNamed,
     settings:()=>{go('settings').then(()=>document.querySelector('#sync')?.scrollIntoView(),report);},
-    changed(){
-      // The advice about backups depends on it.
-      if(page!=='settings')return;
-      if(!backupDue())document.querySelector('#backup-due')?.remove();
-      const line=document.querySelector('#last-backup');
-      if(line)line.outerHTML=backupLine();
-    },
     choose:choosePair,
     restore:restoreCopy,
   });

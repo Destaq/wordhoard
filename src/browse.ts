@@ -51,6 +51,9 @@ export function progress(entries: Entries, today: string, journal: boolean) {
   const day = 'Day ' + number(total), run = number(streak) + '-day streak'
   const parts = streak > 1 ? [run, day] : streak ? [day, run] : [day]
   const link = journal && onThisDay(entries, today).length ? btn('memories', 'On this day', 'history', 'text-btn') : ''
+  // Yesterday's number would look like a mistake on a new day.
+  const e = entries.get(today), begun = !!e && (totals(e, today).count > 0 || totals(e, today).met)
+  if (!begun) return `<span>${streak ? `<strong>${run}</strong> · ` : ''}Day ${number(total + 1)} starts with your first word.</span>${link}`
   return `<span><strong>${parts[0]}</strong>${parts[1] ? ' · ' + parts[1] : ''} · ${plural(month, 'day')} this month</span>${link}`
 }
 

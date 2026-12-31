@@ -93,6 +93,15 @@ private func testOtherApp(in folder: URL, root: URL) async throws {
         (try JSONSerialization.jsonObject(with: Data(contentsOf: place.appending(component: "faults.json"))) as? [SyncRecord])?.count ?? 0
     }
 
+    // Before sync is offered, the app only looks if someone is signed in. Nothing begins.
+    for (signedIn, expected) in [(true, true), (false, false)] {
+        if !signedIn { try FakeCloud.add(place, faults: [["call": "account", "kind": "none"]]) }
+        let answer = await store.perform("offer")
+        precondition(answer["available"] as? Bool == expected && answer["enabled"] as? Bool == false, "\(answer)")
+    }
+    try FakeCloud.change(place) { precondition($0["zone"] is NSNull) }
+    precondition(events.isEmpty && store.isQuiet)
+
     // The download is open. Nothing that needs iCloud starts here, and it says why.
     beside.set(true)
     try download.phone.write(tenth, 5)

@@ -1,5 +1,5 @@
-// The rows and windows of Writing options that say what they do: changing the
-// quotes, and exporting the open entry.
+// The rows of Writing options say what they do, and belong to the open page. One
+// exports the open entry.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import './dom.mjs'
@@ -8,11 +8,11 @@ import { blankEntry, fullDate, iso, shift } from '../src/journal.ts'
 import { useQuotes } from '../src/quotes.ts'
 import { parseFile } from '../src/transfer.ts'
 import type { Project } from '../src/types.ts'
-import { click, editor, get, openApp, tick } from './app-dom.ts'
+import { click, get, openApp, tick } from './app-dom.ts'
 
-const straight = `"It's fine," she said. 'Go.' 6'2"`, curly = '“It’s fine,” she said. ‘Go.’ 6\'2"'
+const straight = `"It's fine," she said. 'Go.' 6'2"`
 
-test('Writing options names what its quotes and export rows do', async t => {
+test('Writing options holds five things to do with the page, and one exports it', async t => {
   const today = iso(), before = shift(today, -1)
   const book: Project = {id:crypto.randomUUID(), kind:'book', title:'The Crossing', archived:false, revision:1, updatedAt:1,
     chapters:[{id:crypto.randomUUID(), title:'One', text:'"Stay," he said.', written:0}, {id:crypto.randomUUID(), title:'Two', text:'„Nein“', written:0}]}
@@ -20,45 +20,13 @@ test('Writing options names what its quotes and export rows do', async t => {
   t.after(() => useQuotes(undefined))
   // Every row of the menu, with what the app calls it.
   const row = (action: string) => { const el = get(`#modal .menu-list [data-action=${action}]`); return [el.textContent, el.querySelector('use')?.getAttribute('href')] }
-  const words = () => get('#modal .modal-body').textContent.replace(/\s+/g, ' ')
 
+  const rows = () => [...document.querySelectorAll('#modal .menu-list button')].map(el => el.textContent)
   await click('[data-action=more]')
-  assert.deepEqual(row('quotes'), ['Change straight quotes to curly…', '/icons.svg#quote'])
+  assert.equal(get('[data-action=more]').title, get('#modal-heading').textContent)
+  assert.deepEqual(rows(), ['Find and replace', 'Search journal', 'Read without editing', 'Version history', 'Export this entry…'])
   assert.deepEqual(row('export-one'), ['Export this entry…', '/icons.svg#download'])
-  assert.doesNotMatch(get('#modal').textContent, /Markdown|consistent/)
-  await click('[data-action=quotes]')
-  assert.equal(get('#modal-heading').textContent, 'Change straight quotes to curly')
-  assert.match(words(), /^ ?Straight quotes and apostrophes will become curly\."It's late" → “It’s late” 5 quotes and apostrophes will change\. You can undo this\./)
-  assert.equal(document.querySelectorAll('#changes-list li').length, 5)
-  await click('#changes-apply')
-  await tick(6)
-  assert.equal(editor().value, curly)
-  assert.equal(get<HTMLDialogElement>('#modal').open, false)
-  editor().undo()
-  assert.equal(editor().value, straight)
-  editor().redo()
-  assert.equal(editor().value, curly)
-  // With nothing left to do, the window says so and has no example.
-  await click('[data-action=more]')
-  await click('[data-action=quotes]')
-  assert.equal(words().trim(), 'There are no straight quotes or apostrophes to change in this entry.')
-  await click('[data-action=close]')
-
-  // Someone who types straight quotes gets the other direction.
-  useQuotes({on:false})
-  await click('[data-action=more]')
-  assert.deepEqual(row('quotes'), ['Change curly quotes to straight…', '/icons.svg#quote'])
-  await click('[data-action=quotes]')
-  assert.equal(get('#modal-heading').textContent, 'Change curly quotes to straight')
-  assert.match(words(), /^ ?Curly quotes and apostrophes will become straight\.“It’s late” → "It's late" 5 quotes/)
-  await click('[data-action=close]')
-  editor().undo()
-  await click('[data-action=more]')
-  await click('[data-action=quotes]')
-  assert.equal(words().trim(), 'There are no curly quotes or apostrophes to change in this entry.')
-  await click('[data-action=close]')
-  useQuotes({on:true})
-
+  assert.doesNotMatch(get('#modal').textContent, /Markdown|quotes/)
   // Export entry saves a PDF of the day on the page, whatever day that is.
   const saved: {name: string, file: Blob}[] = [], create = URL.createObjectURL, press = window.HTMLAnchorElement.prototype.click, reply = globalThis.fetch
   let file = new Blob()
@@ -77,7 +45,7 @@ test('Writing options names what its quotes and export rows do', async t => {
   await click(`.month-list [data-day="${before}"]`)
   await tick(6)
   await click('[data-action=more]')
-  assert.ok(!document.querySelector('#modal [data-action=quotes]'))
+  assert.deepEqual(rows(), ['Find in entry', 'Search journal', 'Read without editing', 'Version history', 'Export this entry…'])
   // Another window has saved a longer version. That one is exported.
   days.set(before, {...days.get(before)!, text:'Rain on the *boats* all day.', revision:2})
   await click('[data-action=export-one]')

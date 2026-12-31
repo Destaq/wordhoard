@@ -6,7 +6,7 @@ import { hash } from '../src/hash.ts'
 import { dailyCount, restoreChapters } from '../src/journal.ts'
 import type { DeviceKind, Pair } from '../src/records.ts'
 import { Desk } from './live-checks.ts'
-import { turn } from './live-page.ts'
+import { LivePage, turn } from './live-page.ts'
 
 type UI = typeof import('../src/sync-ui.ts')
 type Store = typeof import('../src/store.ts')
@@ -73,7 +73,7 @@ const checks: Record<string, () => Promise<void>> = {
       ['idle', { held: { linked: 1 } }, /^Everything else/, []],
       ['idle', { held: { later: 1 } }, /^Everything else/, []],
       ['idle', { held: { later: 1, linked: 4 }, ahead: { date: '2027-01-09', from: 'iphone' } }, /^Everything else/, ['Start that page here']],
-      ['idle', {}, /^Up to date with iCloud, \d\d:\d\d/, []],
+      ['idle', {}, /^Up to date with iCloud, \d\d?:\d\d/, []],
       ['idle', { lastSent: undefined, lastReceived: undefined }, /for the first time/, []],
       ['idle', { unsent: true }, /^Your latest words are saved on this iPhone and go to iCloud in a moment\.$/, []],
       ['idle', { ready: 3 }, /has arrived.*in a moment/, []],
@@ -673,12 +673,12 @@ const checks: Record<string, () => Promise<void>> = {
     assert.doesNotMatch(text(desk, '#modal'), /whole journal|install it again/)
     await press(desk, '#modal', 'Connect')
     assert.match(desk.page.toast, /There’s no writing in iCloud yet/)
-    assert.match(text(desk, '#sync .sync-status'), /^Connected to iCloud, \d\d:\d\d(:\d\d)?( [AP]M)?\. There’s no Wordhoard writing in it yet\.$/)
+    assert.match(text(desk, '#sync .sync-status'), /^Connected to iCloud, \d\d?:\d\d(:\d\d)?(\s[AP]M)?\. There’s no Wordhoard writing in it yet\.$/)
     assert.match(text(desk, '#sync .sync-card'), /turn on sync on the Mac too: ?Open Wordhoard 1\.1\.0 or later on the Mac, and turn on Sync with iCloud in its Settings\. Use the same Apple Account on both\./)
     // Above the empty page too, where he looks first.
     await desk.page.act('', { go: 'write' })
     await desk.wait(second)
-    assert.match(text(desk, '#sync-line'), /^There’s no writing in iCloud yet\. Turn on sync on your Mac too\. How$/)
+    assert.match(text(desk, '#sync-line'), /^If you write on a Mac too, turn on sync there as well\. How$/)
     // The Mac has sent something.
     await native(desk, { alone: undefined })
     assert.equal(text(desk, '#sync-line'), '')
@@ -737,18 +737,139 @@ const checks: Record<string, () => Promise<void>> = {
     assert.deepEqual(desk.orders, ['choose upload', 'choose upload'])
     assert.match(desk.page.toast, /Sync is on/)
   },
-  async 'the advice about backups goes once iCloud has the writing'() {
+  async 'a new journal has no zeros on its first page'() {
     const desk = new Desk('iphone')
-    desk.write('2026-12-20', 'Snow.')
+    await desk.page.open()
+    await desk.wait(second)
+    assert.deepEqual([text(desk, '.month-title'), text(desk, '#writing-days')], ['January', 'Day 1 starts with your first word.'])
+    await desk.type('Rain.')
+    await desk.saved()
+    assert.deepEqual([text(desk, '.month-title'), text(desk, '#writing-days')], ['January', 'Day 1 · 1 day this month'])
+  },
+  async 'opening Today offers sync once, and nothing is turned on before the tap'() {
+    for (const kind of ['iphone', 'ipad'] as const) {
+      // Nothing to sync yet, or only the words of the first day.
+      for (const text of ['', 'Fog.']) {
+        const first = new Desk(kind)
+        if (text) first.write(today, text)
+        first.signedIn = true
+        await first.page.open()
+        await first.wait(minute)
+        assert.deepEqual([first.page.dialog, first.offers], [undefined, 0])
+      }
+      const desk = new Desk(kind)
+      desk.write(yesterday, 'Fog.')
+      desk.signedIn = true
+      desk.app = order => order === 'enable' ? good(desk) : {}
+      await desk.page.open()
+      assert.match(text(desk, '#modal'), /^Write on all your devices ?Wordhoard can keep your journal and manuscripts the same on your iPhone, iPad and Mac, through your own iCloud account\. ?Not now ?Sync with iCloud$/)
+      await desk.wait(minute)
+      assert.deepEqual([desk.orders, desk.offers], [[], 1])
+      assert.ok(!desk.requests.some(({ method, path }) => method !== 'GET' && path.includes('sync')))
+      await press(desk, '#modal', 'Sync with iCloud')
+      assert.deepEqual(desk.orders, ['enable'])
+      assert.equal(desk.page.dialog, undefined)
+      assert.match(desk.page.toast, /^Sync is on\./)
+    }
+  },
+  async 'once answered or closed, the offer never comes back'() {
+    const answers: ((desk: Desk) => Promise<unknown>)[] = [desk => press(desk, '#modal', 'Not now'), desk => desk.page.click('#modal header [data-action=close]')]
+    for (const answer of answers) {
+      const desk = new Desk('iphone'), storage = desk.page.setup.storage = new Map<string, string>()
+      desk.write(yesterday, 'Fog.')
+      desk.signedIn = true
+      const page = new LivePage({ ...desk.page.setup, storage })
+      await page.open()
+      assert.ok(page.dialog)
+      await answer(Object.assign(desk, { page }))
+      assert.equal(page.dialog, undefined)
+      const offers = desk.offers, again = new LivePage({ ...desk.page.setup, storage })
+      await again.open()
+      await again.due()
+      assert.equal(again.dialog, undefined)
+      assert.deepEqual([desk.orders, desk.offers], [[], offers])
+    }
+  },
+  async 'the offer waits for iCloud, and never comes between a writer and the text'() {
+    const opened = async (change: (desk: Desk) => void) => { const desk = new Desk('iphone'); desk.write(yesterday, 'Fog.'); desk.signedIn = true; change(desk); await desk.page.open(); await desk.page.due(); return desk }
+    // Signed out, sync already on, and on the Mac.
+    assert.equal((await opened(desk => { desk.signedIn = false })).page.dialog, undefined)
+    const on = await opened(desk => { desk.status = good(desk) })
+    assert.deepEqual([on.page.dialog, on.offers], [undefined, 0])
+    const mac = new Desk('mac')
+    mac.write(yesterday, 'Fog.')
+    mac.signedIn = true
+    await mac.page.open()
+    assert.deepEqual([mac.page.dialog, mac.offers], [undefined, 0])
+    // Someone begins while the app still asks.
+    const begin: Record<string, (desk: Desk) => unknown> = {
+      'a tap': desk => desk.page.document.body.dispatchEvent(new desk.page.window.Event('pointerdown', { bubbles: true })),
+      'the keyboard': desk => { desk.page.native({ kind: 'keyboard', visible: 'yes' }) },
+      'the caret': desk => { desk.editor.focus() },
+      'another page': desk => desk.page.act('', { go: 'library' }),
+      'a window': desk => desk.page.click('[data-action=more]'),
+    }
+    for (const [what, begun] of Object.entries(begin)) {
+      let answer = (_: boolean) => {}
+      const desk = await opened(desk => { desk.signedIn = () => new Promise(resolve => { answer = resolve }) })
+      assert.equal(desk.offers, 1, what)
+      await begun(desk)
+      const before = text(desk, '#modal')
+      answer(true)
+      await desk.page.due()
+      assert.equal(text(desk, '#modal'), before, what)
+      assert.doesNotMatch(before, /all your devices/, what)
+      // It hasn't been seen, so it can come another time.
+      assert.equal(desk.page.window.localStorage.getItem('ink:sync-offered'), null, what)
+    }
+  },
+  async 'an offer missed by a quick tap comes when the app is opened again'() {
+    const desk = new Desk('iphone')
+    desk.write(yesterday, 'Fog.')
+    let answer = (_: boolean) => {}, hidden = false
+    desk.signedIn = () => new Promise(resolve => { answer = resolve })
+    await desk.page.open()
+    Object.defineProperty(desk.page.document, 'hidden', { get: () => hidden, configurable: true })
+    const seen = async (now: boolean) => { hidden = !now; desk.page.document.dispatchEvent(new desk.page.window.Event('visibilitychange')); await desk.page.due() }
+    desk.page.document.body.dispatchEvent(new desk.page.window.Event('pointerdown', { bubbles: true }))
+    answer(true)
+    await desk.page.due()
+    assert.equal(desk.page.dialog, undefined)
+    desk.signedIn = true
+    await seen(false)
+    assert.deepEqual([desk.page.dialog, desk.offers], [undefined, 1])
+    await seen(true)
+    assert.match(text(desk, '#modal'), /^Write on all your devices/)
+    // Left without an answer, it's still there.
+    await seen(false)
+    await seen(true)
+    assert.ok(desk.page.dialog)
+    assert.equal(desk.offers, 2)
+  },
+  async 'someone who has used the switch in Settings isn’t offered sync'() {
+    const desk = new Desk('iphone')
+    desk.write(yesterday, 'Fog.')
     await desk.open()
     await settings(desk)
-    assert.ok(desk.page.find('#backup-due'))
-    assert.match(text(desk, '#last-backup'), /If you lose this iPhone, you could lose your writing too/)
-    await native(desk, { ...good(desk), lastSent: undefined })
-    assert.ok(desk.page.find('#backup-due'), 'nothing was sent yet')
-    await native(desk, good(desk))
-    assert.ok(!desk.page.find('#backup-due'))
-    assert.doesNotMatch(text(desk, '#last-backup'), /If you lose/)
+    await toggle(desk)
+    await press(desk, '#modal', 'Keep sync off')
+    desk.signedIn = true
+    await desk.page.act('', { go: 'today' })
+    await native(desk, {})
+    assert.equal(desk.page.dialog, undefined)
+    assert.equal(desk.offers, 1, 'only when the app was opened')
+  },
+  // It said once that the writing could be lost, before the page knew that sync was on.
+  async 'the first screen says nothing about backups, whatever sync does'() {
+    for (const on of [true, false]) {
+      const desk = new Desk('iphone'), quiet = () => assert.doesNotMatch(text(desk, 'main'), /backup|lose/i)
+      desk.write('2026-12-20', 'Snow.')
+      if (on) desk.status = good(desk)
+      await desk.page.open()
+      quiet()
+      await desk.wait(minute)
+      quiet()
+    }
   },
   async 'signed out for a day: a line says that what he writes is only here'() {
     const desk = new Desk('iphone')
@@ -914,29 +1035,6 @@ const checks: Record<string, () => Promise<void>> = {
       assert.equal(await desk.merge(), 'applied')
       assert.equal(desk.page.toast, said)
     }
-  },
-  async 'the advice about backups comes back when iCloud stops getting anything'() {
-    const desk = new Desk('iphone')
-    desk.write('2026-12-20', 'Snow.')
-    desk.status = good(desk)
-    const due = async (more: object) => {
-      desk.status = { ...good(desk), lastSent: Date.UTC(2027, 0, 1), ...more }
-      await native(desk, {})
-      await desk.page.act('', { go: 'today' })
-      await settings(desk)
-      const said = !!desk.page.find('#backup-due')
-      assert.equal(/you could lose your writing/.test(text(desk, '#last-backup')), said)
-      return said
-    }
-    await desk.open()
-    for (const state of ['signedOut', 'otherAccount', 'otherPlace', 'otherLibrary', 'zoneLost', 'update', 'unsupported']) assert.ok(await due({ state }), state)
-    assert.ok(!await due({ state: 'idle' }))
-    assert.ok(!await due({ state: 'full', waiting: 3 }), 'the first day')
-    desk.time += 49 * hour
-    assert.ok(await due({ state: 'full', waiting: 9 }))
-    assert.ok(await due({ state: 'offline', waiting: 9 }))
-    assert.ok(!await due({ state: 'idle' }))
-    assert.ok(!await due({ state: 'offline' }), 'nothing new was written')
   },
   async 'a keyboard keeps its place when the status changes'() {
     const desk = new Desk()

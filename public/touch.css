@@ -64,7 +64,7 @@ summary{min-height:var(--tap)}
 .ins-actions{gap:.5rem 1.5rem}
 .book>section>h2 button{padding-block:.7rem;margin-block:-.7rem;min-width:var(--tap)}
 .unsaved-draft textarea{width:100%;padding:.65rem .8rem;border:1px solid var(--line);border-radius:.5rem}
-#unsaved,#backup-due{display:flex;align-items:center;justify-content:space-between;gap:.2rem 1rem;flex-wrap:wrap;margin-bottom:1rem;padding:.35rem 1rem;border-radius:.6rem;background:var(--soft)}
+#unsaved{display:flex;align-items:center;justify-content:space-between;gap:.2rem 1rem;flex-wrap:wrap;margin-bottom:1rem;padding:.35rem 1rem;border-radius:.6rem;background:var(--soft)}
 /* A reopened chapter can start anywhere, so this stays in view until the writer
    is typing. */
 html:not([data-keyboard=up]) #unsaved{position:sticky;z-index:2;top:calc(var(--top) + .4rem);box-shadow:0 0 0 .4rem var(--paper)}
@@ -72,11 +72,6 @@ html:not([data-keyboard=up]) main:has(.project-top):not(.focusing *) #unsaved{to
 .notice:not(.passed){top:calc(var(--top) + .4rem);box-shadow:0 0 0 .4rem var(--paper)}
 main:has(.project-top) .notice:not(.passed){top:calc(var(--top) + 44px + .6rem)}
 html[data-keyboard=up] .notice{position:static;box-shadow:none}
-#backup-due{margin-block:.9rem 0;padding-block:.6rem}
-#backup-notice{display:flex;align-items:center;justify-content:space-between;gap:0 1rem;flex-wrap:wrap;margin-bottom:1rem;padding:.35rem .35rem .35rem 1rem;border-radius:.6rem;background:var(--soft)}
-#backup-notice p{flex:1 1 13rem;padding-block:.4rem}
-#backup-notice span{display:flex;align-items:center;gap:.5rem;margin-left:auto}
-.focusing #backup-notice,html[data-keyboard=up] #backup-notice{display:none}
 .unsaved-draft+.unsaved-draft{margin-top:1.5rem;padding-top:1.5rem;border-top:1px solid var(--line)}
 .unsaved-draft h3{margin-top:1.4rem}
 .unsaved-draft h4{margin:.6rem 0 0;font:600 .88rem/1.5 var(--sans);color:var(--muted)}
@@ -249,7 +244,7 @@ html[data-idiom=phone] :is(#editor,.chapter-copy) .h3{font-size:1.06em}
  .shelf-order>div{padding-left:0}
 }
 .badges .award-group:first-of-type,.badges .tabs+.award-group{margin-top:1.5rem}
-.settings>section:first-of-type,.settings #backup-due+section{margin-top:1.5rem}
+.settings>section:first-of-type{margin-top:1.5rem}
 @media(max-width:620px){
  :root{--lead:1.1rem;--title:clamp(1.45rem,5.75vw,1.75rem)}
  .mast-inner{grid-template-rows:var(--tap) var(--tap)}
@@ -280,8 +275,9 @@ html[data-idiom=phone] :is(#editor,.chapter-copy) .h3{font-size:1.06em}
 .profile-year select{min-width:5.2em;margin-left:auto}
 /* A badge can arrive on a page without the row of tools at its foot. */
 main:not(.write)~:is(#toast,.earned-card){bottom:calc(var(--bottom) + 1rem)}
-/* In Settings it would lie on the state of sync and the backup. */
-main.settings~.earned-card{display:none}
+/* In Settings it would lie on the state of sync and the backup, and on a small
+   phone on the find bar. */
+main:is(.settings,:has(#document-find))~.earned-card{display:none}
 .tabs .tab:first-child{text-align:left}
 /* All is shorter than a tap is wide. Its line is as long as the word, and the
    next tab as far away as the one after it. */
@@ -367,6 +363,8 @@ main.settings~.earned-card{display:none}
 /* An iPhone either way up, then an iPad window as narrow as one. The height must
    not decide this: the keyboard changes it, and the text would jump. */
 html[data-keyboard=up] #mast{display:none}
+/* Below what stays at the top by itself, above all a warning about unsaved words. */
+html[data-header]:not(:has(.project-top,#document-find,.focusing,#unsaved,.notice:not(.passed))) #mast{position:sticky;top:0;z-index:4;background:var(--paper)}
 html[data-keyboard=up] main{padding-top:calc(var(--top) + .75rem)}
 html[data-keyboard=up] main:has(.project-top){padding-top:var(--top)}
 /* Manuscript stats are in the project menu, versions in the menu below. */

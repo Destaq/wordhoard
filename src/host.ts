@@ -64,7 +64,7 @@ export const journalDevice = () => ios ? device() : 'this Mac'
 const passcode = 'your passcode'
 export const lockName = (given = passcode) => ios ? given : 'Touch ID'
 export const lockHelp = (name = lockName()) => !ios ? 'You can also unlock with your Mac password. Files and backups stay unencrypted.' :
-  (name === passcode ? '' : 'You can also unlock with your passcode. ') + 'Backups stay unencrypted.'
+  name === passcode ? '' : 'You can also unlock with your passcode.'
 
 // iOS shows the share sheet, where a file is saved or sent. Nothing downloads.
 export const saves = (text: string) => ios ? text.replace(/\b([Dd])ownload(?=(?:ing|ed)?\b)/g, (_, d: string) => d === 'D' ? 'Sav' : 'sav')
@@ -77,7 +77,7 @@ export const syncsWith = 'iPhone, iPad and Mac'
 export const wording = ios ? {
   settings: 'your settings',
   notifications: 'Settings → Notifications → Wordhoard',
-  privacy: 'Anyone who can unlock it can read it. A full backup includes earlier versions and your daily goal. Backups are unencrypted.',
+  kept: (where: string) => `Your writing is saved on ${where}, with an automatic copy each day. Use Full backup to keep one somewhere else.`,
   spelling: 'Spell check',
   googleDocs: 'In Google Docs, choose Share & export → Send a copy → Word',
   googleWord: 'a Google Doc sent as Word',
@@ -88,11 +88,11 @@ export const wording = ios ? {
     'Open Wordhoard 1.1.0 or later on the Mac, and turn on Sync with iCloud in its Settings. Use the same Apple Account on both.',
     'Then keep Wordhoard open on both while your journal and manuscripts come here. The first time can take a few minutes.'],
   joinFirst: 'To see the writing from your Mac, turn on sync in Wordhoard’s Settings there too, with the same Apple Account.',
-  joinLine: 'There’s no writing in iCloud yet. Turn on sync on your Mac too.',
+  joinLine: 'If you write on a Mac too, turn on sync there as well.',
 } : {
   settings: 'Mac settings',
   notifications: 'System Settings → Notifications → Wordhoard',
-  privacy: 'Anyone signed in to your account can read it. A full backup includes earlier versions and your daily goal. Your files and backups are unencrypted.',
+  kept: (where: string) => `Wordhoard saves your writing on ${where}. Anyone signed in to your account can read it. A full backup includes earlier versions and your daily goal. Your files and backups are unencrypted.`,
   spelling: 'Underline misspelled words',
   googleDocs: 'In Google Docs, choose File > Download > Microsoft Word',
   googleWord: 'a Google Doc downloaded as Microsoft Word',

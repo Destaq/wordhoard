@@ -5,12 +5,14 @@ import { headingTitle } from './markdown.ts'
 import type { Draw } from './pdf.ts'
 import { loadSetter, Sheets, sizes } from './pdf-pages.ts'
 import { bare, printedRows, type PrintedRow } from './script.ts'
+import { printedQuotes } from './own-quotes.ts'
 import type { Line } from './typeset.ts'
 
 export interface ScriptPart { kind: Exclude<PrintedRow['kind'], 'blank'> | 'act', spans: Span[], joined: boolean }
 
 // A script's title, acts and lines, ready to lay out.
-export function readScript(project: Manuscript, only?: number) {
+export function readScript(script: Manuscript, only?: number) {
+  const project = printedQuotes(script)
   const chapters = project.chapters.map(c => ({title:project.chapters.length > 1 || c.title ? chapterName(project, c) : '', text:c.text}))
   const title = plain(inlineText(headingTitle(project.title))) || 'Untitled'
   const acts = (only === undefined ? chapters : chapters.slice(only, only + 1)).map(act => {

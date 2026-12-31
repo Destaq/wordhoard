@@ -38,13 +38,13 @@ final class BackupTests: PageTestCase {
         try await tap(web, "[data-action=import]")
         try await wait(for: "the file input") { try await has(web, "#file") }
         // The way a chosen file reaches the page. The picker itself is Apple's.
-        _ = try await web.callAsyncJavaScript("""
+        _ = try await web.answer("""
             const chosen = new DataTransfer(), file = document.querySelector('#file')
             chosen.items.add(new File([backup], 'wordhoard-backup.json', {type: 'application/json'}))
             file.files = chosen.files
             if (!file.files.length) throw Error('No file')
             file.dispatchEvent(new Event('change'))
-            """, arguments: ["backup": XCTUnwrap(String(data: json, encoding: .utf8))], in: nil, contentWorld: .page)
+            """, ["backup": XCTUnwrap(String(data: json, encoding: .utf8))])
         try await tap(web, "#import-result [data-action=do-import]")
         // It says what it restored once it has read everything back.
         try await wait(for: "the restored writing") { try await call(web, "return document.querySelector('#modal').textContent").contains("Skipped") }
@@ -94,6 +94,25 @@ final class BackupTests: PageTestCase {
         try await restore(web, json)
         let again = try await documents(export(web))
         compare(again, before)
+    }
+
+    // Settings says that a copy is made by itself. The journal and its copies are also
+    // part of the phone's own iCloud or computer backup, which leaves out only temporary
+    // folders and what an app marks.
+    func testDailyCopiesAreMadeAndPartOfTheDevicesBackup() throws {
+        XCTAssertEqual(DataFolder.home.deletingLastPathComponent().standardizedFileURL, URL.applicationSupportDirectory.standardizedFileURL)
+        let home = folder.appending(component: "Wordhoard"), service = try WebService(home: home, publicRoot: WebService.assets())
+        let day = { (ago: Double) in Date(timeIntervalSinceNow: -ago * 86_400).formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) }
+        for (ago, revision) in [(1.0, 0), (0, 0)] {
+            let page: [String: Any] = ["text": "Low water.", "origins": [[0, 10, "typed", day(ago)] as [Any]], "revision": revision]
+            XCTAssertEqual(try service.journal.save(day(ago), page).0, 200)
+        }
+        let copies = try DataFolder.backupFiles(home.appending(component: "backups"))
+        XCTAssertEqual(copies.count, 1)
+        for path in ["", "journal.sqlite3", "backups"] + copies.map({ "backups/" + $0 }) {
+            let file = path.isEmpty ? home : home.appending(path: path)
+            XCTAssertEqual(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, false, path)
+        }
     }
 
     // Writes here on top of the Mac's backup.

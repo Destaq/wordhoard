@@ -62,12 +62,12 @@ export interface SyncPage {
   open(): { today: string, entry: Entry, project: Project | null, chapter: Chapter | null } | undefined
   // Someone may be about to go on with a sentence.
   busy(): boolean
+  // Today is on screen, and nobody has begun anything yet.
+  fresh(): boolean
   // Runs a change of the layout without moving what is being read.
   still(change: () => void): void
   go(name: string): void
   settings(): void
-  // Something outside this file depends on whether sync is on.
-  changed(): void
   choose(name: string, pair: Pair, choice: Choice): void
   restore(name: string, copy: Kept): void
 }
@@ -96,18 +96,17 @@ export function startSyncUI(side: SyncPage) {
     const line = document.querySelector('#sync-line')
     if (line && !(event.target instanceof Node && line.contains(event.target))) line.classList.add('passed')
   }, { passive: true })
+  if (onIphone()) {
+    for (const type of ['input', 'keydown', 'pointerdown']) window.addEventListener(type, () => { touched = true }, { passive: true, capture: true })
+    // The next time the app comes to the front is a new beginning.
+    document.addEventListener('visibilitychange', () => { if (document.hidden) touched = asked = false })
+  }
   // Away from the window, nobody is reading. A line can come or go.
   for (const type of ['blur', 'savedrevision']) window.addEventListener(type, () => { drawLine() })
   void refresh()
 }
 // Nothing goes to iCloud until the writer does something.
 const pausedStates = ['signedOut', 'otherAccount', 'otherPlace', 'otherLibrary', 'zoneLost', 'update', 'unsupported']
-/** Whether iCloud really holds a second copy, also of what was written lately. */
-export function syncKeeps() {
-  if (!status?.enabled || !status.lastSent || pausedStates.includes(status.state)) return false
-  const since = read('sync-waiting', 0)
-  return !since || Date.now() - since < 2 * day
-}
 
 /** Whatever a store or an app sends, the page must be able to show it. */
 export function readStatus(value: unknown): SyncStatus | undefined {
@@ -132,9 +131,11 @@ function take(value: unknown) {
   const { waiting, rejected } = next, since = read('sync-waiting', 0)
   if (!next.enabled || !waiting && !rejected?.length && next.state !== 'signedOut') { if (since) remember('sync-waiting', 0) }
   else if (!since) remember('sync-waiting', Date.now())
+  // Whoever has had it on knows where it is.
+  if (next.enabled) answered()
   drawSettings()
   drawLine()
-  page?.changed()
+  void offerSync()
   return true
 }
 /** Reads the store's own account, which needs no network. */
@@ -149,7 +150,7 @@ export async function refresh() {
     // The store can't know whether the app has looked since the last word was saved.
     unread = !missing && !take(isRecord(data) ? { ...data, unsure: true } : data)
   } catch { unread = true }
-  if (missing || unread) { drawSettings(); page.changed() }
+  if (missing || unread) drawSettings()
 }
 
 // ---- The app around the page
@@ -424,10 +425,10 @@ const shown = (key: string) => document.querySelector('#sync-line')?.getAttribut
 export function drawLine(drawn = false) {
   if (!page) return
   const line = document.querySelector('#sync-line'), open = page.open()
-  // Words that were nearly lost come first, and the backup notice. One line is enough.
+  // Words that were nearly lost come first. One line is enough.
   if (gone && (drawn && gone.drawn || !open)) gone = undefined
   if (gone) gone.drawn = true
-  const next = document.querySelector('#unsaved,#backup-notice') ? undefined :
+  const next = document.querySelector('#unsaved') ? undefined :
     gone ? { key: 'gone', text: gone.text, button: { action: 'sync-gone', label: 'Read it', data: { name: gone.name } } } :
     status && pageLine(status, open, Date.now())
   if (!next && !line || next && shown(next.key + next.text)) return
@@ -519,6 +520,29 @@ function cardView({ text, names, buttons: list }: Card) {
   return `<div class="sync-card"><p>${escape(first)}</p>${several}${paragraphs(rest)}${buttons(list)}</div>`
 }
 
+// ---- One offer, on an iPhone or iPad
+
+// Someone has touched the page, or the app was asked about iCloud, since it came to the front.
+let touched = false, asked = false
+const offer = 'sync-offered'
+function answered() { if (!read(offer, 0)) remember(offer, Date.now()) }
+/** Sync stays off until the writer says so, and few would look for it in Settings. So
+ *  Wordhoard asks once, on opening Today. Whoever has begun something isn't interrupted.
+ *  Until the answer nothing goes to iCloud, and the app only asks if someone is signed in. */
+export async function offerSync() {
+  const now = () => !!page && !!status && !status.enabled && !touched && !read(offer, 0) && page.fresh()
+  if (!onIphone() || asked || !now()) return
+  asked = true
+  const app: Bridge | undefined = window.webkit?.messageHandlers?.wordhoard
+  let reply: unknown
+  try { reply = await app?.postMessage({ action: 'sync', do: 'offer' }) } catch { return }
+  if (!isRecord(reply) || reply.available !== true || !now()) return
+  popup('Write on all your devices', `<p>Wordhoard can keep your journal and manuscripts the same on your ${syncsWith}, through your own iCloud account.</p>
+    ${buttons([{ action: 'sync-enable', label: 'Sync with iCloud', primary: true }], 'Not now')}`)
+  // Closed in any way, it doesn't come back. The switch stays in Settings.
+  modal.addEventListener('close', answered, { once: true })
+}
+
 // ---- Turning it on and off
 
 /** Shows progress in this dialog and what went wrong. It can be closed at any time. */
@@ -566,6 +590,7 @@ async function carryOut(order: Order) {
   return reply
 }
 function turnOn() {
+  answered()
   popup('Turn on iCloud sync?', nothingHere() ? `<p>There’s no writing on ${device()} yet. If your journal and manuscripts are in iCloud, they come here, and sync keeps them the same from then on.</p>
     ${wording.joinFirst && `<p>${wording.joinFirst}</p>`}
     ${buttons([{ action: 'sync-enable', label: 'Turn on sync', primary: true }], 'Keep sync off')}` : `<p>Wordhoard first saves a backup on ${device()}. Then it puts your writing in your iCloud account.</p>

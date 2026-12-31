@@ -5,6 +5,7 @@ import './dom.mjs'
 import { everyExport, script, story } from './every-export.ts'
 import { countWords } from '../src/journal.ts'
 import { exportMarkdown, formerly, htmlDocument, lexMarkdown, markdown } from '../src/markdown.ts'
+import { straighten } from '../src/quotes.ts'
 import { markedChapters } from '../src/scenes.ts'
 import { Marked } from '../src/vendor/marked.esm.ts'
 
@@ -116,7 +117,7 @@ test('emphasis in a script never depends on how the line starts, and nothing els
   const all = await everyExport(script('MARA\n' + lines.join('\n') + '\n\n***\n\n> *Later* <\n\n1945. *We* fled.'))
   const shown = [...lines.map(line => line.replace(/\*(?=\S)|(?<=\S)\*/g, '')), '***', '1945. We fled.']
   for (const [name, text] of Object.entries(all.text)) for (const line of shown)
-    assert.ok(text.replaceAll('…', '...').includes(line), name + ' lost ' + line + ' in ' + text)
+    assert.ok(straighten(text).replaceAll('…', '...').includes(line), name + ' lost ' + line + ' in ' + text)
   for (const xml of [all.xml.html, all.xml.epub]) assert.equal(xml.match(/<em>/g)?.length, 12)
   assert.equal(all.xml.word.match(/<w:i\/>/g)?.length, 12)
   assert.doesNotMatch(all.xml.html, /<(?:ul|ol|h\d|hr|blockquote)/)

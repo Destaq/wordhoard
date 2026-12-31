@@ -9,6 +9,7 @@ import { lexMarkdown, markdown } from '../src/markdown.ts'
 import { chapterTexts } from '../src/manuscript.ts'
 import { chapterMarkdown } from '../src/references.ts'
 import { entryDocx, manuscriptDocx, prepareScript, prepareSubmission, roundedWords, xml, type Manuscript, type SubmissionDetails } from '../src/docx.ts'
+import { straighten } from '../src/quotes.ts'
 import { isRecord } from '../src/types.ts'
 import { readZip } from './pdf-text.ts'
 import { runWith } from './run-with.ts'
@@ -242,7 +243,7 @@ test('textutil reads every paragraph of a tricky manuscript exactly', () => {
     'Ada Nováková\tAbout 450 words', '12 Lake & Hill', 'Praha 1', '+420 123 456 789', 'ada@example.com',
     'example.com', 'Active member, SFWA', 'The Crossing', 'by L. D’Arcy',
     '', 'The Wall', '1945. We fled.', '1968. We returned.', '1989.', 'The Wall came down.',
-    '“Wait—”  Надя whispered.  “It’s 美咲…”', '"I know," he said. "Don\'t..."',
+    '“Wait—”  Надя whispered.  “It’s 美咲…”', '“I know,” he said. “Don’t...”',
     'One more night', 'and then home.', '<!-- replace the ending -->', 'Keep the key1.', '003) First', '7) Last', '• A map', '• A compass',
     'You must leave.', ...dividers.map(() => '#'), 'He folded the note.', 'Then he left.',
     '', 'Chapter 2', '', 'The River', 'Another letter2.', long, 'END', 'Notes', '[1] Brass.', '[2] Unsigned.'
@@ -377,7 +378,7 @@ test('textutil reads the same visible words as reading view for a book and its i
     assert.ok(start > 0 && end > start)
     const body = paragraphs.slice(start + 1, end)
     if (paragraphs[end + 1] === 'Notes') body.push(...paragraphs.slice(end + 2))
-    assert.deepEqual(plainWords(body.join('\n')), readerWords(source), 'chapter ' + only)
+    assert.deepEqual(plainWords(body.join('\n')).map(straighten), readerWords(source), 'chapter ' + only)
     assert.doesNotMatch(doc, /never\.png|example\.org|dropped|Earlier version/)
     if (only === undefined) {
       assert.match(doc, /<w:tbl>.*<w:tr>.*<w:tc>.*<w:jc w:val="right"\/>/s)

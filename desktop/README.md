@@ -179,10 +179,21 @@ Settings → Keyboard → Text Input, and straight when it's off. Substitutions 
 Smart Quotes in the right-click menu overrules it for Wordhoard. WebKit only
 changes quotes in some places, so the app switches that off for itself and
 the page does it for every quote. Undo right after a quote gives the straight
-one back, except in titles. Pasted and imported text keeps its quotes. To
-change the quotes and apostrophes already there, choose **Change straight
-quotes to curly…** in the writing options, or **Change curly quotes to
-straight…** if you type straight ones.
+one back, except in titles.
+
+Pasted, dictated and imported text gets the same kind. Text that already has
+the other kind changes a paragraph at a time: when you edit a paragraph, its
+quotes and apostrophes are put right in the same step. Undo brings the old
+ones back, and those stay until you restart the app. Word files and script
+PDFs have one kind throughout. Books, ePubs and journal PDFs always have curly
+ones. Markdown, Fountain, plain text, HTML and backups are the text as it is.
+Code, links, note names, measurements such as 6'2" and other languages' marks,
+as in „so“ and «so», are never changed.
+
+An iPhone or iPad doesn't tell apps how its keyboard is set, and with Spell
+check off, as it is at first, WebKit gives every quote straight. So Wordhoard
+curls them itself then. With Spell check on it goes by the last quote typed, and
+leaves everything alone if that was a straight one.
 
 ## How the page loads
 
@@ -304,7 +315,9 @@ desktop/build/Wordhoard.app/Contents/MacOS/Wordhoard
    Spelling.
 10. Type `"It's"` in the writing area and in an entry title, with
     Substitutions → Smart Quotes on and off in the right-click menu. Undo
-    once after the last quote.
+    once after the last quote. Then type a letter in a paragraph that has the
+    other kind. Its quotes change, those in the next paragraph don't, and one
+    Undo takes back both the letter and the quotes.
 
 ## Website releases
 
@@ -380,7 +393,7 @@ Once the release commit is on GitHub, upload both files together. Replace the
 version number, and put the release notes in `notes.md`.
 
 ```sh
-gh release create v1.2.2 --target main --title "Wordhoard 1.2.2" --notes-file notes.md \
+gh release create v1.3 --target main --title "Wordhoard 1.3" --notes-file notes.md \
   desktop/build/Wordhoard.dmg desktop/build/Wordhoard-update.dmg
 npm run downloads
 ```

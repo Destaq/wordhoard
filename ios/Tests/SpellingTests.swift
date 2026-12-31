@@ -38,7 +38,15 @@ final class SpellingTests: PageTestCase {
         await expect("‘hosue’ hosue-- well-knonw it’s", english, ["hosue", "hosue", "well-knonw"])
     }
 
+    // iOS fetches this dictionary from Apple some time after it is first asked for,
+    // so a new simulator doesn't have it yet. Without it these tests say nothing.
+    private func needCzech() async throws {
+        do { try await wait(for: "the Czech dictionary", seconds: 20) { await words("qzxwvkj", ["cs_CZ"]) == ["qzxwvkj"] } }
+        catch is Timeout { throw XCTSkip("This device has no Czech dictionary yet.") }
+    }
+
     func testAcceptsEveryLanguageTheWriterHasAKeyboardFor() async throws {
+        try await needCzech()
         let czech = "Starý muž seděl na břehu."
         let mixed = "He told us the old word břehu again, which nobody there had heard, and it was wierd."
         await expect(mixed, ["en_US"], ["břehu", "wierd"])
@@ -155,7 +163,8 @@ final class SpellingTests: PageTestCase {
     }
 
     // The writer adds a keyboard in Settings and comes back.
-    func testUsesTheLanguageOfANewKeyboard() async {
+    func testUsesTheLanguageOfANewKeyboard() async throws {
+        try await needCzech()
         var languages = ["en_US"], told: [String] = []
         let spelling = Spelling(languages: { languages })
         spelling.changed = { told.append($0) }

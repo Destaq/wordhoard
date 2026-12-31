@@ -46,6 +46,9 @@ export interface EditSelection {
   // reads the target snapshot on undo or redo. Ranges are replaced, never mutated.
   capture?: TextRanges
   restore?: TextRanges
+  // The text as this edit left it, and the quotes in it that were brought in
+  // line with the writer's own right after. They are all one undo step.
+  quotes?: {text:string, matches:readonly {start:number, end:number, replacement:string}[]}
 }
 
 export interface Entry extends Version, Pick<TextRanges,'typed'|'importRanges'|'ids'> {

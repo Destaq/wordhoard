@@ -7,6 +7,7 @@ import { madeOn } from './host.ts'
 import { addressedLetters, combined, firstOwners, sliceDocument, uniform, uniqueSource } from './origins.ts'
 import { isChapter, isDay, same, type BadgesBody, type BookBody, type BookdayBody, type ChapterBody, type DayBody, type DeviceKind,
   type Doc, type DraftRow, type LegacyDay, type Pair, type Provenance, type SyncBody } from './records.ts'
+import { straighten } from './quotes.ts'
 import { castLimit, isRecord, type CastEdit, type Chapter } from './types.ts'
 
 export { canonical } from './records.ts'
@@ -141,7 +142,7 @@ function side(base: Lines, doc: Doc): Side {
 }
 
 interface Piece { doc: Doc, start: number, end: number }
-interface Item { cloud?: Line, here?: Line, base?: Line, tail?: Piece }
+interface Item { cloud?: Line, here?: Line, base?: Line, head?: Piece, tail?: Piece }
 const literal = (text: string): Piece => ({ doc: { text, origins: uniform(text, 'pasted') }, start: 0, end: text.length })
 const cut = ({ doc, start, end }: Piece) => doc.text.slice(start, end)
 // One side changed it: that side. Both did, or there is nothing to compare: the cloud's.
@@ -242,20 +243,30 @@ function rewritten(old: string, now: string) {
 }
 
 // Text added after the same line on both sides, or on one side while the
-// other changed its beginning. The only merge inside a paragraph.
+// other changed its beginning. The only merge inside a paragraph. A device also
+// evens out the quotes of a paragraph that is worked on. Its words are still the
+// same then, letter for letter, and the curly ones stay.
 function addedAtEnd(old: string, cloud: Line, here: Line, theirs: Doc, ours: Doc): Item | undefined {
   if (cloud.text === here.text) return
+  const was = straighten(old), there = straighten(cloud.text), mine = straighten(here.text), size = old.length
+  const curly = (text: string) => text.match(/[“”„‘’‚]/g)?.length ?? 0
+  if (there === mine) return curly(cloud.text) >= curly(here.text) ? { cloud } : { here }
   // Only whole words: "ca" is not the beginning of "came" to whoever wrote it.
-  const further = (long: string, short: string) => long.startsWith(short) && short.includes(old) &&
+  const further = (long: string, short: string) => long.startsWith(short) && short.includes(was) &&
     !(/[\p{L}\p{M}\p{N}]$/u.test(short) && /^[\p{L}\p{M}\p{N}]/u.test(long.slice(short.length)))
-  if (further(cloud.text, here.text)) return { cloud }
-  if (further(here.text, cloud.text)) return { here }
-  const ending = old.length >= 20 && old.slice(-20)
+  const rest = (doc: Doc, line: Line, from: number): Piece => ({ doc, start: line.start + from, end: line.end })
+  if (further(there, mine))
+    return curly(cloud.text.slice(0, mine.length)) >= curly(here.text) ? { cloud } : { here, tail: rest(theirs, cloud, mine.length) }
+  if (further(mine, there))
+    return curly(here.text.slice(0, there.length)) >= curly(cloud.text) ? { here } : { cloud, tail: rest(ours, here, there.length) }
+  const ending = size >= 20 && was.slice(-20)
   if (!ending) return
-  if (cloud.text.startsWith(old) && here.text.endsWith(ending))
-    return { here, tail: { doc: theirs, start: cloud.start + old.length, end: cloud.end } }
-  if (here.text.startsWith(old) && cloud.text.endsWith(ending))
-    return { cloud, tail: { doc: ours, start: here.start + old.length, end: here.end } }
+  // The whole line can still be there after a new beginning.
+  const whole = (longer: Line, text: string, other: Line) => text.endsWith(was) && curly(other.text.slice(0, size)) > curly(longer.text.slice(-size))
+  if (there.startsWith(was) && mine.endsWith(ending))
+    return whole(here, mine, cloud) ? { cloud, head: { doc: ours, start: here.start, end: here.end - size } } : { here, tail: rest(theirs, cloud, size) }
+  if (mine.startsWith(was) && there.endsWith(ending))
+    return whole(cloud, there, here) ? { here, head: { doc: theirs, start: cloud.start, end: cloud.end - size } } : { cloud, tail: rest(ours, here, size) }
 }
 
 function compose(items: Item[], old: Lines | undefined, theirs: Lines, ours: Lines): Doc {
@@ -298,7 +309,7 @@ function compose(items: Item[], old: Lines | undefined, theirs: Lines, ours: Lin
 
   const pieces: Piece[] = []
   let fromCloud = true, fromHere = true
-  for (const [i, { cloud, here, base, tail }] of items.entries()) {
+  for (const [i, { cloud, here, base, head, tail }] of items.entries()) {
     const opens = !i, was = old && aboveOf(old, base, opens && base?.above === 0)
     const firstHere = [cloud, here].filter(line => line?.above === 0)
     const above = opens && !firstHere.length ? undefined :
@@ -310,8 +321,10 @@ function compose(items: Item[], old: Lines | undefined, theirs: Lines, ours: Lin
     if (!line) continue
     if (useCloud) fromHere = false
     else fromCloud = false
+    if (head) pieces.push(head)
     pieces.push({ doc: source.doc, start: line.start, end: line.end })
-    if (tail) { pieces.push(tail); fromCloud = fromHere = false }
+    if (tail) pieces.push(tail)
+    if (head || tail) fromCloud = fromHere = false
     if (i < items.length - 1) pieces.push(changed(old && breakOf(old, base), breakOf(theirs, cloud), breakOf(ours, here)) ?? literal(usual))
   }
   const rest = (from?: Lines): Piece | undefined => from?.lines.length ? { doc: from.doc, start: from.end, end: from.doc.text.length } : undefined

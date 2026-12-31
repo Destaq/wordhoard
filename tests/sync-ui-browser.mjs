@@ -31,6 +31,8 @@ const counts = (days, books) => ({days, books})
 // What is on screen, and how to get there.
 const press = selector => page => page.locator(selector).first().click()
 const states = {
+  // Never on a Mac.
+  offer:{at:'opening', touch:true, signedIn:true, status:{enabled:false, state:'off'}, then:[page => page.getByText('Write on all your devices').waitFor()]},
   off:{status:{enabled:false, state:'off'}},
   'turn-on':{status:{enabled:false, state:'off'}, then:[press('#sync-on')]},
   'turning-on':{status:{enabled:false, state:'off'}, app:() => new Promise(() => {}), then:[press('#sync-on'), press('[data-action=sync-enable]')]},
@@ -126,6 +128,7 @@ function deskFor(kind, state) {
   desk.versions['chapter.' + chapterId(1)] = {name:'chapter.' + chapterId(1), here:{id:chapterId(1), book:book.id, title:'', text:lines.join('\n')}, cloud:{id:chapterId(1), book:book.id, title:'', text:[...lines].reverse().join('\n')}}
   desk.status = state.status
   if (state.app) desk.app = state.app
+  if (state.signedIn) desk.signedIn = true
   return desk
 }
 async function open(desk, {kind, theme, width, height, insets, scale = 100}, state) {
@@ -147,7 +150,7 @@ async function open(desk, {kind, theme, width, height, insets, scale = 100}, sta
     addEventListener('DOMContentLoaded', () => {
       document.documentElement.style.fontSize = scale + '%'
       document.querySelector('meta[name=viewport]').content = 'width=device-width,initial-scale=1,viewport-fit=cover' })
-  }, {kind, touch, scale, seed:{theme, 'last-backup':desk.time - 864e5, ...state.seed}})
+  }, {kind, touch, scale, seed:{theme, ...state.seed}})
   await page.route('**/*', async route => {
     const request = route.request(), {pathname} = new URL(request.url())
     if (!pathname.startsWith('/api/')) return route.fulfill({path:fileURLToPath(new URL('../public' + (pathname === '/' ? '/index.html' : pathname), import.meta.url))})
@@ -193,11 +196,11 @@ const problems = touch => {
   return found
 }
 for (const device of devices) if (!on || on.includes(device.name)) for (const [name, state] of Object.entries(states))
-  if ((!only || only.includes(name)) && (!device.only || device.only.includes(name))) test(`${device.name}: ${name}`, async () => {
+  if ((!only || only.includes(name)) && (!device.only || device.only.includes(name)) && !(state.touch && device.kind === 'mac')) test(`${device.name}: ${name}`, async () => {
     const desk = deskFor(device.kind, state), {page, errors} = await open(desk, device, state)
     try {
       if (!state.at) await page.locator('[data-go=settings]:visible, [data-action=settings]:visible').first().click()
-      else await page.evaluate(({at, id}) => {
+      else if (state.at !== 'opening') await page.evaluate(({at, id}) => {
         const button = document.createElement('button')
         Object.assign(button.dataset, at === 'today' ? {go:'today'} : {action:'open', id:'64f81d73-dff9-4442-8ab3-60913d25cb5d', chapter:id})
         document.body.append(button)

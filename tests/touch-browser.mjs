@@ -152,7 +152,7 @@ const views = {
   'today-typing': keyboard,
   month: page => tap(page, '.month-title'),
   options: page => tap(page, '#dock [data-action=more]'),
-  quotes: both(async page => { await page.focus('#editor'); await page.keyboard.insertText('“Fog,” she said. "It\'s late," he said. ') }, menu('quotes')),
+  'options-manuscript': both(book(novel.id), page => tap(page, '#dock [data-action=more]')),
   'export-entry': menu('export-one'),
   'past-day': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }),
   'past-find': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }, menu('find')),
@@ -173,7 +173,7 @@ const views = {
   'export-journal': both(page => tap(page, '.month-title'), page => tap(page, '#modal [data-action=all-text],#modal [data-action=export-month]')),
   versions: both(book(novel.id), menu('versions')),
   reading: both(book(novel.id), menu('preview')),
-  formatting: menu('formatting'),
+  formatting: both(go('settings'), page => tap(page, '#main [data-action=formatting]')),
   find: both(menu('find'), async page => { await page.fill('#find-query', 'the'); await page.waitForTimeout(400) }),
   'find-typing': both(book(novel.id), menu('find'), async page => { await page.fill('#find-query', 'the') }, raise),
   'find-replace': both(book(novel.id), menu('find'), async page => { await page.fill('#find-query', 'the'); await tap(page, '#find-toggle') }, raise),
@@ -196,7 +196,7 @@ const views = {
   'stats-craft': stats('craft', unfold),
   cast: stats('craft', both(unfold, page => tap(page, '[data-cast]'), page => page.waitForSelector('#cast-form'))),
   'cast-changes': stats('craft', both(unfold, page => tap(page, '[data-cast-changes]'), page => page.waitForSelector('#cast-form'))),
-  'daily-stats': both(page => page.evaluate(date => window.wordhoard.open({day:date}), daily).then(() => page.waitForTimeout(500)), menu('daily'), async page => { await page.waitForTimeout(1200) }, unfold),
+  'daily-stats': both(page => page.evaluate(date => window.wordhoard.open({day:date}), daily).then(() => page.waitForTimeout(500)), page => tap(page, '#wordcount'), async page => { await page.waitForTimeout(1200) }, unfold),
   badges: both(go('badges'), page => page.waitForTimeout(1500)),
   share: both(go('badges'), async page => { await page.waitForTimeout(1000); await tap(page, '#main .page-top .btn'); await page.waitForTimeout(500) }),
   settings: go('settings'),
@@ -334,6 +334,8 @@ for (const [device, limits] of [...[...all.slice(0, 3), large].map(device => [de
     }, text)
     assert.ok(full && Math.abs(full - empty) < 1 && Math.abs(full - plain) < 1, JSON.stringify([full, empty, plain]))
   }
+  // "Wednesday, December 30th, 2026" takes two lines on a narrow iPhone, and most days one.
+  await page.evaluate(() => { document.querySelector('#main h1 button').textContent = 'Tuesday, December 29th, 2026' })
   found.today = await textTop(page, '#editor')
   await stays('#editor')
   titles.push(await textTop(page, '#main h1'))
@@ -445,6 +447,28 @@ for (const [device, scale] of [[narrow, 100], [all[0], 100], [all[0], 135], [iph
   }))
   assert.ok(rows.length)
   for (const row of rows) assert.deepEqual(row.slice(1), [1, false], JSON.stringify(row))
+}, scale)
+// The menu has no way to Settings, so the header has to be a tap away.
+for (const [device, scale] of [[all[0], 100], [all[0], 135], [iphone, 135], [sideways, 100], [sideways, 135], [split, 135], [all[3], 135], [ipad, 135]]) once(`Writing options at ${device.name} and ${scale}`, device, {'last-book':novel.id}, async page => {
+  await views.options(page)
+  if (shots) await page.screenshot({path:join(shots, `options-${device.name}-${scale}.png`)})
+  const rows = await page.locator('#modal .menu-btn').evaluateAll(all => all.map(el => {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    return [el.textContent.trim(), new Set([...range.getClientRects()].map(b => Math.round(b.bottom))).size, el.getBoundingClientRect().height >= 43.5]
+  }))
+  assert.equal(rows.length, 5)
+  if (device !== sideways) assert.ok(await page.evaluate(() => { const box = document.querySelector('#modal'); return box.scrollHeight <= box.clientHeight + 1 }), 'the menu scrolls')
+  assert.ok(rows.every(row => row[2]), JSON.stringify(rows))
+  await tap(page, '#modal [data-action=close]')
+  for (const open of [views.today, book(novel.id), go('library')]) {
+    await open(page)
+    await page.evaluate(() => scrollTo(0, 0))
+    const gear = await page.locator('#mast [data-go=settings]').boundingBox(), {width, height} = page.viewportSize()
+    assert.ok(gear.x >= 0 && gear.x + gear.width <= width && gear.y >= 0 && gear.y + gear.height <= height, JSON.stringify(gear))
+    await tap(page, '#mast [data-go=settings]')
+    await page.waitForSelector('.settings #goal')
+  }
 }, scale)
 once('a badge stays off the state of sync', iphone, {}, async page => {
   const card = () => page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<section class="earned-card"><h2>The nest</h2></section>'))
@@ -634,6 +658,49 @@ once('a match opens in its chapter and the search returns to it', iphone, {'last
   assert.equal(await page.inputValue('#all-query'), 'cold iron')
   assert.equal(await page.locator('#all-results [aria-selected=true]').getAttribute('id'), id)
 })
+for (const [where, device] of [['iPhone', iphone], ['iPad', split]]) once(`a long day opens with the header in view on ${where}, and a pull brings it back`, device, {}, async page => {
+  await go('library')(page)
+  await go('write')(page)
+  await page.addStyleTag({content:'#editor{min-height:3000px!important}'})
+  const header = () => page.evaluate(() => {
+    const mast = document.querySelector('#mast'), box = mast.getBoundingClientRect(), settings = mast.querySelector('[data-go=settings]').getBoundingClientRect()
+    const hit = document.elementFromPoint(settings.x + settings.width / 2, settings.y + settings.height / 2)
+    return Math.round(box.top) === 0 && !!hit?.closest('[data-go=settings]')
+  })
+  const gone = () => page.evaluate(() => document.querySelector('#mast').getBoundingClientRect().bottom <= 0)
+  await page.evaluate(() => scrollTo(0, 900))
+  await page.waitForTimeout(100)
+  assert.ok(await header())
+  const cdp = await page.context().newCDPSession(page), x = device.width / 2, y = 400
+  const touch = (type, at) => cdp.send('Input.dispatchTouchEvent', {type, touchPoints:type === 'touchEnd' ? [] : [{x, y:at}]})
+  const drag = async by => {
+    await touch('touchStart', y)
+    for (let i = 1; i <= 8; i++) { await touch('touchMove', y + by * i / 8); await page.waitForTimeout(20) }
+    await touch('touchEnd')
+    await page.waitForTimeout(400)
+  }
+  await drag(-150)
+  assert.ok(await gone())
+  await drag(120)
+  assert.ok(await header())
+  if (shots) await page.screenshot({path:join(shots, `header-${where}.png`)})
+  // A warning that stays at the top is never behind it.
+  assert.equal(await page.evaluate(() => {
+    const warning = document.createElement('aside')
+    warning.className = 'notice'
+    warning.textContent = 'This draft isn’t saved.'
+    document.querySelector('main').prepend(warning)
+    const box = warning.getBoundingClientRect(), seen = warning.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    warning.remove()
+    return seen && box.top >= 0
+  }), true)
+  await page.evaluate(() => document.querySelector('#editor').focus({preventScroll:true}))
+  await raise(page)
+  assert.equal(await page.locator('#mast').isVisible(), false)
+  await native(page, {kind:'keyboard', visible:'no'})
+  await page.waitForTimeout(200)
+  assert.ok(await header())
+})
 once('an iPhone on its side', sideways, {'last-book':novel.id}, async page => {
   await book(novel.id)(page)
   assert.deepEqual(await page.evaluate(small), [])
@@ -661,7 +728,7 @@ once('a tap shows the value of a bar', iphone, {}, async page => {
 once('a finger reads the writing pace chart', iphone, {}, async page => {
   await page.evaluate(day => window.wordhoard.open({day}), paced.date)
   await page.waitForTimeout(500)
-  await menu('daily')(page)
+  await tap(page, '#wordcount')
   const plot = page.locator('.ins-pace .ins-plot'), reading = page.locator('.ins-reading'), words = async () => (await reading.innerText()).replaceAll('\u202f', ' ')
   assert.equal(await page.locator('.ins-gap .timed').count(), 2)
   await plot.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}))
@@ -737,52 +804,6 @@ once('the keyboard keeps the text still on an iPhone on its side', sideways, {'l
     assert.equal(await page.locator('#mast').isHidden(), !name.startsWith('closing'))
   }
 })
-for (const [name, device] of [['iPhone', iphone], ['iPhone on its side', sideways], ['iPad', all[3]]]) once('the backup notice leaves room to write on an ' + name, device, {}, async page => {
-  const notice = page.locator('#backup-notice'), tomorrow = new Date()
-  // It only shows on a page without words, and the seed has written today's.
-  assert.equal(await notice.count(), 0)
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  tomorrow.setHours(9, 0, 0, 0)
-  await page.clock.install({time:tomorrow})
-  await page.reload()
-  await notice.waitFor()
-  await page.evaluate(() => document.fonts.ready)
-  if (shots) for (const theme of ['day', 'cream', 'night']) {
-    await page.evaluate(theme => { document.documentElement.dataset.theme = theme }, theme)
-    await page.waitForTimeout(250)
-    await page.screenshot({path:join(shots, `backup-notice-${device.name}-${theme}.png`)})
-  }
-  assert.ok((await notice.boundingBox()).height < Math.max(device.height * .16, 70))
-  assert.ok(await top(page, '#editor') < device.height * .7, String(await top(page, '#editor')))
-  assert.deepEqual((await page.evaluate(small)).filter(found => found.includes('backup')), [])
-  const close = () => tap(page, '#backup-notice [data-action=close-backup-notice]'), focused = () => page.evaluate(() => document.activeElement.id)
-  await keyboard(page)
-  assert.ok(await notice.isHidden())
-  // With a hardware keyboard the caret stays in the text, and nothing covers
-  // the notice. Closing it must not take the next letter away from the text.
-  await native(page, {kind:'keyboard', visible:'no'})
-  await close()
-  assert.equal(await notice.count(), 0)
-  assert.equal(await focused(), 'editor')
-  await page.keyboard.type('Rain')
-  assert.equal(await page.evaluate(() => document.querySelector('#editor').value), 'Rain')
-  // Without one, the caret goes when the keyboard does. The text must not get
-  // it back, or the keyboard would open again.
-  for (const _ of 'Rain') await page.keyboard.press('Backspace')
-  assert.ok(await page.evaluate(() => window.wordhoard.flush()))
-  await page.evaluate(() => localStorage.removeItem('ink:backup-notice'))
-  await page.reload()
-  await notice.waitFor()
-  await keyboard(page)
-  await page.evaluate(() => window.wordhoard.command('hide-keyboard'))
-  await native(page, {kind:'keyboard', visible:'no'})
-  await close()
-  assert.equal(await focused(), 'main')
-  await go('library')(page)
-  await tap(page, '#mast .logo')
-  await page.waitForTimeout(500)
-  assert.equal(await notice.count(), 0)
-})
 once('a backup that fails leaves the writer in the text', iphone, {}, async page => {
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
@@ -796,8 +817,10 @@ once('a backup that fails leaves the writer in the text', iphone, {}, async page
     await held
     await route.fulfill({status:500, json:{error:'The disk is full.'}})
   })
-  await tap(page, '#backup-notice [data-action=backup]')
+  await go('settings')(page)
+  await tap(page, 'main .actions [data-action=backup]')
   await started
+  await go('today')(page)
   await page.focus('#editor')
   const saved = page.waitForResponse(reply => reply.request().method() === 'PUT' && reply.url().includes('/entries/'))
   await page.keyboard.type('The harbour ')
@@ -809,10 +832,8 @@ once('a backup that fails leaves the writer in the text', iphone, {}, async page
   assert.equal(await page.locator('#modal').evaluate(el => el.open), false)
   assert.equal(await page.evaluate(() => document.querySelector('#editor').value), 'The harbour was still.')
 })
-once('a finished backup leaves the goal being typed in Settings', iphone, {'last-backup':Date.now() - 8 * 864e5}, async page => {
+once('a finished backup leaves the goal being typed in Settings', iphone, {}, async page => {
   await go('settings')(page)
-  const due = page.locator('#backup-due')
-  await due.waitFor()
   let finish, asked
   const held = new Promise(resolve => { finish = resolve }), started = new Promise(resolve => { asked = resolve })
   await page.route('**/api/backup', async route => {
@@ -820,14 +841,15 @@ once('a finished backup leaves the goal being typed in Settings', iphone, {'last
     await held
     await route.continue()
   })
-  await tap(page, '#backup-due [data-action=backup]')
+  await tap(page, 'main .actions [data-action=backup]')
   await started
   await page.fill('#goal', '1234')
   const file = page.waitForEvent('download')
   finish()
   await file
   await native(page, {kind:'shared', done:'yes'})
-  await due.waitFor({state:'detached'})
+  const date = await page.evaluate(() => new Date().getFullYear())
+  await page.waitForFunction(year => document.querySelector('#last-backup').textContent.includes(`, ${year}.`), date)
   assert.equal(await page.inputValue('#goal'), '1234')
   assert.equal(await page.evaluate(() => document.activeElement.id), 'goal')
 })

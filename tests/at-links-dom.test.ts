@@ -458,5 +458,5 @@ test('the PDF and Word document of a journal entry hold the words of a link too'
   assert.deepEqual(pages.map(p => p.lines.map(l => l.text)), [['Saturday', 'Rain', '“Read The *Low* Water,” she said.', 'Not on @December 31, 2026.']])
   const word = readZip(entryDocx({title:'Rain', date:'Saturday', text}, 'US Letter')).files.get('word/document.xml') ?? ''
   assert.doesNotMatch(word, /wordhoard|Courier/)
-  assert.match(word.replace(/<[^>]+>/g, ''), /&quot;Read The \*Low\* Water,&quot; she said\..*Not on @December 31, 2026\./)
+  assert.match(word.replace(/<[^>]+>/g, ''), /“Read The \*Low\* Water,” she said\..*Not on @December 31, 2026\./)
 })

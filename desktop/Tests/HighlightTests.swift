@@ -17,8 +17,8 @@ final class HiddenPage {
     private let surface: @convention(c) (CFTypeRef) -> Unmanaged<IOSurfaceRef>?
 
     // Waits until the app has opened its page for today.
-    static func open(_ home: URL) async throws -> HiddenPage {
-        let page = HiddenPage(try WebService(home: home, publicRoot: URL(filePath: "../public")))
+    static func open(_ home: URL, accelerated: Bool = true) async throws -> HiddenPage {
+        let page = HiddenPage(try WebService(home: home, publicRoot: URL(filePath: "../public")), accelerated: accelerated)
         var ready = false
         for _ in 0..<100 where !ready {
             try await Task.sleep(for: .milliseconds(100))
@@ -28,11 +28,32 @@ final class HiddenPage {
         return page
     }
 
-    private init(_ service: WebService) {
+    // A virtual Mac may have no graphics that WebKit in macOS 27 can use. Every
+    // page then stays blank, in Safari as well, unless WebKit draws without them.
+    // Nil if it draws nothing even so. Only the control tells that from a mark
+    // that is missing: it's a plain color behind the text, drawn with the marks.
+    static func openDrawn(_ home: URL) async throws -> HiddenPage? {
+        for accelerated in [true, false] {
+            let page = try await open(home.appending(component: accelerated ? "accelerated" : "plain"), accelerated: accelerated)
+            _ = try await page.run("document.querySelector('#editor').style.background = '#0ff'")
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(100))
+                if page.marks.control > 100 {
+                    if !accelerated { print("WebKit draws nothing with the graphics of this Mac, so the marks of Find are checked without them") }
+                    return page
+                }
+            }
+            page.close()
+        }
+        return nil
+    }
+
+    private init(_ service: WebService, accelerated: Bool) {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CAIOSurfaceGetIOSurface")
         surface = unsafeBitCast(symbol!, to: (@convention(c) (CFTypeRef) -> Unmanaged<IOSurfaceRef>?).self)
         view = makeWebView(service: service, url: SchemeHandler.url, offscreen: true)
+        if !accelerated { view.configuration.preferences.setValue(false, forKey: "acceleratedDrawingEnabled") }
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.ignoresMouseEvents = true
@@ -50,30 +71,42 @@ final class HiddenPage {
         try await view.callAsyncJavaScript(script, contentWorld: .page) as? [String: Double] ?? [:]
     }
 
-    // The pixels of the match, which are magenta, and of the others, in yellow.
-    private func marked(_ layer: CALayer) -> (match: Int, found: Int) {
-        var count = (match: 0, found: 0)
+    // What a layer shows. Without the graphics processor it's an image.
+    private func picture(_ layer: CALayer) -> CIImage? {
+        guard let contents = layer.contents as CFTypeRef? else { return nil }
+        if CFGetTypeID(contents) == CGImage.typeID { return CIImage(cgImage: contents as! CGImage) }
+        guard CFCopyTypeIDDescription(CFGetTypeID(contents)) as String == "CAIOSurface" else { return nil }
+        return (surface(contents)?.takeUnretainedValue()).map { CIImage(ioSurface: $0) }
+    }
+
+    // The pixels of the match, which are magenta, of the others, in yellow, and
+    // of the control, in cyan.
+    typealias Marks = (match: Int, found: Int, control: Int)
+    private func marked(_ layer: CALayer) -> Marks {
+        var count: Marks = (0, 0, 0)
         guard !layer.isHidden, layer.opacity > 0 else { return count }
         for below in layer.sublayers ?? [] {
             let more = marked(below)
-            count = (count.match + more.match, count.found + more.found)
+            count = (count.match + more.match, count.found + more.found, count.control + more.control)
         }
-        if let contents = layer.contents as CFTypeRef?,
-           CFCopyTypeIDDescription(CFGetTypeID(contents)) as String == "CAIOSurface",
-           let shown = surface(contents)?.takeUnretainedValue() {
-            let image = CIImage(ioSurface: shown), width = Int(image.extent.width), height = Int(image.extent.height)
+        if let image = picture(layer) {
+            let width = Int(image.extent.width), height = Int(image.extent.height)
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             context.render(image, toBitmap: &pixels, rowBytes: width * 4, bounds: image.extent, format: .RGBA8,
                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-            for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i] > 240 {
-                if pixels[i + 1] < 15 && pixels[i + 2] > 240 { count.match += 1 }
-                if pixels[i + 1] > 240 && pixels[i + 2] < 15 { count.found += 1 }
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                switch (pixels[i], pixels[i + 1], pixels[i + 2]) {
+                case (241..., ..<15, 241...): count.match += 1
+                case (241..., 241..., ..<15): count.found += 1
+                case (..<15, 241..., 241...): count.control += 1
+                default: break
+                }
             }
         }
         return count
     }
 
-    var marks: (match: Int, found: Int) { view.layer.map { marked($0) } ?? (0, 0) }
+    var marks: Marks { view.layer.map { marked($0) } ?? (0, 0, 0) }
 
     // Drawing takes a moment, most of all on a busy Mac.
     func wait(match: Bool, found: Bool) async throws -> Bool {
@@ -102,7 +135,9 @@ final class HiddenPage {
 extension DesktopTests {
     @MainActor
     static func testMatchMark(in folder: URL) async throws {
-        let page = try await HiddenPage.open(folder.appending(component: "marks"))
+        guard let page = try await HiddenPage.openDrawn(folder.appending(component: "marks")) else {
+            return print("Skipped: the marks of Find, as WebKit draws nothing at all on this Mac")
+        }
         defer { page.close() }
         _ = try await page.run("""
             const style = new CSSStyleSheet()

@@ -41,11 +41,18 @@ export class Desk {
   load: ((name: string) => Promise<void> | undefined) | undefined
   answers: Record<string, string>[] = []
   orders: string[] = []
+  // What the app says before sync is offered, and how often it was asked.
+  signedIn: boolean | (() => Promise<boolean>) = false
+  offers = 0
   // The app around the page. Returns the next status, or what went wrong.
   app: (order: string) => Promise<Record<string, unknown>> | Record<string, unknown> = () => ({})
   tell = async (message: Record<string, unknown>) => {
     const order = [message.do, message.choice].filter(Boolean).join(' ')
     if (order === 'status') return this.status.enabled ? { ...this.status, notes: this.notes.length } : { enabled: false, state: 'off' }
+    if (order === 'offer') {
+      this.offers++
+      return { enabled: this.status.enabled, state: this.status.state, available: typeof this.signedIn === 'function' ? await this.signedIn() : this.signedIn }
+    }
     this.orders.push(order)
     const { failed, ...status } = await this.app(order)
     this.status = { ...this.status, ...status }

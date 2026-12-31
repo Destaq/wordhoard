@@ -106,3 +106,14 @@ test('Find treats straight and curly quotes alike beside words, but not on their
   assert.deepEqual(found('"'), ['"', '"'])
   assert.deepEqual(found('“'), ['“'])
 })
+
+test('a quotation needs no space before it in Chinese, Japanese and Thai', () => {
+  for (const [keys, text] of [
+    [`他说"你好"。然后她走了。`, '他说“你好”。然后她走了。'], [`他说:"你好。""再见。"`, '他说:“你好。”“再见。”'], [`他说："你好。"她说："再见。"`, '他说：“你好。”她说：“再见。”'],
+    [`彼は"すごい"と言った。`, '彼は“すごい”と言った。'], [`彼は'すごい'と言った。`, '彼は‘すごい’と言った。'], [`เขาพูดว่า"สวัสดี"แล้วไป`, 'เขาพูดว่า“สวัสดี”แล้วไป'],
+    [`小明's book`, '小明’s book'],
+  ] as const) {
+    assert.equal(curlText(keys, '', '', marksFor([keys])), text)
+    assert.equal(typed(keys, english), text)
+  }
+})

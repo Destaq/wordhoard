@@ -34,10 +34,15 @@ test('journal months, totals and streaks include manuscript days and retained go
   assert.equal(months.get('2026-03')?.words,4)
   assert.equal(months.get('2026-03')?.written,2)
   assert.equal(months.get('2026-02')?.written,1)
+  assert.equal(progress(new Map(),today,true), '<span>Day 1 starts with your first word.</span>')
   assert.match(progress(entries,today,true), /<strong>2-day streak<\/strong> · Day 4/)
+  // A new day doesn't show yesterday's number.
+  const morning = new Map(entries)
+  morning.delete(today)
+  assert.match(progress(morning,today,false), /^<span>(<strong>\d+-day streak<\/strong> · )?Day 4 starts with your first word\.<\/span>$/)
   entries.set(today, day(today))
   assert.match(progress(entries,today,true), /<strong>Day 4<\/strong> · 1-day streak/)
-  assert.match(progress(entries,'2026-03-04',true), /<strong>Day 4<\/strong> · 2 days this month/)
+  assert.match(progress(entries,'2026-03-04',true), /<span>Day 5 starts with your first word\.<\/span>/)
 })
 
 test('a day with journal and manuscript writing names both in the list of days', async () => {

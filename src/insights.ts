@@ -598,7 +598,7 @@ function habit(state: InsightsState) {
     ${distribution(data.starts.map((n,i)=>[['12–4 am','4–8 am','8 am–noon','12–4 pm','4–8 pm','8 pm–midnight'][i] ?? '',n]))}${tips.time}</section>` : ''
   const history=data.best ? `
     <section class="ins-block"><h3>All time</h3>
-    ${metrics([['Words',number(data.total)],['Days written',number(data.rows.length)],['Current streak',plural(data.streak.current,'day')],['Best streak',plural(data.streak.longest,'day')]])}
+    ${metrics([['Words',number(data.total)],['Days written',number(data.rows.length)],...streakRows(data.streak.current,data.streak.longest)])}
     ${note(`You met your goal ${data.streak.total===1?'once':number(data.streak.total)+' times'}. Your highest count was ${plural(data.best.count,'word')} on <button type="button" data-ins-date="${data.best.e.date}" class="ins-link">${shortDate(data.best.e.date)}</button>.`)}
     </section>
     ${fold('Writing patterns',times?'Weekdays and start times':'Words by weekday',`<div class="ins-cols">
@@ -764,11 +764,15 @@ function workNumbers(summary: WorkSummary | null | undefined) {
     </svg>`
 }
 
+// Only days that reached the goal make a streak. Before the first of them,
+// "0 days" beside a day of writing would look like a mistake.
+const streakRows=(current:number,best:number):[string,string][]=>best?[['Current streak',plural(current,'day')],['Best streak',plural(best,'day')]]:[]
+
 function habitPreview({days,goals,current,best}: BadgeStats['totals']) {
   return days ? `<section class="ins-block">
     <div class="ins-nav"><h2>Writing habit</h2>${action('habit','Monthly stats')}</div>
     ${metrics([['Days written',number(days)],['Goals met',number(goals)],
-      ['Current streak',plural(current,'day')],['Best streak',plural(best,'day')]])}
+      ...streakRows(current,best)])}
     ${note(scoringHelp+' The overview includes all your prose, even large imports.')}
   </section>` : ''
 }

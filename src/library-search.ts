@@ -69,7 +69,7 @@ export function mountSearch(root: HTMLElement, browse: HTMLElement, library: Lib
       <select id="search-year" aria-label="Journal year or last manuscript edit" title="Journal year or last manuscript edit">
         <option value="">All years</option>${[...years].sort().reverse().map(year => `<option>${esc(year)}</option>`).join('')}</select>
     </div></div>
-    <p class="hint" id="search-help">Try ${host.platform === 'ios' ? '“night train”' : '"night train"'} OR station -bus.</p>
+    <p class="hint" id="search-help"${docs.length ? '' : ' hidden'}>Try ${host.platform === 'ios' ? '“night train”' : '"night train"'} OR station -bus.</p>
     <div id="search-summary" hidden><p role="status"></p><button type="button" class="text-btn">Clear search</button></div>
     <div id="search-results"></div>`
   const input = $<HTMLInputElement>('#find', root)

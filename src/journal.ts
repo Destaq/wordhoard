@@ -515,7 +515,12 @@ function takeOver(entry:Entry,docs:readonly (Entry|Chapter)[]){
 }
 
 const typing=new WeakMap<Entry,{doc:Entry|Chapter,at:number,peak:number,completed:boolean,sessionBase?:number}>();
-function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string|null,selection?:EditSelection,defs?:Definitions){
+function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string|null,selection?:EditSelection,defs?:Definitions):OriginKind{
+  if(selection?.quotes){
+    const {quotes,...own}=selection,kind=edit(entry,doc,quotes.text,type,data,own,defs);
+    evenQuotes(entry,doc,text,quotes.matches,defs);
+    return kind;
+  }
   const original=doc.text;
   takeDropped();
   const range=spliceRange(original,text,selection,type),{start,after}=range;
@@ -569,6 +574,18 @@ function edit(entry:Entry,doc:Entry|Chapter,text:string,type:string,data?:string
       completed:continuing?.completed??(entry.completedAt!=null),sessionBase:continuing?.sessionBase});
   }
   return kind;
+}
+
+// The words are the same ones, so nothing about who wrote them, or when, may
+// change. Only the quotes of a few languages have another length.
+function evenQuotes(entry:Entry,doc:Entry|Chapter,text:string,matches:NonNullable<EditSelection['quotes']>['matches'],defs?:Definitions){
+  const moved=(at:number)=>matches.reduce((n,m)=>m.end<=at?n+m.replacement.length-(m.end-m.start):n,at);
+  if(text.length!==doc.text.length || matches.some(m=>m.replacement.length!==m.end-m.start))
+    setOrigins(doc,transform(doc,text,'pasted',undefined,{start:0,end:0,internal:true,matches},null,defs));
+  doc.text=text;
+  const run=typing.get(entry),block=pending.get(entry);
+  if(run?.doc===doc)run.at=moved(run.at);
+  if(block)pending.set(entry,{...block,from:moved(block.from),to:moved(block.to)});
 }
 
 function progress(entry:Entry,doc:Entry|Chapter,now:number,previousInput:number,prior:number,kind:OriginKind,

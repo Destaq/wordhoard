@@ -152,6 +152,9 @@ final class CloudKitCloud: Cloud {
         }
     }
 
+    // Before sync is on. Not even the account's own name is asked for.
+    func available() async throws -> Bool { try await database.accountStatus() == .available }
+
     func prepare() async throws {
         do {
             let found = try await database.makeZone(zone)

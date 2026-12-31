@@ -132,6 +132,7 @@ private struct YieldingCloud: Cloud {
         return try await action()
     }
     func account() async throws -> String? { try await ask { try await cloud.account() } }
+    func available() async throws -> Bool { try await ask { try await cloud.available() } }
     func prepare() async throws { try await ask { try await cloud.prepare() } }
     func unreadable() async throws -> Bool { try await ask { try await cloud.unreadable() } }
     func removeUnreadable(of account: String) async throws { try await ask { try await cloud.removeUnreadable(of: account) } }
@@ -151,7 +152,7 @@ final class SyncRunner {
         let send: @MainActor ([String: String]) -> Void
     }
     enum Failure: String, Error { case signedOut, offline, full, backup, unsupported, otherApp, other }
-    nonisolated static let actions: Set<String> = ["status", "now", "enable", "disable", "resume", "choose", "showCopy"]
+    nonisolated static let actions: Set<String> = ["status", "offer", "now", "enable", "disable", "resume", "choose", "showCopy"]
 
     private let service: WebService, page: Page, clock: Clock
     private let connect: @Sendable () -> any Cloud
@@ -470,6 +471,12 @@ final class SyncRunner {
     /// What the page asks for in Settings. The answer is the whole status, and
     /// `failed` if nothing was done.
     func perform(_ action: String, _ choice: String? = nil) async -> [String: Any] {
+        // Before the page offers sync. Nothing is started or sent, and nothing changes.
+        if action == "offer" {
+            var answer = await status()
+            if answer["enabled"] as? Bool == false { answer["available"] = (try? await connection().cloud.available()) == true }
+            return answer
+        }
         var failure: Failure?
         other?.look()
         do {

@@ -189,6 +189,7 @@ export function typeset(parts: readonly string[], language: string) {
       return double ? open : close
     }
     if (/[\p{L}\p{N}]/u.test(before) && /\p{L}/u.test(after)) return '’'
+    if (/\d/.test(before) && !single) return '′'
     if (starts && !ends && !elided(text.slice(at + 1, at + 40).replaceAll('\0', ''), language)) { single = true; return openInner }
     if (!single || starts) return '’'
     single = false

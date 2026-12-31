@@ -62,6 +62,8 @@ enum SyncChoice: String, Sendable {
 protocol Cloud: Sendable {
     /// The CloudAccount that is signed in now. nil when signed out.
     func account() async throws -> String?
+    /// Whether someone is signed in and iCloud can be used. Asks for nothing else.
+    func available() async throws -> Bool
     /// Creates the zone. Called only when sync is turned on, combined or uploaded again.
     func prepare() async throws
     /// True only if iCloud says that its copy can't be read by anyone any more,
@@ -78,6 +80,9 @@ protocol Cloud: Sendable {
     /// Records by name, and the names iCloud is sure it doesn't have. One that
     /// it has and that can't be read is in neither. Throws only if the request failed.
     func fetch(_ names: [String]) async throws -> (items: [CloudItem], missing: [String])
+}
+extension Cloud {
+    func available() async throws -> Bool { try await account() != nil }
 }
 
 // A record holds its envelope, or a single @ and the envelope in a file. An

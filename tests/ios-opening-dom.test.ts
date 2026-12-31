@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {files, installHost, native} from './ios-host.ts'
+import {files, installHost} from './ios-host.ts'
 import {blankEntry, dailyCount, iso, recordEdit, recordManuscriptEdit, shift} from '../src/journal.ts'
 import type {Project} from '../src/types.ts'
 import {click, editor, get, openApp, tick} from './app-dom.ts'
@@ -34,7 +34,6 @@ test('opening again on the same day, after iOS closed the app', async t => {
   files.set('draft-same', {when, json:JSON.stringify({entry:same, project:null, editedChapter:null, when:when - 3})})
   window.localStorage.setItem('ink:opened', JSON.stringify(today))
   window.localStorage.setItem('ink:last-page', JSON.stringify({where:'project', id:book.id, chapter:two.id}))
-  window.localStorage.setItem('ink:last-backup', JSON.stringify(Date.now() - 8 * 864e5))
   const {days, books} = await openApp(t, [page, past, same, other], [book])
   const drafts = () => [...document.querySelectorAll('.unsaved-draft')].map(el => el.textContent ?? '')
 
@@ -90,38 +89,5 @@ test('opening again on the same day, after iOS closed the app', async t => {
     assert.equal(files.has('draft-held'), false)
     assert.ok(document.querySelector('.month-nav'))
     assert.equal(!!document.querySelector('#unsaved'), false)
-  })
-  await t.test('a backup older than a week is mentioned in Settings, not over a manuscript', async () => {
-    assert.equal(!!document.querySelector('#backup-due, #backup-notice'), false)
-    await click('[data-go=settings]')
-    assert.match(get('#backup-due').textContent ?? '', /^If you lose this iPhone, you could lose your writing too\. Export a backup each week\./)
-    assert.match(get('#last-backup').textContent ?? '', /^Last backup: /)
-  })
-  await t.test('only a backup that was saved somewhere clears it', async () => {
-    const backup = async () => {
-      get('#backup-due [data-action=backup]').click()
-      await tick(8)
-      assert.equal(get('#modal').hasAttribute('open'), false)
-    }
-    const request = globalThis.fetch
-    globalThis.fetch = async (url, init) => String(url).endsWith('/backup') ?
-      Response.json({version:2, entries:[...days.values()], projects:[...books.values()], dayDrafts:[], earned:{}, revisions:[], projectRevisions:[]}) :
-      request(url, init)
-    const due = () => !!document.querySelector('#backup-due')
-    const names: string[] = [], tap = window.HTMLAnchorElement.prototype.click
-    window.HTMLAnchorElement.prototype.click = function(this: HTMLAnchorElement) { names.push(this.download) }
-    t.after(() => { window.HTMLAnchorElement.prototype.click = tap })
-    await backup()
-    // Files can refuse a name that is already there.
-    assert.match(names.at(-1) ?? '', /^wordhoard-backup-\d{4}-\d\d-\d\d-\d\d\.\d\d\.\d\d\.json$/)
-    assert.equal(due(), true)
-    native({kind:'shared', done:'no'})
-    await tick()
-    assert.equal(due(), true)
-    await backup()
-    assert.equal(due(), true)
-    native({kind:'shared', done:'yes'})
-    await tick()
-    assert.equal(due(), false)
   })
 })

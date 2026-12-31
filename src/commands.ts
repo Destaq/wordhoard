@@ -19,8 +19,10 @@ function mark(ed: Editor, from: number, old: number, marker: string) {
   const {selectionStart: start, selectionEnd: end} = ed
   const move = (at: number) => at < from ? at : Math.max(from, at - old) + marker.length
   ed.setSelectionRange(from, from + old)
-  if (marker) ed.insertText(marker)
-  else if (old) send(ed, 'deleteContentBackward')
+  ed.steadily(() => {
+    if (marker) ed.insertText(marker)
+    else if (old) send(ed, 'deleteContentBackward')
+  })
   ed.setSelectionRange(move(start), move(end))
 }
 const lineStart = (text: string, at: number) => at ? text.lastIndexOf('\n', at - 1) + 1 : 0
@@ -128,6 +130,34 @@ function wholeHeader() {
   setTimeout(() => window.removeEventListener('resize', check), 1000)
 }
 
+// Far down a long day the header is out of sight, and with it the way to
+// Settings and the Library. It comes back when the page opens, when the keyboard
+// goes, and when a finger pulls the page down a little, like the bars in Safari.
+// Reading on or typing puts it away. A manuscript has a bar of its own.
+let headerWatched = false, dragged = -Infinity
+export function showHeader() {
+  const root = document.documentElement
+  if (host.platform !== 'ios') return
+  // Whatever the page scrolls by itself from here isn't the finger.
+  dragged = -Infinity
+  if (!headerWatched) {
+    headerWatched = true
+    let last = scrollY, back = 0
+    window.addEventListener('touchmove', () => { dragged = performance.now() }, {passive: true})
+    window.addEventListener('scroll', () => {
+      // Past either end the page only springs back.
+      const at = Math.max(0, Math.min(scrollY, root.scrollHeight - innerHeight)), by = at - last
+      last = at
+      if (performance.now() - dragged > 3000) return
+      back = by < 0 ? back - by : 0
+      if (by > 0) delete root.dataset.header
+      else if (back > 24) root.dataset.header = 'shown'
+    }, {passive: true})
+    document.addEventListener('beforeinput', () => { delete root.dataset.header }, true)
+  }
+  if (!root.dataset.keyboard) root.dataset.header = 'shown'
+}
+
 // The keyboard is the app's to measure. The page only needs to know it's there.
 export function watchKeyboard(changed: () => void) {
   window.addEventListener('wordhoard-native', event => {
@@ -135,12 +165,13 @@ export function watchKeyboard(changed: () => void) {
     if (!isRecord(detail) || detail.kind !== 'keyboard') return
     // A phone hides the header meanwhile. Keep the text where it is, except at
     // the very top, where the page should move up or show the header again.
-    const text = document.querySelector('main > :not(.project-top,.notice,#backup-notice)'), held = scrollY > 0, before = text?.getBoundingClientRect().top ?? 0
+    const text = document.querySelector('main > :not(.project-top,.notice)'), held = scrollY > 0, before = text?.getBoundingClientRect().top ?? 0
     if (detail.visible === 'yes') document.documentElement.dataset.keyboard = 'up'
     else delete document.documentElement.dataset.keyboard
     const moved = (text?.getBoundingClientRect().top ?? 0) - before
     if (held && moved) window.scrollBy(0, moved)
-    if (detail.visible !== 'yes') wholeHeader()
+    if (detail.visible === 'yes') delete document.documentElement.dataset.header
+    else { wholeHeader(); showHeader() }
     changed()
   })
 }

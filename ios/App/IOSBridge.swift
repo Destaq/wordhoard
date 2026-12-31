@@ -76,7 +76,8 @@ final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
             reply(true, nil)
         case .sync(let action, let choice):
             guard let sync else { return reply(nil, "Not available on this device.") }
-            guard !lock.isClosed || action == "status" else { return reply(nil, FaceLock.Problem.locked.localizedDescription) }
+            // The page can ask how things stand while the lock covers it.
+            guard !lock.isClosed || ["status", "offer"].contains(action) else { return reply(nil, FaceLock.Problem.locked.localizedDescription) }
             Task { reply(await sync.perform(action, choice), nil) }
         // An actor of its own does the work, so the page and the keyboard don't wait.
         case .closeness(let text, let words): Task { reply(await Closeness.shared.measure(text, words), nil) }

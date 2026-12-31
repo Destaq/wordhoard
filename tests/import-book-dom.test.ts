@@ -142,7 +142,9 @@ test('an imported book has no empty lines at the edges of its chapters', async t
   const lines = ['*"Come here,"* she said.', 'Nobody came.', '**“Emma?”** The barn was dark.', '*...and then it rained.*', '*—No.*', '(She laughed.)', 'By noon it stopped.']
   const chapter = lines.map(line => '\t' + line).join('\n\n')
   const novel = await bring('book', 'tabs.md', ['Crows', 'Kites'].map(name => `## ${name}\n\n${chapter}\n\n***\n\n${chapter}\n`).join('\n'))
-  assert.deepEqual(novel, ['Crows', 'Kites'].map(title => ({title, text:chapter + '\n\n***\n\n' + chapter})))
+  // It gets one kind of quotes on the way in.
+  const curled = chapter.replace('"Come here,"', '“Come here,”')
+  assert.deepEqual(novel, ['Crows', 'Kites'].map(title => ({title, text:curled + '\n\n***\n\n' + curled})))
   const html = markdown(novel[0]?.text ?? '')
   assert.deepEqual([html.match(/<p /g)?.length, html.match(/<hr/g)?.length, html.includes('<pre')], [lines.length * 2, 1, false])
 })

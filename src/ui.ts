@@ -110,6 +110,11 @@ export function read(key: string, fallback?: string | number): unknown {
     return fallback===undefined || typeof value===typeof fallback ? value : fallback;
   } catch {return fallback}
 }
+// Nothing was ever remembered here.
+export function newPlace(){
+  try {return !Object.keys(localStorage).some(key=>key.startsWith('ink:'));}
+  catch {return false;}
+}
 export const remember=(key: string,value: unknown)=>{try {localStorage.setItem('ink:'+key,JSON.stringify(value));return true;}catch{return false;}};
 
 

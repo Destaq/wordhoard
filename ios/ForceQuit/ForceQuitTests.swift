@@ -422,7 +422,9 @@ final class ForceQuitTests: XCTestCase {
             app.launchArguments = unlocked + ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size]
             try clear()
             open()
-            let paper = app.webViews.buttons["Paper"]
+            // A menu is a button on iOS 27 and has no type on older ones.
+            let paper = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paper' AND elementType != %d",
+                XCUIElement.ElementType.staticText.rawValue)).firstMatch
             for _ in 0..<5 where !paper.exists {
                 app.buttons["Settings"].tap()
                 _ = paper.waitForExistence(timeout: 5)
@@ -515,8 +517,8 @@ final class ForceQuitTests: XCTestCase {
         }
         func find() {
             if hide.exists { hide.tap(); sleep(1) }
-            app.webViews.buttons["Entry options"].firstMatch.tap()
-            let item = app.webViews.buttons["Find and replace"].firstMatch
+            app.webViews.buttons["Writing options"].firstMatch.tap()
+            let item = app.webViews.buttons["Find in entry"].firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 10))
             item.tap()
             XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -629,7 +631,8 @@ final class ForceQuitTests: XCTestCase {
         func word(_ word: String) -> XCUIElement { app.webViews.staticTexts[word].firstMatch }
         // The second time words are still selected from before, and iOS would
         // stretch them down to the finger. It doesn't always tell when the finger
-        // goes, and then its caret stays in sight and nothing is selected.
+        // goes, and then its caret stays in sight and nothing is selected. A small
+        // iPhone with iOS 18 or 26 does that the first time as well.
         for (old, new) in [("Heather", "Bracken"), ("Juniper", "Tansy")] {
             if old == "Heather" { word("Line 70").tap() } else { word("Bracken").doubleTap() }
             sleep(2)
@@ -655,7 +658,7 @@ final class ForceQuitTests: XCTestCase {
             let typed = app.webViews.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", new)).firstMatch
             XCTAssertTrue(typed.isHittable, "It went where nobody can see it.")
             let journal = try left().journal, without = journal.replacingOccurrences(of: new, with: "")
-            if old == "Juniper", without == lines.joined(separator: "\n") { return }
+            if without == lines.joined(separator: "\n") { return }
             lines[lines.firstIndex(of: old)!] = new
             XCTAssertEqual(journal, lines.joined(separator: "\n"))
         }
@@ -712,6 +715,9 @@ final class ForceQuitTests: XCTestCase {
         let paragraph = "The ferryman weighed the broken oar by the slipway when the bell had stopped, and went home the long way without a word."
         app.typeText(Array(repeating: paragraph, count: 24).joined(separator: "\n") + "\nLast")
         let last = app.webViews.staticTexts["Last"].firstMatch, bar = app.buttons["hide-keyboard"]
+        // A slow Mac is still typing when XCTest says it is done.
+        XCTAssertTrue(last.waitForExistence(timeout: 60))
+        sleep(2)
         for (n, side) in [UIDeviceOrientation.landscapeLeft, .portrait, .landscapeRight, .portrait].enumerated() {
             XCUIDevice.shared.orientation = side
             sleep(3)

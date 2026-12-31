@@ -135,9 +135,11 @@ final class KeyboardBarTests: PageTestCase {
         }
         let front = parts(ink), back = parts(paper)
         func light(_ rgb: [CGFloat]) -> CGFloat {
-            zip(rgb, [0.2126, 0.7152, 0.0722]).map { ($0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4)) * $1 }.reduce(0, +)
+            let linear = rgb.prefix(3).map { (part: CGFloat) -> CGFloat in part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
         }
-        let a = light((0..<3).map { front[$0] * front[3] + back[$0] * (1 - front[3]) }), b = light(back)
+        let mixed = (0..<3).map { (i: Int) -> CGFloat in front[i] * front[3] + back[i] * (1 - front[3]) }
+        let a = light(mixed), b = light(back)
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
@@ -145,8 +147,11 @@ final class KeyboardBarTests: PageTestCase {
     func testStepsAsideForAHardwareKeyboard() async throws {
         let (web, _) = try await openPage()
         try await waitForEditor(web)
-        _ = try await call(web, "document.querySelector('#editor').focus(); return ''")
-        try await wait(for: "the bar") { web.bar.state.editing }
+        // Focus in the page would bring up a real keyboard on iOS 18 and 26, and
+        // the app then goes by that one.
+        var state = KeyboardBar.State()
+        state.editing = true
+        web.bar.show(state)
         let screen = try XCTUnwrap(window?.windowScene?.screen), size = screen.bounds.size
         func move(height: CGFloat) {
             NotificationCenter.default.post(name: UIResponder.keyboardWillChangeFrameNotification, object: screen, userInfo: [

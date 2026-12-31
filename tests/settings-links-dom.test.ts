@@ -14,7 +14,6 @@ test('help, acknowledgments and import on a Mac', async t => {
   const page = {...blankEntry(old), title:'Fog', text:'An older page.', revision:1}
   await openApp(t, [page], [book])
 
-  await t.test('no backup notice outside the iPhone and iPad app', () => assert.equal(!!document.querySelector('#backup-notice'), false))
   await t.test('the help links open on the web, or say where the page is', async () => {
     await click('[data-go=settings]')
     const links = [...document.querySelectorAll<HTMLAnchorElement>('#main a')]

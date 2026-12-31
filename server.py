@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+from socketserver import TCPServer
 import sqlite3
 import stat
 import sys
@@ -2639,6 +2640,12 @@ class LocalServer(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def server_bind(self):
+        # HTTPServer also looks up this computer's name, which nothing here
+        # uses. Without a working network that can take longer than the start.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     @property
     def journal(self):

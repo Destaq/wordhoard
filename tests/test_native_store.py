@@ -484,12 +484,12 @@ class StoreTestCase(unittest.TestCase):
 
         self.addCleanup(finish)
 
-        def request(method, path, body=None, **options):
+        def request(method, path, body=None, patience=20, **options):
             line = server.dumps(dict(method=method, path=path, body=body, **options))
             process.stdin.write((line + "\n").encode())
             process.stdin.flush()
             # A build without --serve-stdio opens its window instead of answering.
-            ready, _, _ = select.select([process.stdout], [], [], 20)
+            ready, _, _ = select.select([process.stdout], [], [], patience)
             self.assertTrue(ready, f"Wordhoard did not answer {method} {path}; is the build current?")
             response = process.stdout.readline()
             self.assertTrue(response, f"Wordhoard exited during {method} {path}")
@@ -3281,11 +3281,14 @@ class ImportRootsTest(StoreTestCase):
             reader.execute("BEGIN")
             reader.execute("SELECT count(*) FROM entries").fetchall()
             # The import gives up after 15 seconds. A second attempt without
-            # roots would then succeed when the reader lets go.
-            release = threading.Timer(17, reader.execute, ["COMMIT"])
+            # roots would then succeed when the reader lets go. SQLite counts
+            # its short sleeps and not the time, so on a slow Mac those 15
+            # seconds can take 22. The second attempt would last as long.
+            release = threading.Timer(27, reader.execute, ["COMMIT"])
             release.start()
             try:
-                self.restore(500, **data)
+                result = self.request("POST", "/api/import", data, patience=60)
+                self.assertEqual(result["status"], 500, result)
             finally:
                 release.cancel()
                 release.join()

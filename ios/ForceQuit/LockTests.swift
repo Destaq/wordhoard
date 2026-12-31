@@ -90,7 +90,8 @@ final class LockTests: XCTestCase {
     // Below the words. XCTest taps the first letter of a text otherwise, and
     // what it types before the keyboard is ready goes nowhere.
     private func tapPage() {
-        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // With the keyboard up, a badge can lie there on a small phone.
+        if !app.keyboards.keys.firstMatch.exists { page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
         XCTAssertTrue(app.keyboards.keys.firstMatch.waitForExistence(timeout: 20))
         sleep(1)
     }
@@ -179,7 +180,11 @@ final class LockTests: XCTestCase {
         tapPage()
         // XCTest's typing can go nowhere after the switcher, with the lock off
         // too. The keys on the screen are what a writer uses.
-        for key in " four boats" { app.keyboards.keys[key == " " ? "space" : String(key)].firstMatch.tap() }
+        for key in " four boats" {
+            // An iPad with iOS 26 has no name for the space bar.
+            let names = key == " " ? ["space", " "] : [String(key)]
+            app.keyboards.keys.matching(NSPredicate(format: "label IN %@", names)).firstMatch.tap()
+        }
         try waitForText("The tide went out before anyone woke. Ilse counted four boats")
 
         // Started again, it asks at once, and a wrong face leaves a way in.

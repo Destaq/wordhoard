@@ -175,7 +175,7 @@ Once a day Wordhoard asks GitHub if there’s a new version. Before it installs 
 
 [Download Wordhoard.dmg](https://github.com/Destaq/wordhoard/releases/latest/download/Wordhoard.dmg), open it and drag Wordhoard to Applications. It needs macOS 14 or later, runs on Apple silicon and Intel, and is notarized by Apple.
 
-The iPhone and iPad app is on the [App Store](https://apps.apple.com/app/id6851901481) and needs iOS 27 or iPadOS 27.
+The iPhone and iPad app is on the [App Store](https://apps.apple.com/app/id6851901481) and needs iOS 18 or iPadOS 18, or later.
 
 The [guide](https://wordhoard.simonilincev.com/guide) goes through the app part by part and lists the main keyboard shortcuts.
 

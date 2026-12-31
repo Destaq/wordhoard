@@ -1,6 +1,6 @@
 // npm run build, then node tests/quotes-browser.mjs with local Playwright and WebKit.
-// Type the same random text with straight and with curly quotes. Apart from the
-// marks, nothing may differ: not the text, the caret, the words or today's credit.
+// Type the same random text with straight and with curly quotes, on an empty page
+// and in paragraphs that have both kinds. Apart from the marks, nothing may differ: not the text, the caret, the words or today's credit.
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import {after, test} from 'node:test'
@@ -63,10 +63,12 @@ const steps = seed => {
   })
 }
 
+// The paragraphs the writer works in are changed, so both runs change them.
+const mixed = `"Can't," she said. “Can’t what?” 'No,' said Ivo. He was 6'2" tall.\n\n[Anna's](http://a.org/it's) “boat” \`it's\` **"red"**\n\n> 'Tis “late.”`
 for (const seed of (process.env.SEEDS ?? '1,2,3,4,5,6').split(',').map(Number)) test('random typing with undo, seed ' + seed, async () => {
-  const runs = []
+  const runs = [], start = seed % 2 ? '' : mixed
   for (const on of [false, true]) {
-    const run = await open(), {page} = run
+    const run = await open(start), {page} = run
     await page.evaluate(async on => {
       const {useQuotes} = await import('/js/quotes.js')
       useQuotes({on})
@@ -100,14 +102,14 @@ for (const seed of (process.env.SEEDS ?? '1,2,3,4,5,6').split(',').map(Number)) 
   const [straight, curly] = runs
   for (const [i, a] of straight.seen.entries()) {
     const b = curly.seen[i], at = JSON.stringify(straight.seen.slice(Math.max(0, i - 6), i + 1).map(s => [s.step, s.value])) + '\n' + b.text
-    assert.equal(straighten(b.text), a.text, at)
+    assert.equal(straighten(b.text), straighten(a.text), at)
     assert.equal(b.caret, a.caret, at)
     assert.equal(countWords(b.text), countWords(a.text), at)
   }
   assert.equal(curly.entry.text, curly.seen.at(-1).text)
   assert.ok(curly.seen.some(s => /[“”‘’]/.test(s.text)))
   assert.equal(dailyCount(curly.entry), dailyCount(straight.entry))
-  assert.deepEqual(vocabularyWords(curly.entry).map(straighten), vocabularyWords(straight.entry))
+  assert.deepEqual(vocabularyWords(curly.entry).map(straighten), vocabularyWords(straight.entry).map(straighten))
   assert.deepEqual(errors, [])
 })
 
