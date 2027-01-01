@@ -14,6 +14,7 @@ export function cacheHistory(entries: Entry[], today: string, daily: ReadonlyMap
     past.set(e, {count, met:metGoal(e, count)})
   }
 }
+export function dayTotals(e: Entry | undefined, today: string) { return e ? totals(e, today) : {count:0, met:false} }
 function totals(e: Entry, today: string) {
   const cached = e.date < today && past.get(e)
   if (cached) return cached

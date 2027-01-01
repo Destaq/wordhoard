@@ -429,7 +429,8 @@ final class ForceQuitTests: XCTestCase {
                 app.buttons["Settings"].tap()
                 _ = paper.waitForExistence(timeout: 5)
             }
-            for _ in 0..<30 where !paper.isHittable {
+            // Asked about something far off the screen, iOS 18 fails the test instead of saying no.
+            for _ in 0..<30 where !(app.frame.contains(paper.frame) && paper.isHittable) {
                 if paper.frame.minY < 100 { app.swipeDown(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
             }
             paper.tap()

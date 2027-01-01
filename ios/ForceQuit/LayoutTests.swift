@@ -109,11 +109,15 @@ final class LayoutTests: XCTestCase {
                         XCTAssertLessThan(title.minY - header.maxY, limit, page)
                     }
                 }
+                let text = app.webViews.textViews.firstMatch
                 tap(button("Write"))
+                if !text.waitForExistence(timeout: 15) { // A slow simulator can lose a tap.
+                    print("LAYOUT a tap went nowhere")
+                    tap(button("Write"))
+                }
                 sleep(2)
                 scrollUp()
                 picture(name + "Today")
-                let text = app.webViews.textViews.firstMatch
                 print("LAYOUT", name + "Today", text.frame)
                 text.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0)).withOffset(CGVector(dx: 0, dy: 12)).tap()
                 XCTAssertTrue(hide.waitForExistence(timeout: 10), app.debugDescription)

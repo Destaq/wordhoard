@@ -16,6 +16,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
         app.lock.attach(to: window)
+        open(options.urlContexts)
+    }
+
+    // A tapped widget, whose address says what to open. The app has no public
+    // address, so nothing else can send one.
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) { open(contexts) }
+    private func open(_ contexts: Set<UIOpenURLContext>) {
+        guard let url = contexts.first?.url, let page = url.host(), ["today", "manuscript", "stats", "badges", "idea"].contains(page) else { return }
+        writer?.open(page, id: url.pathComponents.last ?? "")
     }
 
     // Before a call, the app switcher, the home screen or the lock screen. The

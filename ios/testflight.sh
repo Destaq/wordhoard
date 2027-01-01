@@ -38,6 +38,7 @@ team=74XZC9N7BV
 environment=Production
 zone=Writing
 container=iCloud.com.simonilincev.wordhoard
+group=group.com.simonilincev.wordhoard # What the app shares with its widgets.
 out="$PWD/ios/build/testflight.noindex" # Spotlight skips this folder.
 name="Wordhoard-$version-$build${STORE:+-store}"
 archive="$out/$name.xcarchive"
@@ -100,6 +101,23 @@ CFBundleSupportedPlatforms.0 iPhoneOS
 WordhoardICloud $environment
 WordhoardICloudZone $zone
 LIST
+    # The widgets are an app of their own inside this one, with the same numbers.
+    local widgets="$app/PlugIns/WordhoardWidgets.appex"
+    while read -r key want; do
+        got=$(plutil -extract "$key" raw -o - "$widgets/Info.plist" 2>/dev/null || echo none)
+        if [[ "$got" == "$want" ]]; then ok "widgets: $key $got"; else no "widgets: $key is $got, not $want"; fi
+    done <<LIST
+CFBundleIdentifier $id.widgets
+CFBundleDisplayName Wordhoard
+CFBundleShortVersionString $version
+CFBundleVersion $build
+MinimumOSVersion $(setting IPHONEOS_DEPLOYMENT_TARGET)
+NSExtension.NSExtensionPointIdentifier com.apple.widgetkit-extension
+WordhoardGroup $group
+LIST
+    [[ "$(info WordhoardGroup)" == "$group" ]] && ok "the app writes for them" || no "the app writes for the widgets in $(info WordhoardGroup)"
+    got=$(find "$app/PlugIns" -mindepth 1 -maxdepth 1 ! -name WordhoardWidgets.appex -print)
+    [[ -z "$got" ]] && ok "no other extension" || no "another extension: $got"
     [[ "$(info NSFaceIDUsageDescription)" != none ]] && ok "Face ID text" || no "no Face ID text"
     [[ "$(info NSPhotoLibraryAddUsageDescription)" != none ]] && ok "Photos text" || no "no Photos text"
     [[ "$(info CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName)" == AppIcon &&
@@ -109,7 +127,7 @@ LIST
         [[ "$(plutil -convert json -o - "$app/PrivacyInfo.xcprivacy")" == "$(plutil -convert json -o - ios/PrivacyInfo.xcprivacy)" ]] &&
         ok "privacy manifest" || no "the privacy manifest is missing or different"
     # Apple wants a reason for each of these. The upload doesn't always say so.
-    { nm -um "$app/Wordhoard"; strings - "$app/Wordhoard"; } >"$work/names" 2>/dev/null
+    for got in "$app/Wordhoard" "$widgets/WordhoardWidgets"; do nm -um "$got"; strings - "$got"; done >"$work/names" 2>/dev/null
     got=""
     while read -r category names; do
         grep -qE "(^|[ ])($names)( |$)" "$work/names" || continue
@@ -123,23 +141,34 @@ FileTimestamp NSURLContentModificationDateKey|NSURLCreationDateKey|fileModificat
 LIST
     [[ -z "$got" ]] && ok "a reason for each API that needs one" || no "the privacy manifest gives no reason for:$got"
     got=$(lipo -archs "$app/Wordhoard")
-    [[ "$got" == arm64 ]] && ok "architecture $got" || no "architectures: $got"
+    [[ "$got" == arm64 && "$(lipo -archs "$widgets/WordhoardWidgets")" == arm64 ]] && ok "architecture $got" || no "architectures: $got"
 
     codesign --verify --strict "$app" 2>/dev/null && ok "signature" || no "the signature is broken"
     codesign -d --entitlements - --xml "$app" 2>/dev/null >"$work/entitlements.plist"
     got=$(plutil -convert json -o - "$work/entitlements.plist" | python3 -c '
 import json, sys
-team, app, environment, container = sys.argv[1:]
+team, app, environment, container, group = sys.argv[1:]
 have = json.load(sys.stdin)
 needed = {"application-identifier": f"{team}.{app}", "com.apple.developer.team-identifier": team,
           "com.apple.developer.icloud-container-environment": environment,
           "com.apple.developer.icloud-container-identifiers": [container],
-          "com.apple.developer.icloud-services": ["CloudKit"]}
+          "com.apple.developer.icloud-services": ["CloudKit"],
+          "com.apple.security.application-groups": [group]}
 allowed = {**needed, "get-task-allow": False, "beta-reports-active": True, "keychain-access-groups": [f"{team}.{app}"]}
 print("; ".join(f"{k} = {v}" for k, v in have.items() if k not in allowed or allowed[k] != v))
-print("; ".join("no " + k for k in needed if k not in have))' "$team" "$id" "$environment" "$container" | sed '/^$/d')
-    [[ -z "$got" ]] && ok "entitlements: the App ID, the team, TestFlight, and CloudKit in $container ($environment). Nothing else" || no "entitlements: $got"
+print("; ".join("no " + k for k in needed if k not in have))' "$team" "$id" "$environment" "$container" "$group" | sed '/^$/d')
+    [[ -z "$got" ]] && ok "entitlements: the App ID, the team, TestFlight, the widgets, and CloudKit in $container ($environment). Nothing else" || no "entitlements: $got"
     plutil -p "$work/entitlements.plist" | sed 's/^/       /'
+    codesign --verify --strict "$widgets" 2>/dev/null && ok "signature of the widgets" || no "the signature of the widgets is broken"
+    # They reach that one folder. Not the journal, and not iCloud.
+    got=$(codesign -d --entitlements - --xml "$widgets" 2>/dev/null | plutil -convert json -o - - | python3 -c '
+import json, sys
+team, app, group = sys.argv[1:]
+have = json.load(sys.stdin)
+needed = {"application-identifier": f"{team}.{app}", "com.apple.developer.team-identifier": team, "com.apple.security.application-groups": [group]}
+allowed = {**needed, "get-task-allow": False, "beta-reports-active": True, "keychain-access-groups": [f"{team}.{app}"]}
+print("; ".join([f"{k} = {v}" for k, v in have.items() if k not in allowed or allowed[k] != v] + ["no " + k for k in needed if k not in have]))' "$team" "$id.widgets" "$group")
+    [[ -z "$got" ]] && ok "the widgets may read what they share with the app. Nothing else" || no "entitlements of the widgets: $got"
 
     # What Apple allows this app. No other container, and no push.
     security cms -D -i "$app/embedded.mobileprovision" >"$work/profile.plist" 2>/dev/null || true

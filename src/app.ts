@@ -46,6 +46,8 @@ import { watchBadges } from './celebrate.ts';
 import { earlierBadges,claimBadges,knowBadges } from './badge-records.ts';
 import { promptsPending,restSprint,setupTools,sprinting } from './tools.ts';
 import { dictating,nativeProgress,printPage,setupNative,showNativeSettings,spellingHost,stopDictation } from './native.ts';
+import { latestManuscript,widgetBadges,widgetProgress,type WidgetPage } from './widgets.ts';
+import { PROMPTS } from './prompts.ts';
 import { createEditor,installClipboard,selectEcho,sourceRange,speechEdit,splitMarkdown,formattingHelp,type History } from './editor.ts';
 import { markdown,readingPage,safeLink,headingTitle } from './markdown.ts';
 import {normalizeTyping,setOrigins} from './origins.ts';
@@ -1322,8 +1324,13 @@ function goalReached(words: number){
 // Keep the line being written clear of the keyboard, which can open or
 // grow under it, and of the find bar above that. `turned` also brings it back
 // from above the page.
+let showingIdea: AbortController | undefined;
+function showIdea(){
+  if(showingIdea)document.querySelector('#pinned')?.scrollIntoView({block:'center'});
+}
 function clearCaret(turned=false){
   const ed=editor();
+  if(showingIdea && page==='write' && pinned)return showIdea();
   if(!ios || !ed || document.activeElement!==ed)return;
   const caret=ed.caretRect(), line=parseFloat(getComputedStyle(ed).lineHeight) || 30;
   const over=caret.bottom+glass.caretLines*line-Math.min(innerHeight-dock.offsetHeight,findEdge());
@@ -3125,6 +3132,44 @@ async function midnight(arrived=false){
     }
   }else if(page==='write')calendar();
 }
+// From a widget.
+async function openFromWidget(where: WidgetPage,id: string){
+  if(where==='manuscript')return openLastManuscript();
+  if(where==='idea'){
+    await openTodayFromReminder();
+    const idea=PROMPTS.find(p=>String(p.id)===id);
+    if(!idea || modal.open || !writer || active || date!==today)return;
+    pinned=idea.text;
+    drawPrompt();
+    // Above a long day, and after the page has gone to the cursor at its end.
+    // It stays in sight when the keyboard comes back, until the writer does something.
+    const seen=showingIdea=new AbortController(), done=()=>{seen.abort();if(showingIdea===seen)showingIdea=undefined;};
+    for(const type of ['pointerdown','touchstart','keydown','beforeinput'])document.addEventListener(type,done,{capture:true,passive:true,signal:seen.signal});
+    requestAnimationFrame(showIdea);
+    return;
+  }
+  // The first opening of a day shows Today, unless the writer asked for this.
+  remember('opened',currentDay());
+  while(settling)await settling;
+  await finishing;
+  await midnight(true);
+  if(!modal.open && page!==where)await go(where);
+}
+async function openLastManuscript(){
+  const book=latestManuscript();
+  if(!book)return openTodayFromReminder();
+  // The first opening of a day shows Today, unless the writer asked for this.
+  remember('opened',currentDay());
+  while(settling)await settling;
+  await finishing;
+  await midnight(true);
+  if(modal.open)return;
+  if(!reading && writer && active?.project.id===book.id && currentWriter(writer)){
+    if(typing())writer.editor.focus({preventScroll:true});
+    return;
+  }
+  await go('project',{id:book.id,mode:'write'});
+}
 async function openTodayFromReminder(){
   while(settling)await settling;
   await finishing;
@@ -3206,6 +3251,10 @@ const showMerged: PageSide['show']=(changes,order,{message,gone})=>{
   }
   if(page==='write')calendar();
   updateDays();updateCount();
+  // Words from the Mac count for the reminder too, whatever page is open here.
+  // iOS may stop the app right after this, so the widgets can't wait.
+  nativeProgress(today);
+  widgetProgress();
   const top=line?.find();
   if(line && top!==undefined && top!==line.top)scrollBy(0,top-line.top);
   drawLine();
@@ -3283,6 +3332,7 @@ window.wordhoard={flush:async()=>{
     // that is still being composed.
     keepDraftNow();
     if(writer?.editor.composition)await flush();
+    if(initialized)widgetProgress();
   }
   do{
     while(settling)await settling;
@@ -3291,6 +3341,8 @@ window.wordhoard={flush:async()=>{
     // A rejected structural retry leaves the original chapter intact.
     // Only a live draft, conflict or unplaced speech still needs recovery.
     await finishWriting();
+    // An unfinished paragraph counts for the goal only now.
+    if(initialized)widgetProgress();
     if(dirty() || unplaced)return false;
     try{await flushBadges?.();}catch{return false;}
   }while(operation || dirty() || writer?.editor.composition);
@@ -3465,9 +3517,9 @@ function install(){
   $('#tools').insertAdjacentHTML('afterbegin',btn('reading','Edit','pencil','text-btn','id="edit"'));
   setupNative(()=>openTodayFromReminder().catch(report),speechTarget,()=>{
     if(!modal.open && page!=='settings')go('settings').catch(report);
-  },findCommand);
+  },findCommand,(where,id)=>openFromWidget(where,id).catch(report));
   window.history.scrollRestoration='manual';
-  flushBadges=watchBadges(()=>({entries,projects,today:currentDay()}),()=>go('badges'));
+  flushBadges=watchBadges(()=>({entries,projects,today:currentDay()}),()=>go('badges'),widgetBadges);
   requestAnimationFrame(()=>requestAnimationFrame(()=>void prepareHistory()));
   startSync(host,{
     writing(){

@@ -91,8 +91,16 @@ final class LockTests: XCTestCase {
     // what it types before the keyboard is ready goes nowhere.
     private func tapPage() {
         // With the keyboard up, a badge can lie there on a small phone.
-        if !app.keyboards.keys.firstMatch.exists { page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
-        XCTAssertTrue(app.keyboards.keys.firstMatch.waitForExistence(timeout: 20))
+        let keys = app.keyboards.keys.firstMatch
+        for turn in 0..<3 where !keys.exists {
+            if turn > 0 { print("LOCK a tap went nowhere") } // One of iOS's own banners can come up under it.
+            page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = keys.waitForExistence(timeout: 20)
+        }
+        XCTAssertTrue(keys.exists)
+        // A new simulator first shows how to slide over the letters.
+        let tip = app.buttons["Continue"].firstMatch
+        if tip.waitForExistence(timeout: 3) { tip.tap() }
         sleep(1)
     }
     // It opens on the last tab.
@@ -105,13 +113,21 @@ final class LockTests: XCTestCase {
         }
         XCTAssertTrue(page.exists)
     }
+    // A tap while the keyboard is still coming up goes nowhere.
+    private func hideKeyboard() {
+        let hide = app.buttons["hide-keyboard"].firstMatch
+        for _ in 0..<5 where hide.exists {
+            if hide.isHittable { hide.tap() }
+            _ = hide.waitForNonExistence(timeout: 3)
+        }
+    }
     private func leaveToday() {
-        if app.buttons["hide-keyboard"].exists { app.buttons["hide-keyboard"].tap() }
+        hideKeyboard()
         app.buttons["Library"].firstMatch.tap()
         XCTAssertTrue(page.waitForNonExistence(timeout: 10))
     }
     private func openSettings() {
-        if app.buttons["hide-keyboard"].exists { app.buttons["hide-keyboard"].tap() }
+        hideKeyboard()
         let title = app.webViews.staticTexts["Daily writing"]
         for _ in 0..<5 where !title.exists {
             app.buttons["Settings"].firstMatch.tap()
@@ -395,7 +411,8 @@ final class LockTests: XCTestCase {
             sleep(2)
             if !open { XCUIDevice.shared.press(.home) }
             if closed { sleep(2); app.terminate() }
-            let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Open today’s page to write'")).firstMatch
+            let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@",
+                ".*(It’s ready when you are|Start with one line|Your journal and your manuscripts).*")).firstMatch
             XCTAssertTrue(banner.waitForExistence(timeout: 150))
             picture(open ? "reminder-banner-open" : "reminder-banner")
             print("REMINDER banner:", banner.label)

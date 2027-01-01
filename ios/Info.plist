@@ -26,6 +26,8 @@
     <string>Wordhoard uses Face ID to unlock your writing.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Wordhoard adds the picture of your writing profile to Photos when you choose Save Image.</string>
+    <key>WordhoardGroup</key>
+    <string>$(WORDHOARD_GROUP)</string>
     <key>WordhoardICloud</key>
     <string>$(WORDHOARD_ICLOUD)</string>
     <key>WordhoardICloudZone</key>

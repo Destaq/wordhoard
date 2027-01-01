@@ -7,20 +7,20 @@ final class WriterController: UIViewController {
     private let offscreen: Bool
     private let cloud: (@Sendable () -> any Cloud)?
     private let home: URL
-    private let reminders: Reminders, lock: FaceLock
+    private let reminders: Reminders, lock: FaceLock, widgets: WidgetNews
     private(set) var web: WebHost?
     private var startup: Task<Void, Never>?
     private var paper: NSKeyValueObservation?
     private var keyboardUp = false
 
-    init(offscreen: Bool = false, home: URL = DataFolder.home, reminders: Reminders, lock: FaceLock,
+    init(offscreen: Bool = false, home: URL = DataFolder.home, reminders: Reminders, lock: FaceLock, widgets: WidgetNews? = nil,
          open: @escaping @Sendable () throws -> WebService = { try WebService(publicRoot: WebService.assets(), syncs: SyncBuild.place != nil) },
          cloud: (@Sendable () -> any Cloud)? = nil) {
         self.open = open
         self.offscreen = offscreen
         self.cloud = cloud
         self.home = home
-        (self.reminders, self.lock) = (reminders, lock)
+        (self.reminders, self.lock, self.widgets) = (reminders, lock, widgets ?? WidgetNews(url: nil))
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -38,7 +38,7 @@ final class WriterController: UIViewController {
         }
         // No page or other app from before can still be reading them.
         TemporaryCopies.remove()
-        lock.opened = { [weak self] in self?.showToday() }
+        lock.opened = { [weak self] in self?.showAsked() }
         start()
     }
 
@@ -48,7 +48,7 @@ final class WriterController: UIViewController {
             do {
                 let service = try await Task.detached(operation: open).value
                 contentUnavailableConfiguration = nil
-                show(try WebHost(service, reminders: reminders, lock: lock, offscreen: offscreen, cloud: cloud))
+                show(try WebHost(service, reminders: reminders, lock: lock, widgets: widgets, offscreen: offscreen, cloud: cloud))
             } catch {
                 showProblem(Self.message(for: error))
             }
@@ -70,12 +70,13 @@ final class WriterController: UIViewController {
             bottom,
         ])
         makeRoom()
-        web.becameReady = { [weak self] in self?.showToday() }
+        web.becameReady = { [weak self] in self?.showAsked() }
         web.themeChanged = { [weak self] theme in
             guard let self else { return }
             setStyle(theme)
             self.web?.tintColor = Self.accent(theme)
             lock.repaint()
+            widgets.paint(theme)
             if !offscreen { UserDefaults.standard.set(theme, forKey: "theme") }
         }
         // Seen while the page loads and when it is pulled past its ends.
@@ -193,7 +194,9 @@ final class WriterController: UIViewController {
 
     // iOS may suspend or end the app soon after it leaves the screen. Ask for
     // the time to finish the save.
+    private var here = true
     func leave() {
+        here = false
         guard let web else { return }
         let app = UIApplication.shared
         var task = UIBackgroundTaskIdentifier.invalid
@@ -204,6 +207,8 @@ final class WriterController: UIViewController {
         task = app.beginBackgroundTask(withName: "Save writing", expirationHandler: end)
         Task {
             _ = await web.flush()
+            // The page has just told them the last words. The writer may be back already.
+            if !here { widgets.left() }
             // The reminders depend on the words that were just saved.
             await reminders.finish()
             // The rest of the time iOS gives. What doesn't go out now is
@@ -214,6 +219,8 @@ final class WriterController: UIViewController {
     }
 
     func returned() {
+        here = true
+        widgets.returned()
         TemporaryCopies.remove(olderThan: 24 * 60 * 60)
         // The app can hear that the page has stopped only after it began to come
         // back. Without this, the screen would stay empty.
@@ -223,17 +230,18 @@ final class WriterController: UIViewController {
         web?.sync?.returned()
     }
 
-    // From a tapped reminder. Today can take the keyboard, so it waits until the
-    // writer has unlocked the app, and until the page can hear about it.
-    private var todayAsked = false
-    func openToday() {
-        todayAsked = true
-        showToday()
+    // "today" from a tapped reminder or widget, or another page from a widget. The
+    // page can take the keyboard, so it waits until the writer has unlocked the
+    // app, and until the page can hear about it.
+    private var asked: (page: String, id: String)?
+    func open(_ page: String, id: String = "") {
+        asked = (page, id)
+        showAsked()
     }
-    private func showToday() {
-        guard todayAsked, !lock.isClosed, let web, web.isReady else { return }
-        todayAsked = false
-        web.send(["kind": "today"])
+    private func showAsked() {
+        guard let (page, id) = asked, !lock.isClosed, let web, web.isReady else { return }
+        asked = nil
+        web.send(["kind": page, "id": id])
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {

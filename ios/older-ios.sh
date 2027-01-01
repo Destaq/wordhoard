@@ -5,7 +5,7 @@
 #   ios/older-ios.sh 18.5 <folder for logs and pictures>
 # The simulator for that version must be installed: xcrun simctl runtime list
 # DEVICES="iPhone-SE-3rd-generation" takes other ones. PARTS="tests typing" leaves
-# out what isn't named, here the pages. SEED is a folder with a
+# out what isn't named, here the pages and the widgets. SEED is a folder with a
 # journal that has The Glass Orchard in it. Without it, the novel is left out.
 # Xcode 27 has no simulator below iOS 26, so use an older one for those. APP is
 # then the app as a newer Xcode built it, for the tests with fingers.
@@ -39,7 +39,7 @@ failed=0
 run() { # name, derived data, scheme, what to run
     local name=$1 data=$2 scheme=$3 log="$folder/$1.log"
     shift 3
-    [[ " ${PARTS:-tests typing pages} " == *" ${name##*-} "* ]] || return 0
+    [[ " ${PARTS:-tests typing pages widgets} " == *" ${name##*-} "* ]] || return 0
     export TEST_RUNNER_PICTURES="$folder/$name"
     xcodebuild test-without-building -project ios/Wordhoard.xcodeproj -scheme "$scheme" -destination "platform=iOS Simulator,id=$device" \
         -derivedDataPath "ios/build/older/$data" -parallel-testing-enabled NO -resultBundlePath "$folder/$name.xcresult" "$@" >"$log" 2>&1 || failed=1
@@ -55,6 +55,7 @@ for type in ${DEVICES:-iPhone-SE-3rd-generation iPhone-16-Pro-Max iPad-mini-A17-
     run "$type-typing" fingers "Force quit" -only-testing:ForceQuit/ForceQuitTests -only-testing:ForceQuit/SpellingTests -only-testing:ForceQuit/LockTests
     [[ -z "${SEED:-}" ]] || export TEST_RUNNER_SEED="$SEED"
     run "$type-pages" fingers "Force quit" -only-testing:ForceQuit/OlderSystemTests -only-testing:ForceQuit/LayoutTests -only-testing:ForceQuit/MenuTests
+    run "$type-widgets" fingers "Force quit" -only-testing:ForceQuit/WidgetScreenTests
     xcrun simctl shutdown "$device" || true
     xcrun simctl delete "$device"
     device=

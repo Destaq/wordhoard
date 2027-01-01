@@ -2,20 +2,20 @@ import UIKit
 import WebKit
 
 // What the page tells the app: its drafts, what the keyboard bar shows, the
-// day's progress for the reminders, and the choices made in Settings. The page
+// day's progress for the reminders and the widgets, and the choices made in Settings. The page
 // calls this handler "wordhoard".
 @MainActor
 final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
     let files: RecoveryFiles
-    private let reminders: Reminders, lock: FaceLock
+    private let reminders: Reminders, lock: FaceLock, widgets: WidgetNews?
     var stateChanged: ((KeyboardBar.State) -> Void)?
     // The page asks for the settings once it listens to the app.
     var ready: (() -> Void)?
     var sync: SyncRunner?
     let spelling = Spelling()
 
-    init(files: RecoveryFiles, reminders: Reminders, lock: FaceLock) {
-        (self.files, self.reminders, self.lock) = (files, reminders, lock)
+    init(files: RecoveryFiles, reminders: Reminders, lock: FaceLock, widgets: WidgetNews? = nil) {
+        (self.files, self.reminders, self.lock, self.widgets) = (files, reminders, lock, widgets)
     }
 
     // WebKit delivers messages in the order the page sent them. Draft changes
@@ -36,6 +36,10 @@ final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "state":
             guard let state = KeyboardBar.State(body) else { return replyHandler(nil, "Invalid state.") }
             stateChanged?(state)
+            replyHandler(true, nil)
+        case "widget":
+            guard let day = TodayFile(body) else { return replyHandler(nil, "Invalid day.") }
+            guard widgets?.update(day) != false else { return replyHandler(nil, "Couldn’t write the file.") }
             replyHandler(true, nil)
         case "haptic":
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -67,6 +71,7 @@ final class IOSBridge: NSObject, WKScriptMessageHandlerWithReply {
             Task {
                 do {
                     try await lock.configure(enabled: enabled, delay: delay)
+                    widgets?.locked()
                     settings(await reminders.settings())
                 } catch { reply(nil, error.localizedDescription) }
             }

@@ -148,7 +148,7 @@ private func testReminderFailures(_ day: String) async {
     precondition(center.pending.count == 30, "A timed-out add needs an immediate retry")
     await write(1)
     precondition(center.pending.count == 30, "A failed first add lost the rest of the schedule")
-    precondition(center.pending["reminder.daily.\(day)"]?.content.body == "1 of 750 words so far.")
+    precondition(center.pending["reminder.daily.\(day)"]?.content.title == "1 word so far")
 
     // Lose part of the schedule at the center, then fail every replacement.
     guard let missing = center.pending.keys.first(where: { !$0.hasSuffix(day) }) else { preconditionFailure() }
@@ -171,7 +171,7 @@ private func testReminderFailures(_ day: String) async {
     let recovered = await relaunched.settings()
     precondition(recovered["reminderError"] as? Bool == false && changes == 2)
     precondition(additions == 2 && center.pending[missing] != nil && center.pending.count == 30)
-    precondition(center.pending["reminder.daily.\(day)"]?.content.body == "2 of 750 words so far.")
+    precondition(center.pending["reminder.daily.\(day)"]?.content.title == "2 words so far")
 }
 
 @MainActor
@@ -183,7 +183,7 @@ private func testFirstWordAtLaunch(_ day: String, minutes: Int) async throws {
     _ = try await reminders.configure(enabled: true, minutes: minutes, nudge: true)
     let queries = center.queries, pending = center.pending
     let combined = minutes == 21 * 60 + 30
-    precondition((pending[daily]?.content.title == "Your streak ends at midnight") == combined)
+    precondition((pending[daily]?.content.title == "Keep your streak going") == combined)
 
     let relaunched = Reminders(center: center, defaults: center.defaults) {}
     relaunched.launch()
@@ -193,7 +193,7 @@ private func testFirstWordAtLaunch(_ day: String, minutes: Int) async throws {
     // Quit can happen before the launch query or any replacement finishes.
     precondition(center.queries == queries)
     precondition(center.pending[streak] == nil && center.removedDelivered == (combined ? [streak, daily] : [streak]))
-    precondition(center.pending[daily]?.content.title != "Your streak ends at midnight")
+    precondition(center.pending[daily]?.content.title != "Keep your streak going")
     if !combined { precondition(center.pending[daily] != nil, "First word cancelled the daily reminder") }
     let bridge = NativeBridge()
     bridge.reminders = relaunched
@@ -202,8 +202,8 @@ private func testFirstWordAtLaunch(_ day: String, minutes: Int) async throws {
         bridge.finishWriting { reply.resume(returning: $0) }
     }
     precondition(saved && center.pending.count == 30)
-    precondition(center.pending[daily]?.content.body == "1 of 750 words so far.")
-    precondition(center.pending[daily]?.content.title != "Your streak ends at midnight")
+    precondition(center.pending[daily]?.content.title == "1 word so far")
+    precondition(center.pending[daily]?.content.title != "Keep your streak going")
     relaunched.update(words: 750, goal: 750, streak: 3, day: day, met: true, wrote: true)
     precondition(center.pending[daily] == nil && center.pending[streak] == nil)
 }
@@ -222,7 +222,7 @@ private func testLateAddition(_ day: String, words: Int) async throws {
     _ = try await reminders.configure(enabled: true, minutes: 1140, nudge: false)
     let request = center.pending["reminder.daily.\(day)"]
     if words == 750 { precondition(request == nil, "A late add restored today's reminder") }
-    else { precondition(request?.content.body == "748 of 750 words so far.", "A late add restored stale progress") }
+    else { precondition(request?.content.title == "748 words so far", "A late add restored stale progress") }
     precondition(!center.pending.isEmpty, "Future reminders must survive")
 }
 
@@ -239,7 +239,7 @@ private func testDisableStreak(_ day: String, minutes: Int) async throws {
         center.cancelledStreak = nil
         let combined = minutes == 21 * 60 + 30
         let id = combined ? "reminder.daily.\(day)" : "reminder.streak.\(day)"
-        precondition(center.pending[id]?.content.title == "Your streak ends at midnight")
+        precondition(center.pending[id]?.content.title == "Keep your streak going")
         _ = try await app.configure(enabled: true, minutes: minutes, nudge: false)
         if !combined {
             precondition(center.cancelledStreak?.beforeSave == true && center.cancelledStreak?.queries == queries,
@@ -247,7 +247,7 @@ private func testDisableStreak(_ day: String, minutes: Int) async throws {
         }
         precondition(!center.defaults.nudge && center.pending["reminder.streak.\(day)"] == nil)
         precondition(center.pending["reminder.daily.\(day)"] != nil)
-        precondition(center.pending["reminder.daily.\(day)"]?.content.title != "Your streak ends at midnight")
+        precondition(center.pending["reminder.daily.\(day)"]?.content.title != "Keep your streak going")
     }
 }
 
@@ -273,8 +273,10 @@ func testReminders() {
     let writing = schedule(progress(312), morning)
     precondition(writing.count == 30 && Set(writing.map(\.identifier)).count == 30)
     precondition(Set(writing.map { $0.content.title }).count > 1)
-    precondition(writing[0].content.body.contains("312 of 750"))
-    precondition(writing.dropFirst().allSatisfy { $0.content.body.contains("Nothing yet") })
+    precondition(writing[0].content.title == "312 words so far" && writing[0].content.body == "438 words to go today.")
+    // The days to come have no numbers, and two in a row never say the same.
+    precondition(writing.dropFirst().allSatisfy { $0.content.body.rangeOfCharacter(from: .decimalDigits) == nil })
+    precondition(zip(writing.dropFirst(), writing.dropFirst(2)).allSatisfy { $0.content.title != $1.content.title })
     precondition(writing.allSatisfy { parts($0).hour == 19 && parts($0).minute == 0 })
     // With no zone of its own, 7 pm is 7 pm wherever he has traveled.
     precondition(writing.allSatisfy { parts($0).timeZone == nil && parts($0).calendar == nil })
@@ -289,7 +291,7 @@ func testReminders() {
     precondition(parts(empty[30]).hour == 21 && parts(empty[30]).minute == 30)
     precondition(schedule(progress(0, streak: 2), morning).count == 30)
     let started = schedule(progress(0, wrote: true), morning)
-    precondition(started.count == 30 && started[0].content.body == "0 of 750 words so far.")
+    precondition(started.count == 30 && started[0].content.title == "You’ve started today’s page" && started[0].content.body == "Today’s goal is 750 words.")
     precondition(schedule(progress(0), morning, nudge: false).count == 30)
     let sameTime = schedule(progress(0), morning, time: 21 * 60 + 30)
     precondition(sameTime.count == 30 && sameTime[0].identifier == empty[0].identifier)
@@ -310,7 +312,7 @@ func testReminders() {
     // A stale progress message can justify a nudge the next day only.
     precondition(schedule(third, date(29, 0)) == finished)
     precondition(schedule(third, date(30, 0)).count == 30)
-    precondition(schedule(progress(312), date(29, 0))[0].content.body.contains("Nothing yet"))
+    precondition(schedule(progress(312), date(29, 0))[0].content == writing[1].content)
 
     // After flying west, it's the 27th here and he is writing the 28th.
     func shifted(_ p: ReminderProgress, _ now: Date, time: Int = 19 * 60) -> [UNNotificationRequest] {
@@ -319,7 +321,7 @@ func testReminders() {
         return requests
     }
     precondition(shifted(progress(312), date(27, 8)) == schedule(progress(312), date(28, 0)))
-    precondition(shifted(progress(312), date(27, 23))[0].content.body.contains("312 of 750"))
+    precondition(shifted(progress(312), date(27, 23))[0].content.title == "312 words so far")
     precondition(shifted(progress(0), date(27, 8)) == schedule(progress(0), date(28, 0)))
     precondition(shifted(third, date(27, 8)) == finished)
     let combined = shifted(progress(0), date(27, 8), time: 21 * 60 + 30)

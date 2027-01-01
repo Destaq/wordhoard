@@ -84,7 +84,7 @@ final class SettingsTests: PageTestCase {
         }
         try await wait(for: "today's reminder") { today() != nil }
         _ = try await call(web, "document.querySelector('#editor').insertText('Fog on the quay.'); return ''")
-        try await wait(for: "today's words") { today()?.content.body == "4 of 750 words so far." }
+        try await wait(for: "today's words") { today()?.content.title == "4 words so far" }
         XCTAssertFalse(center.pending.values.contains { $0.content.body.contains("Fog") || $0.content.title.contains("Fog") })
         _ = try await call(web, "document.querySelector('#editor').insertText(' tide'.repeat(750)); return ''")
         try await wait(for: "no reminder today") { today() == nil }
@@ -101,7 +101,7 @@ final class SettingsTests: PageTestCase {
         try await show(controller)
         lock.attach(to: try XCTUnwrap(window))
         lock.returned()
-        controller.openToday() // Before there is a page.
+        controller.open("today") // Before there is a page.
         try await wait(for: "the page") { controller.web?.isReady == true }
         let web = try XCTUnwrap(controller.web)
         try await waitForEditor(web)

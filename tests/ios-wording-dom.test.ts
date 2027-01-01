@@ -35,7 +35,7 @@ test('no page of the iPhone app mentions a Mac, Touch ID or another tab', async 
   assert.ok(!document.querySelector('[data-action="tool-sounds"]'))
   assert.ok(!document.querySelector('#dictate'))
   assert.equal(get('[data-action=focus]').title, 'Focus mode')
-  assert.deepEqual(messages.map(m => m.action).sort(), ['drafts', 'progress', 'settings'])
+  assert.deepEqual(messages.map(m => m.action).sort(), ['drafts', 'progress', 'settings', 'widget'])
 
   await click('[data-action=save]')
   assert.equal(get('#toast').textContent, 'Saved on this iPhone.')

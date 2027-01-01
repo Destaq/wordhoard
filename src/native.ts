@@ -5,6 +5,7 @@ import { followKeyboard, installQuotes, useQuotes } from './quotes.ts'
 import { entries, flush, goal, projects } from './store.ts'
 import { isRecord } from './types.ts'
 import { $, icon, modal, tell } from './ui.ts'
+import { isWidgetPage, widgetsSoon, type WidgetPage } from './widgets.ts'
 
 interface Bridge {
   postMessage(message: Record<string, unknown>): Promise<unknown>
@@ -41,6 +42,8 @@ export function nativeProgress(day = writingToday(entries), dailyCredit?: number
   const wrote = words > 0 || (entry?.peakWords ?? 0) > 0 ||
     [...projects.values()].some(p => p.credit?.date === day && p.credit.words > 0)
   const message = {action: 'progress', day, words, goal: entry?.goal ?? goal, streak, met: done(entry), wrote}
+  // The widgets also show what this message leaves out, such as a goal for tomorrow.
+  widgetsSoon()
   const key = JSON.stringify(message)
   if (lastProgress === key) return
   lastProgress = key
@@ -419,7 +422,7 @@ function installDictation(app: Bridge, getTarget: GetTarget) {
 }
 
 export function setupNative(openToday: () => void, getTarget: GetTarget, openSettings: () => void,
-    find?: (action: 'find' | 'replace' | 'search-all') => void) {
+    find?: (action: 'find' | 'replace' | 'search-all') => void, openFromWidget?: (page: WidgetPage, id: string) => void) {
   installQuotes()
   // An iPhone or iPad keyboard has its own setting for smart quotes.
   if (host.platform === 'ios') followKeyboard()
@@ -430,6 +433,7 @@ export function setupNative(openToday: () => void, getTarget: GetTarget, openSet
   window.addEventListener('wordhoard-native', event => {
     const detail: unknown = event instanceof CustomEvent ? event.detail : null
     if (isRecord(detail) && detail.kind === 'today') openToday()
+    if (isRecord(detail) && isWidgetPage(detail.kind)) openFromWidget?.(detail.kind, String(detail.id))
     if (isRecord(detail) && detail.kind === 'settings') openSettings()
     if (isRecord(detail) && (detail.kind === 'find' || detail.kind === 'replace' || detail.kind === 'search-all')) find?.(detail.kind)
     if (isRecord(detail) && detail.kind === 'quotes') settings().catch(() => {})

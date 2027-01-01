@@ -42,6 +42,16 @@
 		A50000000000000000000221 /* StandInDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000121 /* StandInDatabase.swift */; };
 		A50000000000000000000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000010 /* Assets.xcassets */; };
 		A50000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000012 /* PrivacyInfo.xcprivacy */; };
+		A50000000000000000000230 /* TodayFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000130 /* TodayFile.swift */; };
+		A50000000000000000000231 /* TodayFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000131 /* TodayFace.swift */; };
+		A50000000000000000000232 /* Widgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000132 /* Widgets.swift */; };
+		A50000000000000000000233 /* TodayFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000130 /* TodayFile.swift */; };
+		A50000000000000000000238 /* Faces.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000138 /* Faces.swift */; };
+		A50000000000000000000239 /* Faces.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000138 /* Faces.swift */; };
+		A50000000000000000000234 /* TodayFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000131 /* TodayFace.swift */; };
+		A50000000000000000000235 /* source-serif-4-latin-wght-normal.woff2 in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000135 /* source-serif-4-latin-wght-normal.woff2 */; };
+		A50000000000000000000236 /* dm-sans-latin-wght-normal.woff2 in Resources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000136 /* dm-sans-latin-wght-normal.woff2 */; };
+		A50000000000000000000237 /* WordhoardWidgets.appex in Embed the widgets */ = {isa = PBXBuildFile; fileRef = A50000000000000000000017 /* WordhoardWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -59,7 +69,28 @@
 			remoteGlobalIDString = A50000000000000000000002;
 			remoteInfo = Wordhoard;
 		};
+		A50000000000000000000034 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A50000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000005;
+			remoteInfo = WordhoardWidgets;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A50000000000000000000076 /* Embed the widgets */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A50000000000000000000237 /* WordhoardWidgets.appex in Embed the widgets */,
+			);
+			name = "Embed the widgets";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A50000000000000000000100 /* Assets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Assets.swift; sourceTree = "<group>"; };
@@ -102,6 +133,14 @@
 		A50000000000000000000014 /* Wordhoard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Wordhoard.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A50000000000000000000015 /* WordhoardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WordhoardTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A50000000000000000000016 /* ForceQuit.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ForceQuit.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A50000000000000000000130 /* TodayFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TodayFile.swift; path = App/TodayFile.swift; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000131 /* TodayFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TodayFace.swift; path = Widgets/TodayFace.swift; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000138 /* Faces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Faces.swift; path = Widgets/Faces.swift; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000132 /* Widgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Widgets.swift; path = Widgets/Widgets.swift; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000133 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Widgets/Info.plist; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000135 /* source-serif-4-latin-wght-normal.woff2 */ = {isa = PBXFileReference; lastKnownFileType = file; name = "source-serif-4-latin-wght-normal.woff2"; path = "../public/fonts/source-serif-4-latin-wght-normal.woff2"; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000136 /* dm-sans-latin-wght-normal.woff2 */ = {isa = PBXFileReference; lastKnownFileType = file; name = "dm-sans-latin-wght-normal.woff2"; path = "../public/fonts/dm-sans-latin-wght-normal.woff2"; sourceTree = SOURCE_ROOT; };
+		A50000000000000000000017 /* WordhoardWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WordhoardWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -132,6 +171,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A50000000000000000000053 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -142,6 +188,7 @@
 				A50000000000000000000041 /* Tests */,
 				A50000000000000000000042 /* ForceQuit */,
 				A50000000000000000000061 /* Shared */,
+				A50000000000000000000063 /* Widgets */,
 				A50000000000000000000010 /* Assets.xcassets */,
 				A50000000000000000000011 /* Info.plist */,
 				A50000000000000000000012 /* PrivacyInfo.xcprivacy */,
@@ -190,12 +237,27 @@
 			path = ../desktop/Sources;
 			sourceTree = "<group>";
 		};
+		A50000000000000000000063 /* Widgets */ = {
+			isa = PBXGroup;
+			children = (
+				A50000000000000000000130 /* TodayFile.swift */,
+				A50000000000000000000131 /* TodayFace.swift */,
+				A50000000000000000000138 /* Faces.swift */,
+				A50000000000000000000132 /* Widgets.swift */,
+				A50000000000000000000133 /* Info.plist */,
+				A50000000000000000000135 /* source-serif-4-latin-wght-normal.woff2 */,
+				A50000000000000000000136 /* dm-sans-latin-wght-normal.woff2 */,
+			);
+			name = Widgets;
+			sourceTree = "<group>";
+		};
 		A50000000000000000000062 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A50000000000000000000014 /* Wordhoard.app */,
 				A50000000000000000000015 /* WordhoardTests.xctest */,
 				A50000000000000000000016 /* ForceQuit.xctest */,
+				A50000000000000000000017 /* WordhoardWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -211,10 +273,12 @@
 				A50000000000000000000071 /* Sources */,
 				A50000000000000000000050 /* Frameworks */,
 				A50000000000000000000072 /* Resources */,
+				A50000000000000000000076 /* Embed the widgets */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A50000000000000000000035 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A50000000000000000000040 /* App */,
@@ -265,6 +329,24 @@
 			productReference = A50000000000000000000016 /* ForceQuit.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		A50000000000000000000005 /* WordhoardWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A50000000000000000000084 /* Build configuration list for PBXNativeTarget "WordhoardWidgets" */;
+			buildPhases = (
+				A50000000000000000000077 /* Sources */,
+				A50000000000000000000053 /* Frameworks */,
+				A50000000000000000000078 /* Resources */,
+				A50000000000000000000079 /* Make the pictures */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WordhoardWidgets;
+			productName = WordhoardWidgets;
+			productReference = A50000000000000000000017 /* WordhoardWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -299,6 +381,7 @@
 				A50000000000000000000002 /* Wordhoard */,
 				A50000000000000000000003 /* WordhoardTests */,
 				A50000000000000000000004 /* ForceQuit */,
+				A50000000000000000000005 /* WordhoardWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -310,6 +393,15 @@
 			files = (
 				A50000000000000000000020 /* Assets.xcassets in Resources */,
 				A50000000000000000000021 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000078 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000235 /* source-serif-4-latin-wght-normal.woff2 in Resources */,
+				A50000000000000000000236 /* dm-sans-latin-wght-normal.woff2 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -345,6 +437,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "exec \"$SRCROOT/build-page.sh\" tests\n";
+		};
+		A50000000000000000000079 /* Make the pictures */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Make the pictures";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec \"$SRCROOT/build-page.sh\" widgets\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -393,6 +500,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				A50000000000000000000221 /* StandInDatabase.swift in Sources */,
+				A50000000000000000000233 /* TodayFile.swift in Sources */,
+				A50000000000000000000234 /* TodayFace.swift in Sources */,
+				A50000000000000000000239 /* Faces.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -400,6 +510,17 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000077 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A50000000000000000000230 /* TodayFile.swift in Sources */,
+				A50000000000000000000231 /* TodayFace.swift in Sources */,
+				A50000000000000000000238 /* Faces.swift in Sources */,
+				A50000000000000000000232 /* Widgets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -416,6 +537,11 @@
 			target = A50000000000000000000002 /* Wordhoard */;
 			targetProxy = A50000000000000000000032 /* PBXContainerItemProxy */;
 		};
+		A50000000000000000000035 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000005 /* WordhoardWidgets */;
+			targetProxy = A50000000000000000000034 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -423,11 +549,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_NAME = "Wordhoard Dev";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 74XZC9N7BV;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -446,6 +573,7 @@
 				SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				WORDHOARD_GROUP = group.com.simonilincev.wordhoard.dev;
 			};
 			name = Debug;
 		};
@@ -453,11 +581,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_NAME = Wordhoard;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 74XZC9N7BV;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -473,13 +602,13 @@
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
+				WORDHOARD_GROUP = group.com.simonilincev.wordhoard;
 			};
 			name = Release;
 		};
 		A50000000000000000000092 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				APP_NAME = "Wordhoard Dev";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(WORDHOARD_ENTITLEMENTS_$(WORDHOARD_ICLOUD))";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -489,6 +618,7 @@
 				PRODUCT_NAME = Wordhoard;
 				WORDHOARD_ENTITLEMENTS_Development = Wordhoard.entitlements;
 				WORDHOARD_ENTITLEMENTS_Production = Wordhoard.entitlements;
+				WORDHOARD_ENTITLEMENTS_off = Group.entitlements;
 				WORDHOARD_ICLOUD = off;
 				WORDHOARD_ICLOUD_ZONE = Trial;
 			};
@@ -497,7 +627,6 @@
 		A50000000000000000000093 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				APP_NAME = Wordhoard;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "$(WORDHOARD_ENTITLEMENTS_$(WORDHOARD_ICLOUD))";
 				GENERATE_INFOPLIST_FILE = NO;
@@ -507,6 +636,7 @@
 				PRODUCT_NAME = Wordhoard;
 				WORDHOARD_ENTITLEMENTS_Development = Wordhoard.entitlements;
 				WORDHOARD_ENTITLEMENTS_Production = Wordhoard.entitlements;
+				WORDHOARD_ENTITLEMENTS_off = Group.entitlements;
 				WORDHOARD_ICLOUD = off;
 				WORDHOARD_ICLOUD_ZONE = Writing;
 			};
@@ -554,6 +684,34 @@
 			};
 			name = Release;
 		};
+		A50000000000000000000098 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.simonilincev.wordhoard.dev.widgets;
+				PRODUCT_NAME = WordhoardWidgets;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		A50000000000000000000099 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.simonilincev.wordhoard.widgets;
+				PRODUCT_NAME = WordhoardWidgets;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -589,6 +747,15 @@
 			buildConfigurations = (
 				A50000000000000000000096 /* Debug */,
 				A50000000000000000000097 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A50000000000000000000084 /* Build configuration list for PBXNativeTarget "WordhoardWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A50000000000000000000098 /* Debug */,
+				A50000000000000000000099 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

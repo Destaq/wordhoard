@@ -15,7 +15,7 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
     var becameReady: (() -> Void)?
 
     /// `cloud` stands in for iCloud in the tests.
-    init(_ service: WebService, reminders: Reminders, lock: FaceLock, offscreen: Bool = false, cloud: (@Sendable () -> any Cloud)? = nil) throws {
+    init(_ service: WebService, reminders: Reminders, lock: FaceLock, widgets: WidgetNews? = nil, offscreen: Bool = false, cloud: (@Sendable () -> any Cloud)? = nil) throws {
         files = RecoveryFiles(home: try service.journal.home)
         let configuration = WKWebViewConfiguration()
         // It would rewrite the page around the Markdown.
@@ -36,7 +36,7 @@ final class WebHost: WKWebView, WKNavigationDelegate, WKUIDelegate {
         sync = if let cloud { SyncRunner(service, page: news, cloud: cloud) } else { SyncRunner(service, page: news) }
         super.init(frame: .zero, configuration: configuration)
         page.web = self
-        let bridge = IOSBridge(files: files, reminders: reminders, lock: lock)
+        let bridge = IOSBridge(files: files, reminders: reminders, lock: lock, widgets: widgets)
         bridge.sync = sync
         bridge.stateChanged = { [weak self] in self?.bar.show($0) }
         bridge.ready = { [weak self] in

@@ -17,20 +17,31 @@ struct ReminderProgress: Equatable {
     var started: Bool { wrote || words > 0 || completed }
 
     static let evening = 21 * 60 + 30
-    static let streakTitle = "Your streak ends at midnight"
-    private static let empty = "Nothing yet today. Open today’s page to write."
-    private var body: String { started ? "\(words) of \(goal) words so far." : Self.empty }
+    static let streakTitle = "Keep your streak going"
 
-    static func dailyTitle(_ day: Int) -> String {
-        let titles = ["Today’s page", "Writing reminder", "Time to write"]
-        return titles[day % titles.count]
+    private static func content(_ title: String, _ body: String) -> UNNotificationContent {
+        let content = UNMutableNotificationContent()
+        (content.title, content.body) = (title, body)
+        return content
+    }
+    private static var streakContent: UNNotificationContent { content(streakTitle, "There’s still time to reach today’s goal.") }
+    /// For a day without any words yet. The next day says something else, in the next month too.
+    static func empty(_ date: DateComponents) -> UNNotificationContent {
+        let all = [("Today’s page", "It’s ready when you are."), ("Time to write", "Start with one line and see where it goes."),
+                   ("A few words today?", "Your journal and your manuscripts both count.")]
+        let (title, body) = all[((date.day ?? 0) + (date.month ?? 0)) % all.count]
+        return content(title, body)
+    }
+    private var soFar: UNNotificationContent {
+        func plural(_ n: Int) -> String { n.formatted(.number.locale(Locale(identifier: "en_US"))) + (n == 1 ? " word" : " words") }
+        return words == 0 ? Self.content("You’ve started today’s page", "Today’s goal is \(plural(goal)).") :
+            Self.content("\(plural(words)) so far", "\(plural(goal - words)) to go today.")
     }
 
+    // While he writes. The other reminders stay as they are.
     func refreshing(_ request: UNNotificationRequest) -> UNNotificationRequest {
-        let content = UNMutableNotificationContent()
-        content.title = request.content.title
-        content.body = body
-        return UNNotificationRequest(identifier: request.identifier, content: content, trigger: request.trigger)
+        guard started, !completed else { return request }
+        return UNNotificationRequest(identifier: request.identifier, content: soFar, trigger: request.trigger)
     }
 
     func requests(minutes: Int, nudge: Bool, now: Date = Date(),
@@ -61,9 +72,7 @@ struct ReminderProgress: Equatable {
             // A combined reminder replaces the daily request in place.
             let kind = forStreak && minutes != evening ? "streak" : "daily"
             let id = "reminder.\(kind).\(date.formatted(iso))"
-            let content = UNMutableNotificationContent()
-            content.title = forStreak ? Self.streakTitle : Self.dailyTitle(calendar.component(.day, from: date))
-            content.body = current && offset == ahead ? body : Self.empty
+            let content = forStreak ? Self.streakContent : current && offset == ahead && started ? soFar : Self.empty(calendar.dateComponents([.month, .day], from: date))
             let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fire)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
@@ -140,11 +149,22 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
         #else
         let active = UIApplication.didBecomeActiveNotification
         #endif
+        // Someone who is here doesn't need them any more.
+        NotificationCenter.default.addObserver(self, selector: #selector(tidy), name: active, object: nil)
         for name in [active, .NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh(_:)), name: name, object: nil)
         }
         if enabled { enqueue() }
         else { cancelPending() }
+    }
+
+    // Reminders of this month that iOS or macOS still lists.
+    @objc nonisolated private func tidy() {
+        Task { @MainActor in
+            let calendar = Calendar(identifier: .gregorian), iso = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
+            center.removeDeliveredNotifications(withIdentifiers: (-31...0).compactMap { calendar.date(byAdding: .day, value: $0, to: .now)?.formatted(iso) }
+                .flatMap { ["reminder.daily.\($0)", "reminder.streak.\($0)"] })
+        }
     }
 
     @objc nonisolated private func refresh(_ notification: Notification?) {
@@ -330,15 +350,12 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
             desired = enabled && allowed ? progress.requests(minutes: minutes, nudge: nudge) : []
         } else {
             // Before the first count, keep the existing schedule. Turning
-            // nudges off still restores today's or tomorrow's ordinary title.
+            // nudges off still restores today's or tomorrow's ordinary words.
             desired = confirmed.values.map { request in
                 guard !nudge, request.identifier.hasPrefix("reminder.daily."), request.content.title == ReminderProgress.streakTitle,
-                      let trigger = request.trigger as? UNCalendarNotificationTrigger, let day = trigger.dateComponents.day
+                      let trigger = request.trigger as? UNCalendarNotificationTrigger
                 else { return request }
-                let content = UNMutableNotificationContent()
-                content.title = ReminderProgress.dailyTitle(day)
-                content.body = request.content.body
-                return UNNotificationRequest(identifier: request.identifier, content: content, trigger: trigger)
+                return UNNotificationRequest(identifier: request.identifier, content: ReminderProgress.empty(trigger.dateComponents), trigger: trigger)
             }
         }
         let ids = Set(desired.map(\.identifier))
@@ -355,7 +372,8 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
             guard enabled, id.hasPrefix("reminder.") else { return [] }
             if streak && !nudge { return [] }
             if let progress, id.hasSuffix(progress.day) {
-                if progress.completed || (streak && (progress.started || progress.streak < 3)) { return [] }
+                // Wordhoard is in front. Someone who is writing needs no reminder.
+                if progress.started || (streak && progress.streak < 3) { return [] }
             }
             return [.banner, .list]
         }

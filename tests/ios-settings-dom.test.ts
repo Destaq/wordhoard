@@ -13,7 +13,7 @@ test('without reminders and a lock, the iPhone app neither shows nor asks for th
   assert.ok(!document.querySelector('#reminder, #lock, #reminder-time'))
   assert.doesNotMatch(get('#main').textContent ?? '', /[Rr]eminder|Lock Wordhoard|Face ID|On this iPhone/)
   // Asking would show an error in place of the settings.
-  assert.deepEqual([...new Set(messages.map(m => m.action))].sort(), ['draft', 'drafts'])
+  assert.deepEqual([...new Set(messages.map(m => m.action))].sort(), ['draft', 'drafts', 'widget'])
   assert.equal(get('#toast').textContent, '')
   // Apple asks for the privacy policy inside the app.
   assert.deepEqual([...document.querySelectorAll('#main a')].map(a => a.getAttribute('href')),

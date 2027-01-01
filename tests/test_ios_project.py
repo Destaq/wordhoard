@@ -46,7 +46,7 @@ class PageBuildTest(unittest.TestCase):
         return npm
 
     def build(self, what='app', bundle='Wordhoard.app'):
-        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TARGET_BUILD_DIR': str(self.products),
+        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'TARGET_BUILD_DIR': str(self.products), 'TARGET_TEMP_DIR': str(self.products / 'temp'),
                'UNLOCALIZED_RESOURCES_FOLDER_PATH': bundle}
         return subprocess.run([self.root / 'ios/build-page.sh', what], env=env, text=True, capture_output=True)
 
@@ -88,6 +88,21 @@ class PageBuildTest(unittest.TestCase):
         self.npm('').unlink()
         self.fails('npm wasn\'t found')
 
+    def test_makes_the_pictures_and_ideas_of_the_widgets(self):
+        self.write('ios/widget-assets.mjs', '')
+        node = self.npm('').with_name('node')
+        node.write_text('#!/bin/bash\n[[ "$2" == ios/widget-assets.mjs ]] || exit 64\nmkdir -p "$4/art"\necho wren >"$4/art/0.heic"\necho "[]" >"$4/ideas.json"\n')
+        node.chmod(0o755)
+        widgets = self.products / 'WordhoardWidgets.appex'
+        (widgets / 'art').mkdir(parents=True)
+        (widgets / 'art/99.heic').write_text('left by an earlier build')
+        (widgets / 'Info.plist').write_text('stays')
+        result = self.build('widgets', 'WordhoardWidgets.appex')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(str(p.relative_to(widgets)) for p in widgets.rglob('*')), ['Info.plist', 'art', 'art/0.heic', 'ideas.json'])
+        node.write_text('#!/bin/bash\nexit 1\n')
+        self.fails('The pictures for the widgets couldn\'t be made', what='widgets', bundle='WordhoardWidgets.appex')
+
     def test_self_test_goes_to_the_test_bundle(self):
         self.fails('SelfTest.js is missing', what='tests', bundle='WordhoardTests.xctest')
         self.write('desktop/build/SelfTest.js', 'checks')
@@ -111,9 +126,22 @@ class ProjectTest(unittest.TestCase):
         project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
         ids = {}
         for body, name in re.findall(r'isa = XCBuildConfiguration;(.*?)\n\t\t\tname = (\w+);', project, re.S):
-            if 'INFOPLIST_FILE = Info.plist' in body:
-                ids[name] = re.search(r'PRODUCT_BUNDLE_IDENTIFIER = (\S+);', body)[1]
-        self.assertEqual(ids, {'Debug': 'com.simonilincev.wordhoard.dev', 'Release': 'com.simonilincev.wordhoard'})
+            for part, info in [('app', 'Info.plist'), ('widgets', 'Widgets/Info.plist')]:
+                if f'INFOPLIST_FILE = {info};' in body:
+                    ids[name, part] = re.search(r'PRODUCT_BUNDLE_IDENTIFIER = (\S+);', body)[1]
+        self.assertEqual(ids, {('Debug', 'app'): 'com.simonilincev.wordhoard.dev', ('Release', 'app'): 'com.simonilincev.wordhoard',
+                               ('Debug', 'widgets'): 'com.simonilincev.wordhoard.dev.widgets', ('Release', 'widgets'): 'com.simonilincev.wordhoard.widgets'})
+        # The folder the app shares with its widgets, too.
+        self.assertEqual(re.findall(r'WORDHOARD_GROUP = (\S+);', project), ['group.com.simonilincev.wordhoard.dev', 'group.com.simonilincev.wordhoard'])
+
+    def test_the_widgets_know_nothing_of_the_journal(self):
+        project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
+        widgets = next(p for p in re.findall(r'isa = PBXSourcesBuildPhase;.*?\};', project, re.S) if 'Widgets.swift' in p)
+        self.assertEqual(re.findall(r'(\w+)\.swift in Sources', widgets), ['TodayFile', 'TodayFace', 'Faces', 'Widgets'])
+        self.assertEqual(plistlib.loads((ROOT / 'ios/Group.entitlements').read_bytes()), {'com.apple.security.application-groups': ['$(WORDHOARD_GROUP)']})
+        self.assertEqual(project.count('CODE_SIGN_ENTITLEMENTS = Group.entitlements;'), 2)
+        for file in ['ios/App/TodayFile.swift', *(f'ios/Widgets/{name}.swift' for name in ['TodayFace', 'Faces', 'Widgets'])]:
+            self.assertNotRegex((ROOT / file).read_text(), r'URLSession|CloudKit|UserDefaults')
 
 
 class ICloudTest(unittest.TestCase):
@@ -125,10 +153,10 @@ class ICloudTest(unittest.TestCase):
     def test_the_ios_project_leaves_it_out(self):
         project = (ROOT / 'ios/Wordhoard.xcodeproj/project.pbxproj').read_text()
         self.assertEqual(re.findall(r'WORDHOARD_ICLOUD = (\w+);', project), ['off', 'off'])
-        # "off" names no entitlements file, so nothing is claimed.
+        # "off" only claims the folder of the widgets.
         self.assertEqual(project.count('CODE_SIGN_ENTITLEMENTS = "$(WORDHOARD_ENTITLEMENTS_$(WORDHOARD_ICLOUD))";'), 2)
         self.assertEqual(set(re.findall(r'WORDHOARD_ENTITLEMENTS_(\w+) = (\S+);', project)),
-                         {(name, 'Wordhoard.entitlements') for name in ['Development', 'Production']})
+                         {('Development', 'Wordhoard.entitlements'), ('Production', 'Wordhoard.entitlements'), ('off', 'Group.entitlements')})
         # Invented writing never reaches the zone of the real app.
         self.assertEqual(re.findall(r'WORDHOARD_ICLOUD_ZONE = (\w+);', project), ['Trial', 'Writing'])
         info = self.plist('ios/Info.plist')
@@ -147,7 +175,7 @@ class ICloudTest(unittest.TestCase):
         archive = re.search(r'xcodebuild archive.*?archive\.log', script, re.S)[0]
         self.assertIn('WORDHOARD_ICLOUD="$environment" WORDHOARD_ICLOUD_ZONE="$zone"', archive)
         check = script[script.index('\ncheck() {'):script.index('case "${1:-}"')]
-        for line in ['\nWordhoardICloud $environment\n', '\nWordhoardICloudZone $zone\n', '"$team" "$id" "$environment" "$container"']:
+        for line in ['\nWordhoardICloud $environment\n', '\nWordhoardICloudZone $zone\n', '"$team" "$id" "$environment" "$container" "$group"']:
             self.assertIn(line, check)
         options = self.plist('ios/ExportOptions.plist')
         self.assertEqual((options['iCloudContainerEnvironment'], options['testFlightInternalTestingOnly']), ('Production', True))
@@ -155,9 +183,10 @@ class ICloudTest(unittest.TestCase):
         self.assertEqual(self.plist('ios/Wordhoard.entitlements'), {
             'com.apple.developer.icloud-container-environment': '$(WORDHOARD_ICLOUD)',
             'com.apple.developer.icloud-container-identifiers': ['iCloud.com.simonilincev.wordhoard'],
-            'com.apple.developer.icloud-services': ['CloudKit']})
+            'com.apple.developer.icloud-services': ['CloudKit'],
+            'com.apple.security.application-groups': ['$(WORDHOARD_GROUP)']})
         needed = re.search(r'needed = \{(.*?)\}\n', check, re.S)[1]
-        self.assertEqual(sorted(re.findall(r'"(com\.apple\.developer\.icloud[\w.-]+)"', needed)), sorted(self.plist('ios/Wordhoard.entitlements')))
+        self.assertEqual(sorted(re.findall(r'"(com\.apple\.(?:developer\.icloud|security)[\w.-]+)"', needed)), sorted(self.plist('ios/Wordhoard.entitlements')))
 
     def test_the_mac_app_leaves_it_out(self):
         self.assertFalse([key for key in self.plist('desktop/Info.plist') if 'ICloud' in key])

@@ -12,8 +12,9 @@ const PAUSE = 2500, SHOWN = 8000;
 // closed card stays a little longer, unseen, so the caret can't move beneath it.
 const GONE = host.platform === 'ios' ? 700 : 260;
 
-// state() returns {entries, projects, today}; open() shows the Badges page.
-export function watchBadges(state: () => {entries: Entries, projects: Projects, today: string}, open: () => void) {
+// state() returns {entries, projects, today}; open() shows the Badges page;
+// measured() hears how far every badge is, earned or not.
+export function watchBadges(state: () => {entries: Entries, projects: Projects, today: string}, open: () => void, measured?: (badges: Badge[]) => void) {
   let timer: number | undefined, latest: Badge[] = [];
   function schedule() {
     clearTimeout(timer);
@@ -35,6 +36,7 @@ export function watchBadges(state: () => {entries: Entries, projects: Projects, 
   window.addEventListener('savestate', schedule);
   return watchRevisions(state, badges => {
     latest = badges;
+    measured?.(badges);
     // The first check records what is already earned without a fuss.
     const known = seenBadges(badges);
     rememberBadges(known ?? badges.filter(b => b.earned).map(b => b.key));

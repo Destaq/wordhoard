@@ -1,6 +1,7 @@
 #!/bin/bash
 # Xcode runs this script. "app" builds the web page and copies it into the app.
 # "tests" copies the self-test and the example backups into the test bundle only.
+# "widgets" makes the drawings and the ideas that the widgets show.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -20,6 +21,14 @@ fi
 
 # Xcode doesn't read the shell profile that sets up nvm.
 export PATH="$HOME/.nvm/versions/node/v24.1.0/bin:$PATH"
+if [[ "${1:-}" == widgets ]]; then
+    command -v node >/dev/null || fail "node wasn't found. Install Node.js 24."
+    made="${TARGET_TEMP_DIR:?}/made"
+    node --disable-warning=ExperimentalWarning ios/widget-assets.mjs "$PWD" "$made" || fail "The pictures for the widgets couldn't be made."
+    mkdir -p "$destination"
+    rsync -a --delete "$made/art" "$made/ideas.json" "$destination/"
+    exit 0
+fi
 command -v npm >/dev/null || fail "npm wasn't found. Install Node.js 24."
 [[ -x node_modules/.bin/tsc ]] || fail "The web page can't be built. Run npm ci in $PWD first."
 npm run build || fail "The web page didn't build. Run npm run build in $PWD to see why."
