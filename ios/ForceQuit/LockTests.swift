@@ -336,7 +336,7 @@ final class LockTests: XCTestCase {
             }
         }
         for file in try saved() { try FileManager.default.removeItem(atPath: file) }
-        let last = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Last backup'")).firstMatch
+        let last = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Last full backup'")).firstMatch
         for again in [false, true] {
             if !sheet.exists { reach(backup); backup.tap(); XCTAssertTrue(sheet.waitForExistence(timeout: 30)) }
             files()

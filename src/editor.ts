@@ -29,6 +29,7 @@ import { blocks, cells, sameBlock, splitPoint, type Block } from './blocks.ts'
 import { appendDefinitions, bookDefinitions, combineChapters, manuscriptChapters, neededDefinitions, references,
   pasteReferences, splitDefinitions, type Definitions } from './references.ts'
 import { glass, longPress } from './glass.ts'
+import { hang } from './hanging.ts'
 import { parsedProse, plainText } from './prose.ts'
 import { elided, type Marks } from './language.ts'
 import { curl, foreign, curlText, inWord, marksFor, ownQuotes, quoteKind, quoteStyle, settled, straighten, type Typed } from './quotes.ts'
@@ -41,9 +42,11 @@ export interface Editor extends HTMLDivElement {
   value: string
   readonly definitions?: Definitions
   readOnly: boolean
+  reading: boolean
   placeholder: string
   readonly selectionStart: number
   readonly selectionEnd: number
+  readonly selected: {start: number, end: number}
   readonly disposed: boolean
   readonly composition?: Promise<void>
   readonly styles: readonly string[]
@@ -296,7 +299,7 @@ function htmlRuns(runs: Run[], places = true) {
     for (const d of styles.slice(n)) {
       const href = kind(d) === '[' && destination?.href
       const id = href && places && manuscriptOf(href)
-      const link = id ? ` data-manuscript="${id}" class="link" role="link"` : href && safeLink(href) ? ` data-url="${attribute(href)}" class="link"` : ''
+      const link = id ? ` data-manuscript="${id}" class="link" role="link"` : href && safeLink(href) ? ` data-url="${attribute(href)}" class="link" role="link"` : ''
       const end = typeof d === 'string' ? '' : ` data-close="${d.close}"`
       const ref = shortcut && kind(d) === '[' ? ' data-shortcut' : ''
       html += `<${tag(d)} data-d="${open(d)}"${end}${link}${ref}>`
@@ -982,12 +985,29 @@ export function renderLine(line: string, state?: Block | Block['kind'], places =
   if (kind === 'table') cls += ' table'
   if (task !== undefined) {
     const source = prefix.trimEnd()
+    // The spaces before a nested task are part of its box, so the line makes room for them.
+    const [indent = ''] = /^[ \t]*/.exec(source.slice(quoteMarks(source).length)) ?? []
     const label = attribute(plainText(line.slice(prefix.length))) || 'Task'
     const box = `<input type="checkbox" contenteditable="false" aria-label="${label}" data-source="${attribute(source)}"${task ? ' checked' : ''}>`
-    return {kind:cls + ' task' + (task ? ' done' : ''), html:box + prefix.slice(source.length) + body}
+    const gap = prefix.slice(source.length)
+    return {kind:cls + ' task' + (task ? ' done' : ''), html:box + gap + body, head:{html:'<input type="checkbox">' + gap, indent:[...indent].reduce((n, c) => n + (c === '\t' ? 1.5 : .5), 0)}}
   }
-  const head = block.item ? '<span class="bullet">' + escapeText(prefix) + '</span>' : marker(prefix)
-  return {kind:cls + (block.item ? ' item' : ''), html:head + body}
+  if (!block.item) return {kind:cls, html:marker(prefix) + body}
+  // An item without words yet is all mark. Until the space is typed it may
+  // still become a dash or a number.
+  const typed = line.slice(quoteMarks(line).length), bare = !prefix && itemMarker.exec(typed)?.[0] === typed
+  if (bare && !/[ \t]$/.test(typed)) return {kind:cls + ' item', html:body}
+  const head = itemHead(bare ? line : prefix)
+  return {kind:cls + ' item', html:bare ? head : head + body, head:{html:head}}
+}
+
+const quoteMarks = (line: string) => /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? ''
+// What was typed stays in the line. style.css draws a bullet in place of a
+// hyphen, asterisk or plus, and gives the spaces before it some more room.
+function itemHead(prefix: string) {
+  const quote = quoteMarks(prefix)
+  return marker(quote) + '<span class="bullet">' + escapeText(prefix.slice(quote.length)).replace(/^ +|\t|[-*+](?=[ \t])/g,
+    part => `<span class="${/[-*+]/.test(part) ? 'dot' : part === '\t' ? 'nest-tab' : 'nest'}">${part}</span>`) + '</span>'
 }
 
 // Pasted HTML uses the same run writer as an edit. Only retain formatting
@@ -1190,34 +1210,54 @@ function clipping(source: Snapshot, definitions?: Definitions, chapters?: readon
   return {markdown, text, plain:text === visible ? plainText(text) : parsedProse(visible, refs),
     html:renderMarkdown(text), definitions:extra.join('\n\n'), list}
 }
-// A finger has no modifier key. While the keyboard is away a tap opens a link
-// to a day or manuscript. While writing it places the caret, and a second tap
-// on the link opens it. VoiceOver presses a link without a pointer.
-let tapped: Element | undefined
-function touchLink(root: HTMLElement) {
-  let finger = false
-  root.addEventListener('pointerdown', ev => { finger = ev.pointerType === 'touch'; tapped = undefined })
+// A click opens a link, and leaves the caret where the writer had it: a click
+// beside the link or the arrow keys are for changing its words. Until the
+// button is up again it may also be the start of a selection, so the browser
+// does what it always does and the place is given back with the click.
+//
+// A finger can't aim beside a link. While the keyboard is away a tap opens it.
+// While writing it places the caret, and a second tap on the link opens it.
+// VoiceOver presses a link without a pointer.
+interface Press { link: HTMLElement, x: number, y: number, back(): boolean }
+let pressed: Press | undefined, tapped: Element | undefined, finger = false
+const opens = (link: HTMLElement | null) => !!link && (!!placeOf(link) || !!link.dataset.url && safeLink(link.dataset.url))
+const linkOf = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>('.link') : null
+const plain = (ev: MouseEvent) => !ev.button && !ev.shiftKey && !ev.altKey && (shortcutModifier(ev) || !ev.metaKey && !ev.ctrlKey)
+function pressLinks(root: HTMLElement, place: () => () => boolean) {
+  root.addEventListener('pointerdown', ev => { finger = ev.pointerType !== 'mouse'; tapped = undefined })
   root.addEventListener('mousedown', ev => {
-    const link = finger && !ev.button && ev.target instanceof Element ? ev.target.closest('.link') : null
-    if (!link || !placeOf(link)) return
-    const writing = document.activeElement === root
+    const link = linkOf(ev.target)
+    pressed = undefined
+    if (!link || !opens(link) || !plain(ev)) return
+    if (!finger) {
+      // A second click belongs to the first, which has opened the link.
+      if (ev.detail > 1) ev.preventDefault()
+      else pressed = {link, x:ev.clientX, y:ev.clientY, back:place()}
+      return
+    }
+    // Nobody writes on a page that is only read, even if it kept the focus.
+    const writing = document.activeElement === root && !root.closest('.reading')
     if (writing && !link.contains(document.getSelection()?.focusNode ?? null)) return
     tapped = link
     // Don't bring up the keyboard for a page that is about to go.
     if (!writing) ev.preventDefault()
   })
 }
-function openLink(ev: MouseEvent, target: Element) {
-  const link = target.closest<HTMLElement>('.link'), place = placeOf(link)
+function openLink(ev: MouseEvent) {
+  // The marks of a line can move a link away from under the pointer.
+  const press = ev.detail ? pressed : undefined, moved = !!press && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 8
+  const link = press?.link ?? linkOf(ev.target), place = placeOf(link)
   const tap = !!link && tapped === link
-  tapped = undefined
-  if (link && place && (shortcutModifier(ev) || tap || !ev.detail)) {
-    ev.preventDefault()
-    // A click in another chapter would open that one.
-    ev.stopPropagation()
-    return void follow(link, place)
-  }
-  if (shortcutModifier(ev)) openUrl(ev, link)
+  pressed = tapped = undefined
+  if (!link || !opens(link) || !plain(ev) || moved || ev.detail > 1 && !tap) return
+  // Letting go of a selection is not a click on the link under it.
+  if (ev.detail && !tap && !shortcutModifier(ev) && (finger || document.getSelection()?.isCollapsed === false)) return
+  if (press && !press.back()) return
+  ev.preventDefault()
+  // A click in another chapter would open that one.
+  ev.stopPropagation()
+  if (place) follow(link, place)
+  else openUrl(ev, link)
 }
 function openUrl(ev: Event, link: HTMLElement | null) {
   const url = link?.dataset.url
@@ -1240,15 +1280,32 @@ export function chapterCopy(source: string, definitions?: Definitions, script = 
   el.className = 'chapter-copy' + (script ? ' script' : '')
   el.classList.toggle('blank', !text)
   for (const [i, line] of lines.entries()) {
-    const div = document.createElement('div'), {kind, html} = renderLine(line, context[i], !script)
+    const div = document.createElement('div'), {kind, html, head} = renderLine(line, context[i], !script)
     div.dir = 'auto'
     div.className = kind
     div.innerHTML = html
+    hang(div, kind, script, head)
     el.append(div)
   }
   for (const box of el.querySelectorAll('input')) box.tabIndex = -1
-  touchLink(el)
-  el.addEventListener('click', ev => { if (ev.target instanceof Element) openLink(ev, ev.target) })
+  pressLinks(el, () => {
+    // These words take no caret, but pressing them takes it from the chapter being written.
+    const field = document.activeElement
+    return () => {
+      const selection = document.getSelection()
+      if (!(field instanceof HTMLElement) || field === document.body) {
+        selection?.removeAllRanges()
+        return true
+      }
+      // WebKit goes to a caret that is off the screen all the same.
+      const {scrollX, scrollY} = window
+      field.focus({preventScroll: true})
+      if (field.isContentEditable && selection?.rangeCount) selection.collapseToEnd()
+      if (window.scrollY !== scrollY) window.scrollTo(scrollX, scrollY)
+      return true
+    }
+  })
+  el.addEventListener('click', openLink)
   function offsetAt(node: Node, offset: number) {
     const div = lineOf(el, node), i = node === el ? offset : div ? index(el, div) : 0
     let start = 0
@@ -1493,10 +1550,31 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   if (el.contentEditable !== 'plaintext-only') el.contentEditable = 'true'
   const mode = el.contentEditable
   el.tabIndex = 0
-  const readOnly = () => el.contentEditable === 'false'
+  // A save that locks the page and a reader who looks at it are two reasons.
+  // Either one alone keeps the text as it is.
+  let held = false, reading = false
+  const readOnly = () => held || reading
+  function showLock() {
+    el.contentEditable = readOnly() ? 'false' : mode
+    el.setAttribute('aria-readonly', String(readOnly()))
+  }
   function setReadOnly(locked: boolean) {
-    el.contentEditable = locked ? 'false' : mode
-    el.setAttribute('aria-readonly', String(locked))
+    held = locked
+    showLock()
+  }
+  // While someone reads, `saved` stays where the writer left the caret. What
+  // the reader selects is only for copying and Find.
+  function setReading(on: boolean) {
+    if (on === reading) return
+    if (on) {
+      saved = readSelection() || saved
+      pending = null
+      deferredSelection = false
+    }
+    reading = on
+    showLock()
+    if (on) markActive(0, -1)
+    else select(saved.start, saved.end)
   }
   function canEdit() {
     if (composition || disposed) return false
@@ -1549,12 +1627,13 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   const setEmpty = () => el.classList.toggle('blank', lines.length === 1 && !lines[0])
 
   function paint(div: Element, text: string, i: number) {
-    const {kind, html} = renderLine(text, context[i], !script)
+    const {kind, html, head} = renderLine(text, context[i], !script)
     if (painted.get(div)?.kind !== kind) {
       div.className = kind + (div.classList.contains('on') ? ' on' : '')
     }
     const changed = div.innerHTML !== html
     if (changed) div.innerHTML = html
+    hang(div, kind, script, head)
     painted.set(div, {text, kind, shown: div.textContent})
     return changed
   }
@@ -1698,6 +1777,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     start = Math.max(0, Math.min(start, length))
     end = Math.max(start, Math.min(end, length))
     saved = {start, end}
+    if (reading) return
     // Find can edit while its input has focus. A browser selection in a
     // reused paragraph still describes the old document until we refocus.
     deferredSelection = document.activeElement !== el
@@ -2206,7 +2286,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const {start, end} = readSelection() || saved
     const i = lineIndex(start), line = lines[i] ?? ''
     if (!glass.dashes || start !== end || start !== lineStart(i) + line.length || locked(context[i])) return
-    const quote = context[i]?.quote ? /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? '' : ''
+    const quote = context[i]?.quote ? quoteMarks(line) : ''
     if (/^[ \t]*(?:[–—]-+|-[–—]-*)[ \t]*$/.test(line.slice(quote.length)))
       replace(start - line.length + quote.length, start, '---', 'insertReplacementText')
   }
@@ -2214,7 +2294,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const all = value(), from = start ? all.lastIndexOf('\n', start - 1) + 1 : 0
     const current = all.slice(from, start)
     const i = lineIndex(start), block = context[i]
-    const quote = block?.quote ? /^(?: {0,3}>[ \t]?)+/.exec(current)?.[0] ?? '' : ''
+    const quote = block?.quote ? quoteMarks(current) : ''
     const body = current.slice(quote.length)
     // A generated "* " is also a scene ornament. Only finish it when it
     // repeats the marker, indentation and quote of the preceding item.
@@ -2496,7 +2576,36 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       if (point(link, 0) <= at && at <= point(last, last.childNodes.length)) return link
     }
   }
-  touchLink(el)
+  // While a link is held down, the page looks as it did before.
+  let holding = false
+  pressLinks(el, () => {
+    // A reader has no caret to give back.
+    if (reading) return () => true
+    const {end} = readSelection() || saved, field = document.activeElement
+    holding = !composition
+    return () => {
+      // Words were selected on the way, or an accent was being typed. The
+      // caret has moved, so this click was not for the link.
+      if (!holding) return false
+      holding = false
+      if (field === el) {
+        select(end)
+        return true
+      }
+      saved = {start:end, end}
+      document.getSelection()?.removeAllRanges()
+      el.blur()
+      if (field instanceof HTMLElement && field !== document.body) field.focus({preventScroll: true})
+      return true
+    }
+  })
+  const letGo = () => { if (holding) { holding = false; track() } }
+  // The click, if there is one, comes first.
+  const release = () => { if (holding) setTimeout(letGo) }
+  document.addEventListener('mouseup', release, true)
+  el.addEventListener('keydown', letGo, true)
+  // Words being dragged away take the mouseup with them.
+  el.addEventListener('dragstart', letGo)
   el.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && ev.altKey && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.isComposing && !composition) {
       const {start, end} = readSelection() || saved, link = start === end ? linkAt(start) : undefined, place = placeOf(link ?? null)
@@ -2535,10 +2644,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       if (focus) el.children[i]?.querySelector('input')?.focus({preventScroll: true})
       return
     }
-    openLink(ev, ev.target)
+    openLink(ev)
   })
   function copy(data: DataTransfer, action: 'cut' | 'copy' | 'drag' = 'copy') {
-    const {start, end} = readSelection() || saved
+    const {start, end} = readSelection() || !reading && saved || {start:0, end:0}
     if (start === end) return
     const {markdown, plain, html, definitions:extra, list} = clipping({text:value(), start, end}, definitions, chapters)
     const doc = getDocument?.()
@@ -2695,8 +2804,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     paste(ev.dataTransfer, pos, pos, 'insertFromDrop', move)
   })
   const track = () => {
-    if (composition) return
+    if (composition || reading) return
     const sel = readSelection()
+    if (holding && (!sel || sel.start === sel.end)) return
+    holding = false
     if (sel) {
       saved = sel
       // Showing or hiding markers would move the text under a selection handle.
@@ -2711,7 +2822,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Ignore that range until we restore ours. A pointer's default action
   // places its own caret after focus and selectionchange tracks it normally.
   el.addEventListener('focus', () => {
-    if (composition) return
+    if (composition || holding || reading) return
     // A finger that is still down selects the word under it, once it has gone.
     // Before that there is only a caret, even if words were selected: iOS
     // stretches a selection to wherever the finger is, and typing would replace
@@ -2747,6 +2858,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     else select(at)
   }
   el.addEventListener('blur', () => {
+    if (reading) return
     if (!composition) saved = readSelection() ?? saved
     // When the whole window loses focus the caret stays in the page, and the
     // emoji panel or another tool can still type there.
@@ -2757,7 +2869,7 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
   // Where the caret is drawn, even while the editor doesn't have focus.
   function caretRect(pos?: number) {
     const sel = document.getSelection()
-    const at = pos === undefined && !deferredSelection && inside(sel) ? {node: sel.focusNode, offset: sel.focusOffset} : locate(pos ?? saved.end)
+    const at = pos === undefined && !deferredSelection && !reading && inside(sel) ? {node: sel.focusNode, offset: sel.focusOffset} : locate(pos ?? saved.end)
     const range = document.createRange()
     range.setStart(at.node, at.offset)
     const rects = range.getClientRects()
@@ -2792,18 +2904,19 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     clearMatch = paintMatch(rangeAt(start, end))
   }
   el.addEventListener('input', () => highlight(), true)
+  const place = () => !reading && readSelection() || saved
   // Bold, italic and so on at the caret, including a style just chosen for the next word.
   function styles() {
-    const {start} = readSelection() || saved, i = lineIndex(start)
+    const {start} = place(), i = lineIndex(start)
     const found = pending?.at === start ? pending.styles : stylesAt(lineRuns(lines[i] ?? '', context[i]), start - lineStart(i))
     return found.map(kind)
   }
   const editor = Object.assign(el, {
     styles: [] as readonly string[],
     value: '', selectionStart: 0, selectionEnd: 0, selectionBeforeInput, placeholder: '', readOnly: false, disposed: false,
-    setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight, rangeAt,
+    reading: false, selected: saved, setSelectionRange: select, setReadOnly, undo, redo, caretRect, highlight, rangeAt,
     setChapters(siblings: readonly string[], refs: Definitions) {
-      const {start, end} = readSelection() ?? saved
+      const {start, end} = place()
       chapters = siblings
       definitions = refs.size ? refs : undefined
       setText(value())
@@ -2870,11 +2983,13 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
       disposed = true
       highlight()
       document.removeEventListener('selectionchange', track)
+      document.removeEventListener('mouseup', release, true)
     },
   })
   Object.defineProperties(editor, {
     definitions: {get: () => definitions},
     readOnly: {get: readOnly, set: setReadOnly},
+    reading: {get: () => reading, set: setReading},
     value: {
       get: value,
       set(text: string) {
@@ -2893,8 +3008,9 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
         deferredSelection = false
       },
     },
-    selectionStart: {get: () => (readSelection() || saved).start},
-    selectionEnd: {get: () => (readSelection() || saved).end},
+    selectionStart: {get: () => place().start},
+    selectionEnd: {get: () => place().end},
+    selected: {get: () => readSelection() || (reading ? {start:0, end:0} : saved)},
     disposed: {get: () => disposed},
     styles: {get: styles},
     composition: {get: () => composition},
@@ -2921,8 +3037,8 @@ export function formattingHelp(ios: boolean) {
     <dt>Inline code</dt><dd><code>\`code\`</code></dd>
     <dt>Link</dt><dd><code>[text](https://example.org)</code>${keys('⌘ K')}</dd>
     <dt>Day or manuscript</dt><dd><span>Type <code>@</code> at the start of a word and choose from the list. Go on with <code>dec 31</code>, <code>next friday</code> or a title to find it.${ios ? '' : ' Press <kbd>Tab</kbd> to choose the first one.'}</span></dd>
-    ${ios ? '<dt>Open a day or manuscript</dt><dd>Tap the link. If the keyboard is showing, the first tap places the cursor. Tap again to open it.</dd>'
-      : '<dt>Open link</dt><dd><span><kbd>⌘ click</kbd>, or <kbd>Option Enter</kbd> with the cursor in the link</span></dd>'}
+    ${ios ? '<dt>Open a link</dt><dd>Tap it. If the keyboard is showing, the first tap places the cursor. Tap again to open it.</dd>'
+      : '<dt>Open link</dt><dd><span>Click it, or press <kbd>Option Enter</kbd> with the cursor in it. To change its words, click beside it and use the arrow keys.</span></dd>'}
     <dt>Footnote</dt><dd><code>word[^1]\n[^1]: A note.</code></dd>
     <dt>Headings</dt><dd><code># Title</code> to <code>###### Title</code></dd>
     <dt>Quote</dt><dd><code>&gt; A quotation</code></dd>

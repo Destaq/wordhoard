@@ -111,7 +111,7 @@ If you’d rather write about somebody else, there are 640 prompts. Here’s one
 
 > Two people are washing dishes after a funeral. One of them has just heard a very funny story.
 
-The three papers and four typefaces are for the book too. Focus mode hides the controls. If the room’s too quiet, you can put on rain, a fireplace, a café or some piano. On macOS 26 or later you can dictate too, though not on every Mac.
+The three papers and four typefaces are for the book too. Focus mode hides the controls, and reading mode keeps you from changing anything by accident. If the room’s too quiet, you can put on rain, a fireplace, a café or some piano. On macOS 26 or later you can dictate too, though not on every Mac.
 
 ## Where did Tom go?
 

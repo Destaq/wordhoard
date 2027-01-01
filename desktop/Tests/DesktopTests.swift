@@ -59,6 +59,7 @@ struct DesktopTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         if only.isEmpty { try await testApp(in: folder, root: root) }
         func wants(_ name: String) -> Bool { only.isEmpty || only.contains(name) }
+        if wants("watcher") { try testWatcher(in: folder, root: root) }
         if wants("store") { try await testSyncStore(in: folder, root: root) }
         if wants("loop") { try await testSyncLoop(in: folder, root: root) }
         if wants("cloudkit") { try await testCloudKit(in: folder, root: root) }

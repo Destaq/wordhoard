@@ -47,7 +47,7 @@ test('Daily explains why even a short import earns no goal credit', t => {
   assert.match(root.textContent ?? '', /Imports don’t count/)
 })
 
-test('the writer handles reading view, exports, imported books and draft recovery', async t => {
+test('the writer handles exports, imported books and draft recovery', async t => {
   const entry = {...blankEntry(iso()), revision:1}
   document.body.innerHTML = `<header id="mast"><button data-action="switch"></button></header><main id="main"></main><div id="toast"></div><dialog id="modal"></dialog><div id="dock"><div class="dock-inner">
     <button data-action="new"></button><button id="save" data-action="save"></button><button id="wordcount"></button>
@@ -125,15 +125,14 @@ test('the writer handles reading view, exports, imported books and draft recover
     await nextTask()
     chooseExport('md')
     click('more')
-    click('preview')
-    const preview = document.querySelector('#modal .prose')
+    click('export-one')
+    await nextTask()
     click('html')
-    click('close')
     const chapter = await files[0]?.text(), html = await files[1]?.text()
     assert.ok(chapter && html)
     assert.doesNotMatch(chapter + html, /<!--/)
     assert.equal(new DOMParser().parseFromString(html, 'text/html').querySelector('p')?.textContent, source)
-    for (const root of [printed, preview, read(chapter),
+    for (const root of [printed, read(chapter),
       new DOMParser().parseFromString(clipboardData.getData('text/html'), 'text/html').body]) {
       assert.equal(root?.textContent.trim(), source)
     }
@@ -174,14 +173,14 @@ test('the writer handles reading view, exports, imported books and draft recover
   click('book-export')
   chooseExport('md')
   click('project-menu')
-  click('view-book')
-  const article = document.querySelector('#modal .prose')
-  assert.ok(article)
+  click('book-export')
+  click('html')
+  await nextTask()
+  const saved = await files[2]?.text(), web = await files[3]?.text()
+  assert.ok(saved && web)
+  const article = new DOMParser().parseFromString(web, 'text/html').body
   assert.match(article.textContent, /First[\s\S]*Second/)
   assert.equal(article.querySelector('code')?.textContent.trim(), '## Code')
-  await nextTask()
-  const saved = await files[2]?.text()
-  assert.ok(saved)
   for (const output of [saved, article.innerHTML]) {
     assert.match(output, /Before\s+After/)
     assert.match(output, /End\./)
@@ -189,8 +188,7 @@ test('the writer handles reading view, exports, imported books and draft recover
 
   const ed = document.querySelector<Editor>('#editor')
   assert.ok(ed)
-  click('close')
-  await t.test('a chapter can use later definitions when reading, printing and exporting', async () => {
+  await t.test('a chapter can use later definitions when printing and exporting', async () => {
     window.dispatchEvent(new window.Event('beforeprint'))
     const printed = document.querySelector('#print-copy')
     window.dispatchEvent(new window.Event('afterprint'))
@@ -198,18 +196,17 @@ test('the writer handles reading view, exports, imported books and draft recover
     click('export-one')
     chooseExport('md')
     click('more')
-    click('preview')
+    click('export-one')
     click('html')
-    const chapter = await files[3]?.text(), html = await files[4]?.text()
+    const chapter = await files[4]?.text(), html = await files[5]?.text()
     assert.ok(chapter && html)
     assert.doesNotMatch(chapter + html, /End\./i)
     assert.equal(chapter, roundTrip(imported, 0))
     assert.doesNotMatch(chapter, /1922/)
     assert.equal(filename, 'First.html')
-    assert.equal(document.querySelector('#modal-heading')?.innerHTML, 'First<sup>1</sup>')
     assert.match(html, /<h1 dir="auto">First<sup>1<\/sup><\/h1>/)
     assert.match(html, /<li dir="auto">1922\.<\/li>/)
-    for (const root of [printed, document.querySelector('#modal .prose'), read(chapter), read(saved),
+    for (const root of [printed, read(chapter), read(saved),
       new DOMParser().parseFromString(html, 'text/html')]) {
       assert.equal(root?.querySelector('a')?.href, 'https://example.org/map')
       assert.equal(root?.querySelector('.footnotes em')?.textContent, 'May')
@@ -217,7 +214,6 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.equal(ed.querySelector('.link')?.textContent, 'Map')
     assert.doesNotMatch(ed.value, /example.org/)
   })
-  click('close')
   await t.test('the chapter menu opens submission details and downloads a Word file with later definitions', async () => {
     click('chapters')
     click('export-one')
@@ -240,9 +236,9 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.doesNotMatch(parts, /End\.|example\.org\/map/)
     assert.equal(store.dirty(), false)
   })
-  await t.test('the reader, HTML and Markdown number title, chapter and body notes in order', async () => {
+  await t.test('HTML and Markdown number title, chapter and body notes in order', async () => {
     click('project-menu')
-    click('view-book')
+    click('book-export')
     click('html')
     const html = await files.at(-1)?.text()
     assert.ok(html)
@@ -250,9 +246,8 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.equal(filename, 'Book.html')
     assert.equal(page.title, 'Book')
     assert.equal(saved, roundTrip(imported))
-    const preview = document.querySelectorAll('#modal-heading, #modal .prose > *')
-    for (const [heading, blocks] of [['h2', preview], ['h1', page.body.children], ['h1', read(saved).children]] as const) {
-      assert.deepEqual(Array.from(blocks, el => el.localName), [heading, 'h2', 'p', 'p', 'pre', 'p', 'h2', 'p', 'ol'])
+    for (const blocks of [page.body.children, read(saved).children]) {
+      assert.deepEqual(Array.from(blocks, el => el.localName), ['h1', 'h2', 'p', 'p', 'pre', 'p', 'h2', 'p', 'ol'])
       assert.equal(blocks[0]?.innerHTML, '<em>Book</em><sup>1</sup>')
       assert.equal(blocks[1]?.innerHTML, 'First<sup>2</sup>')
       assert.equal(blocks[3]?.querySelector('sup')?.textContent, '3')
@@ -262,7 +257,6 @@ test('the writer handles reading view, exports, imported books and draft recover
       assert.deepEqual([...notes.children].map(el => el.outerHTML),
         ['<li dir="auto">First edition.</li>', '<li dir="auto">1922.</li>', '<li dir="auto">In <em>May</em>.</li>'])
     }
-    click('close')
   })
   await t.test('the split dialog explains moving to a paragraph or having no earlier break', () => {
     for (const word of ['After', 'Code', 'See']) {
@@ -365,25 +359,21 @@ test('the writer handles reading view, exports, imported books and draft recover
     assert.doesNotMatch(JSON.stringify(ordinary), /wordhoard-chapter/)
   }
 
-  // Another window saved after this one opened. Export and show the text on disk.
+  // Another window saved after this one opened. Export the text on disk.
   const open = projects.get(document.querySelector<Editor>('#editor')?.dataset.project ?? '')
   assert.ok(open)
   const newest = {...open, revision:open.revision+1, chapters:open.chapters.map(({id, title}) => ({id, title, text:'Newest words.'}))}
   for (const online of [true, false]) {
     stub(globalThis, 'fetch', async () => online ? Response.json({entries:[], projects:[newest]}) : Promise.reject(Error('Offline')))
-    for (const [menu, action] of [['project-menu','book-export'], ['more','export-one'], ['project-menu','view-book'], ['more','preview']] as const) {
+    for (const [menu, action] of [['project-menu','book-export'], ['more','export-one']] as const) {
       click(menu)
       click(action)
       assert.ok(document.querySelector<HTMLElement>('.modal-body')?.inert)
       await nextTask()
       assert.ok(!document.querySelector<HTMLElement>('.modal-body')?.inert)
-      let text = document.querySelector('#modal')?.textContent
-      assert.equal(text?.includes('Couldn’t check for newer writing.'), !online, action)
-      if (action.includes('export')) {
-        chooseExport('md')
-        text = await files.at(-1)?.text()
-      }
-      assert.equal(text?.includes('Newest words.'), online, action)
+      assert.equal(document.querySelector('#modal')?.textContent.includes('Couldn’t check for newer writing.'), !online, action)
+      chooseExport('md')
+      assert.equal((await files.at(-1)?.text())?.includes('Newest words.'), online, action)
     }
     click('close')
   }

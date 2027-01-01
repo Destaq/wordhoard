@@ -85,8 +85,9 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
   }
   // While the caret is in sight the writer is working there, so the keys go
   // on from its scene. Once it has scrolled away they go on from the scene
-  // being read, or they would jump back to a page left behind.
-  const from = (): Spot => visible() ? {chapter, scene:sceneAt(ed.selectionStart)} : seen()
+  // being read, or they would jump back to a page left behind. Nobody sees
+  // the caret while reading.
+  const from = (): Spot => !ed.reading && visible() ? {chapter, scene:sceneAt(ed.selectionStart)} : seen()
 
   let frame: number | undefined, stale = false
   const schedule = () => { frame ??= requestAnimationFrame(follow) }
@@ -207,11 +208,11 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     // WebKit still scrolls to a caret out of sight. Stay on the page being read.
     if (scrollY !== y) window.scrollTo(scrollX, y)
   }
-  // Put the caret's line on the reading line.
-  function land() {
-    window.scrollBy(0, ed.caretRect(ed.selectionStart).top - innerHeight * READING)
+  // Put the caret's line, or another one, on the reading line.
+  function land(pos = ed.selectionStart) {
+    window.scrollBy(0, ed.caretRect(pos).top - innerHeight * READING)
     browsing = false
-    settle()
+    settle(pos)
   }
   function settle(pos?: number) {
     hold(pos)
@@ -224,13 +225,14 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     if (to !== chapter) return book.open({chapter:to.id, pos:start, scene:true})
     back(start)
   }
-  // Return to the chapter being written, at its caret or somewhere else.
+  // Return to the chapter being written, at its caret or somewhere else. Someone
+  // reading goes to where it starts.
   function back(pos?: number) {
     if (!panel) leaveWriting()
     if (!wide.matches) hide(false)
     returnToWriting(ed)
     if (pos !== undefined) ed.setSelectionRange(pos)
-    land()
+    land(pos === undefined && ed.reading ? 0 : undefined)
   }
   function show(keyboard = false, at?: number) {
     leaveWriting()

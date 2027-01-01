@@ -91,7 +91,7 @@ function preview(actions: Actions, changes: ChapterChanges[], project: Project, 
 // The words and options in the open Find bar.
 export const findQuery = () => current?.query()
 // The words selected on the page, as the reader sees them.
-export function selectedProse({selectionStart: start, selectionEnd: end}: Editor, view: ReturnType<typeof searchText>, limit = 4096) {
+export function selectedProse({selected: {start, end}}: Editor, view: ReturnType<typeof searchText>, limit = 4096) {
   if (end <= start || end - start > limit) return ''
   const text = view.text.slice(view.visibleOffset(start), view.visibleOffset(end))
   return text.includes('\n') ? '' : text
@@ -137,7 +137,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
       <span id="find-count" role="status"></span>
       <button type="button" class="ib" id="find-prev" aria-label="Previous match" title="Previous match (Shift + Enter)">${icon('arrow-up')}</button>
       <button type="button" class="ib" id="find-next" aria-label="Next match" title="Next match (Enter)">${icon('arrow-down')}</button>
-      ${compact ? `<button type="button" class="ib" id="find-toggle" aria-label="${editor ? 'Replace and options' : 'Options'}">${icon('chevron-down')}</button>` : ''}
+      ${compact ? `<button type="button" class="ib" id="find-toggle" aria-label="${editor && !editor.reading ? 'Replace and options' : 'Options'}">${icon('chevron-down')}</button>` : ''}
     </div>
     <div class="find-options">
       <label><input type="checkbox" id="find-case">Match case</label>
@@ -262,7 +262,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
     // Go on writing after the word found. Selected, it would still look marked
     // and the next key would replace it. WebKit scrolls to the caret it finds
     // on focus, so put it there first.
-    if (editor && match && editor.value === source) editor.setSelectionRange(match.end)
+    if (editor && match && !editor.reading && editor.value === source) editor.setSelectionRange(match.end)
     if (editor) returnToWriting(editor)
     else destination.focus({preventScroll:true})
   }

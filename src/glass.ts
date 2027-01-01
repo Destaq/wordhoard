@@ -45,7 +45,7 @@ export const glass = {
 // Focus raises the keyboard, so a phone only gives it back to a writer who had
 // it. A tap can take focus away before its click arrives, so look at the start
 // of the tap as well.
-const surface = '#editor,#held-text'
+const surface = 'body:not(.reading) #editor,#held-text'
 const focused = () => !!document.activeElement?.matches?.(surface)
 let pressed = false, finger: PointerEvent | undefined, lifted: (() => void) | undefined, later: ReturnType<typeof setTimeout>[] = [], pressedAt = 0, scrolled = 0
 if (ios) {

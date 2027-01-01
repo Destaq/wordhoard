@@ -25,10 +25,10 @@ file under **New project**. Scripts can also start from a Fountain file.
 **Export** in a manuscript’s options saves a book or story as PDF, ePub, Word or
 Markdown, and a script as PDF, ePub, Word or Fountain. To change
 the margins and line spacing in a book or story PDF, or in a journal typeset
-as a book, open **Page layout**. To save a manuscript as a web page, choose **Read manuscript**, then
-**Download HTML**.
+as a book, open **Page layout**. **Export** also saves a web page and
+prints.
 
-To save the open journal entry as PDF, Word or Markdown, choose **Export this
+To save the open journal entry as PDF, Word, Markdown or a web page, choose **Export this
 entry…** in the writing options. **Export journal** in a month’s window or in
 Settings saves many days as PDF, text, a typeset book or an ePub.
 
@@ -303,7 +303,7 @@ desktop/build/Wordhoard.app/Contents/MacOS/Wordhoard
 6. Check controls with VoiceOver, keyboard focus and the three paper themes,
    including a narrow layout at 375 CSS pixels using page zoom. Confirm
    that browser Settings and the browser toolbar have no Mac controls.
-7. Enter `[Email](mailto:me@example.org)` and choose **Read without editing**. Check that
+7. Enter `[Email](mailto:me@example.org)` and press ⌘ Shift E to read. Check that
    “Email” appears as plain text. Only HTTP and HTTPS links are clickable.
 8. Choose **Copy summary** when sharing a profile. If WebKit blocks the
    command, the summary stays selected so you can press ⌘C. Verify that

@@ -99,9 +99,8 @@ for (const item of ['- [x] Pick up mail', '* First', '1. First']) test('exit ' +
   await key('Enter')
   await type('Next.')
   assert.equal(await read(), item + '\n\nNext.')
-  await action('more')
-  await action('preview')
-  assert.equal(await page.textContent('#modal article > p'), 'Next.')
+  const printed = await page.evaluate(async text => (await import('/js/markdown.js')).markdown(text), item + '\n\nNext.')
+  assert.match(printed, /<p[^>]*>Next\.<\/p>/)
 })
 
 const routes = {
@@ -110,7 +109,7 @@ const routes = {
   Find:async () => { await key(mod + 'f'); await page.fill('#find-query', 'missing'); await key('Escape') },
   switcher:async () => { await action('switch'); await page.click('#switch-results [aria-selected=true]') },
   dialog:async () => { await action('name-day'); await key('Escape') },
-  reading:async () => { await action('more'); await action('preview'); await action('close') },
+  reading:async () => { await action('reading'); await page.click('#edit') },
   focus:async () => { await action('focus'); await key('Escape') },
 }
 for (const [name, back] of Object.entries(routes)) test('resume typing after ' + name, async () => {
@@ -366,32 +365,34 @@ test('reload requests confirmation during an IME candidate, cancellation release
   assert.equal(await read(), 'Mira wrote.')
 })
 
-for (const [name, source, expected = source] of [
-  ['positioned numbers', '1) *Rain*\n2) Snow', '1) *Rain*\n\n2) Snow'],
+for (const [name, source] of [
+  ['positioned numbers', '1) *Rain*\n2) Snow'],
   ['paragraphs in a list', '1) *Rain*\n\n2) Snow'],
   ['poetry', 'A *short*\npoem\nwithout rhymes.'],
   ['quotation', 'A **description.**\n\n> Third line here.'],
   ['quoted lines', '> *Third* line.\n> Fourth line.'],
-]) test('copy the rendered Reading view and paste over the editor, ' + name, async () => {
+]) test('copy while reading and paste over the editor, ' + name, async () => {
   await open()
   await page.locator('#editor').evaluate((ed, text) => ed.insertText(text), source)
-  await action('more')
-  await action('preview')
-  const clip = await page.locator('#modal article').evaluateHandle(article => {
-    getSelection().selectAllChildren(article)
+  await action('reading')
+  await page.waitForSelector('.reading #editor')
+  const earned = dailyCount(entries[0])
+  await key(mod + 'a')
+  const clip = await page.locator('#editor').evaluateHandle(ed => {
     const clipboardData = new DataTransfer()
-    article.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles:true, cancelable:true}))
+    ed.dispatchEvent(new ClipboardEvent('copy', {clipboardData, bubbles:true, cancelable:true}))
     return clipboardData
   })
-  await action('close')
+  await page.click('#edit')
+  await page.waitForSelector('body:not(.reading)')
   await key(mod + 'a')
   await page.locator('#editor').evaluate((ed, clipboardData) => {
     ed.dispatchEvent(new ClipboardEvent('paste', {clipboardData, cancelable:true}))
   }, clip)
   await clip.dispose()
   assert.ok(await flush())
-  assert.equal(entries[0].text, expected)
-  assert.equal(dailyCount(entries[0]), 0)
+  assert.equal(entries[0].text, source)
+  assert.equal(dailyCount(entries[0]), earned)
 })
 
 test('rich table paste keeps the words and separators from plain text', async () => {
@@ -408,7 +409,7 @@ test('rich table paste keeps the words and separators from plain text', async ()
 
 // A soft break in the reader can leave both languages in the same <p>.
 // Check the actual punctuation position as well as the direction attribute.
-for (const gap of ['\n', '\n\n']) test('Hebrew punctuation in editor, reader and HTML after ' + JSON.stringify(gap), async () => {
+for (const gap of ['\n', '\n\n']) test('Hebrew punctuation in the editor, while reading and in HTML after ' + JSON.stringify(gap), async () => {
   const text = ['Hello.', 'שלום.', 'English.'].join(gap)
   await open(text)
   const stopOnLeft = selector => page.locator(selector).evaluate(root => {
@@ -426,9 +427,9 @@ for (const gap of ['\n', '\n\n']) test('Hebrew punctuation in editor, reader and
     }
   })
   assert.equal(await stopOnLeft('#editor'), true)
-  await action('more')
-  await action('preview')
-  assert.equal(await stopOnLeft('#modal article'), true)
+  await action('reading')
+  await page.waitForSelector('.reading #editor')
+  assert.equal(await stopOnLeft('#editor'), true)
   const html = await page.evaluate(async text => (await import('/js/markdown.js')).htmlDocument('Title',text), text)
   await page.setContent(html)
   assert.equal(await stopOnLeft('body'), true)

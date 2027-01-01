@@ -24,7 +24,7 @@ test('Writing options holds five things to do with the page, and one exports it'
   const rows = () => [...document.querySelectorAll('#modal .menu-list button')].map(el => el.textContent)
   await click('[data-action=more]')
   assert.equal(get('[data-action=more]').title, get('#modal-heading').textContent)
-  assert.deepEqual(rows(), ['Find and replace', 'Search journal', 'Read without editing', 'Version history', 'Export this entry…'])
+  assert.deepEqual(rows(), ['Find and replace', 'Search journal', 'Reading mode', 'Version history', 'Export this entry…'])
   assert.deepEqual(row('export-one'), ['Export this entry…', '/icons.svg#download'])
   assert.doesNotMatch(get('#modal').textContent, /Markdown|quotes/)
   // Export entry saves a PDF of the day on the page, whatever day that is.
@@ -42,10 +42,11 @@ test('Writing options holds five things to do with the page, and one exports it'
     return readPdf(new Uint8Array(await saved.at(-1)!.file.arrayBuffer())).pages.map(p => p.lines.map(l => l.text))
   }
   await click('.month-title')
+  if (before.slice(0, 7) !== today.slice(0, 7)) await click('#modal [data-action=month-prev]')
   await click(`.month-list [data-day="${before}"]`)
   await tick(6)
   await click('[data-action=more]')
-  assert.deepEqual(rows(), ['Find in entry', 'Search journal', 'Read without editing', 'Version history', 'Export this entry…'])
+  assert.deepEqual(rows(), ['Find in entry', 'Search journal', 'Version history', 'Export this entry…'])
   // Another window has saved a longer version. That one is exported.
   days.set(before, {...days.get(before)!, text:'Rain on the *boats* all day.', revision:2})
   await click('[data-action=export-one]')

@@ -436,7 +436,8 @@ final class ForceQuitTests: XCTestCase {
             let choice = app.buttons[theme].firstMatch
             XCTAssertTrue(choice.waitForExistence(timeout: 10))
             choice.tap()
-            sleep(1)
+            // A menu that is still closing takes the next tap.
+            for _ in 0..<10 where choice.exists { sleep(1) }
             picture("settings-\(theme)-\(size)")
             for _ in 0..<30 where !app.buttons["Write"].firstMatch.isHittable { app.swipeDown() }
             app.buttons["Write"].firstMatch.tap()

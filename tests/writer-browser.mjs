@@ -29,7 +29,7 @@ async function open() {
   await page.waitForSelector('#editor')
 }
 
-for (const count of [3, 50, 360]) test('Reading view prints all ' + count + ' paragraphs on A4', async () => {
+for (const count of [3, 50, 360]) test('Export prints all ' + count + ' paragraphs on A4', async () => {
   const passages = Array.from({length:count}, (_, i) => 'Passage ' + (i + 1) + ' ends here.')
   const manuscript = count === 360
   entry.text = manuscript ? '' : passages.join('\n\n')
@@ -41,12 +41,14 @@ for (const count of [3, 50, 360]) test('Reading view prints all ' + count + ' pa
     await page.click('[data-go=library]')
     await page.click('.book-row [data-action=open]')
     await page.click('[data-action=project-menu]')
-    await page.click('[data-action=view-book]')
+    await page.click('[data-action=book-export]')
   } else {
     await page.click('#writer-more')
-    await page.click('[data-action=preview]')
+    await page.click('[data-action=export-one]')
   }
-  await page.waitForSelector('#modal .prose')
+  await page.evaluate(() => { window.print = () => {} })
+  await page.click('#modal [data-action=print]')
+  await page.waitForSelector('#print-copy', {state:'attached'})
   await page.evaluate(() => document.fonts.ready)
   const pdf = await page.pdf({format:'A4'})
   const text = execFileSync('pdftotext', ['-', '-'], {input:pdf, encoding:'utf8'})

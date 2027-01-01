@@ -42,7 +42,7 @@ test('links to days and manuscripts in the app', async t => {
   await openApp(t, [{...blankEntry(today), text:'Rain.', revision:1},
     {...blankEntry(past), text:`Saw @${dateText(yesterday)} and [the light](wordhoard:manuscript/${lighthouse.id}). \`@${dateText(yesterday)}\``, revision:1}],
     [lighthouse, ferry, old, script])
-  const ed = editor()
+  let ed = editor()
   const fresh = (text = 'Rain.') => { editor().value = text; editor().setSelectionRange(text.length) }
 
   await t.test('an @ at the start of a word offers days and the latest manuscripts, and takes no key', () => {
@@ -279,11 +279,53 @@ test('links to days and manuscripts in the app', async t => {
     assert.equal(toast(), 'This link goes to the page you’re on.')
   })
 
-  await t.test('a plain click only places the caret', async () => {
-    fresh(`@${dateText(past)} and more`)
-    ed.querySelector('.link')?.dispatchEvent(new window.MouseEvent('click', {bubbles:true, cancelable:true, detail:1}))
-    await tick(5)
+  await t.test('a plain click opens a link and leaves the caret, and no other click does', async () => {
+    const opened: string[] = []
+    Object.assign(Object.getPrototypeOf(document.createElement('a')), {click(this: HTMLAnchorElement) { opened.push(this.href + ' ' + this.target) }})
+    const words = `Rain. @${dateText(past)} and [a page](https://example.org/a) [b](javascript:alert) more`
+    fresh(words)
+    ed.setSelectionRange(3)
+    const send = (target: Element, type: string, more: MouseEventInit = {}) =>
+      target.dispatchEvent(new window.MouseEvent(type, {bubbles:true, cancelable:true, detail:1, ...more}))
+    const press = (target: Element, more: MouseEventInit = {}) => { for (const type of ['mousedown', 'mouseup', 'click']) send(target, type, more) }
+    const [day, page] = ed.querySelectorAll('.link'), address = ed.querySelector('.url'), line = ed.firstElementChild
+    assert.ok(day && page && address && line)
+    assert.equal(ed.querySelectorAll('.link').length, 2)
+    for (const more of [{shiftKey:true}, {altKey:true}, {button:1}, {detail:2}]) press(page, more)
+    press(address)
+    press(line)
+    assert.deepEqual(opened, [])
+    // A selection that ends on the link, and one that began there
+    ed.setSelectionRange(0, 30)
+    send(page, 'click')
+    send(page, 'mousedown')
+    ed.setSelectionRange(10, 30)
+    send(page, 'mouseup', {clientX:60})
+    send(page, 'click', {clientX:60})
+    assert.deepEqual(opened, [])
+    await new Promise(resolve => setTimeout(resolve))
+
+    ed.setSelectionRange(3)
+    send(page, 'mousedown')
+    // The browser puts its caret in the link until the button is up.
+    document.getSelection()?.collapse(page.firstChild, 2)
+    document.dispatchEvent(new Event('selectionchange'))
+    send(page, 'mouseup')
+    send(page, 'click')
+    assert.deepEqual(opened, ['https://example.org/a _blank'])
+    assert.equal(ed.selectionStart, 3)
+    assert.equal(ed.selectionEnd, 3)
+    ed.insertText('X')
+    assert.equal(ed.value, words.slice(0, 3) + 'X' + words.slice(3))
     assert.equal(editor(), ed)
+
+    press(ed.querySelector('.link')!)
+    await tick(8)
+    assert.match(get('.write>article').textContent ?? '', /^Saw/)
+    await click('.go-back button')
+    await tick(8)
+    ed = editor()
+    assert.equal(ed.value, words.slice(0, 3) + 'X' + words.slice(3))
   })
 
   await t.test('⌥Return opens the link at the caret, and the page leads back', async () => {

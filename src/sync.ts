@@ -75,6 +75,8 @@ function ready() {
 }
 /** Someone may be about to go on with the sentence at the caret. */
 function atWork({ editor }: Writing) {
+  // Nobody writes on a page that is only being read.
+  if (editor.reading) return false
   if (document.activeElement !== editor && document.activeElement?.id !== 'held-text') return false
   // Back in the app, and nothing written since.
   if (returned > lastInput || !document.hasFocus()) return false

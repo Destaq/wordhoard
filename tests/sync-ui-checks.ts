@@ -283,6 +283,19 @@ const checks: Record<string, () => Promise<void>> = {
     assert.ok(!shown())
     assert.deepEqual([editor.selectionStart, editor.value], [15, 'Rain. And wind.'])
   },
+  async 'a line comes while the page is only being read'() {
+    const desk = new Desk()
+    desk.write(today, 'Rain.')
+    desk.status = good(desk)
+    await desk.open()
+    await desk.type(' And wind.', 5)
+    await desk.saved()
+    await desk.page.act('reading')
+    assert.ok(desk.editor.reading)
+    await native(desk, { state: 'zoneLost' })
+    assert.match(text(desk, '#sync-line'), /no longer in iCloud/)
+    assert.equal(desk.editor.value, 'Rain. And wind.')
+  },
   async 'someone who has looked isn’t told again for a day'() {
     const desk = new Desk('iphone')
     desk.write(today, 'Rain.')

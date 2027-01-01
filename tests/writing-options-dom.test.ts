@@ -18,7 +18,7 @@ test('what Writing options leaves out is on the page or in the header', async t 
   await click('#switch-results [data-action=open]')
   await tick(6)
   await click('[data-action=more]')
-  assert.deepEqual(options(), ['Find and replace', 'Search manuscript', 'Read without editing', 'Version history', 'Export this chapter…'])
+  assert.deepEqual(options(), ['Find and replace', 'Search manuscript', 'Reading mode', 'Version history', 'Export this chapter…'])
   await click('[data-action=close]')
   await click('#mast [data-go=settings]')
   assert.equal(shown(), 'Settings')

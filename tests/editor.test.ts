@@ -747,7 +747,7 @@ test('links wrap mixed content once and keep the destination independently edita
   assert.equal(balancedRange(result.text, 2, 7), '[he *s*](https://example.org)')
   assert.equal(plainText(result.text), 'the sea here')
   const html = renderLine(result.text).html
-  assert.match(html, /class="link">the <em data-d="\*">sea<\/em>/)
+  assert.match(html, /class="link" role="link">the <em data-d="\*">sea<\/em>/)
   assert.match(html, /class="mk url">\(https:\/\/example.org\)/)
   assert.doesNotMatch(html, /<a\b|href=/)
   assert.doesNotMatch(renderLine('[no](javascript:alert(1))').html, /class="link"|href=/)

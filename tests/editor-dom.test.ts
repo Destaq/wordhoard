@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import './dom.mjs'
-import { createEditor, editMarkdown, plainText, renderLine, splitMarkdown, type Editor } from '../src/editor.ts'
+import { chapterCopy, createEditor, editMarkdown, plainText, renderLine, splitMarkdown, type Editor } from '../src/editor.ts'
 import { combineChapters, lexMarkdown, markdown, htmlDocument, orderedMarker, renderMarkdown } from '../src/markdown.ts'
 import { blankEntry, countWords, dailyCount, recordEdit, recordImport, vocabularyWords } from '../src/journal.ts'
 import { wordContent } from '../src/docx-content.ts'
@@ -463,6 +463,93 @@ test('the parser, editor, Enter, paste, counts and exports agree on one to three
     assert.equal(ed.value, source + '\n' + next)
     assert.equal(countWords(ed.value), words)
   }
+})
+
+test('a click opens a link in the chapters beside the one being written, and leaves the caret', t => {
+  const opened: string[] = [], ed = editor(t, 'One two')
+  const copy = chapterCopy('See [map](https://example.org/map)\n- Rope').el, link = copy.querySelector('.link')
+  const proto = Object.getPrototypeOf(document.createElement('a')), before = proto.click
+  proto.click = function (this: HTMLAnchorElement) { opened.push(this.href) }
+  document.body.append(copy)
+  let asked = 0
+  const chapter = () => { asked++ }
+  document.body.addEventListener('click', chapter)
+  t.after(() => { proto.click = before; copy.remove(); document.body.removeEventListener('click', chapter) })
+  ed.setSelectionRange(3)
+  const press = (target: Element | null) => { for (const type of ['mousedown', 'mouseup', 'click'])
+    target?.dispatchEvent(new window.MouseEvent(type, {bubbles:true, cancelable:true, detail:1})) }
+  press(link)
+  assert.deepEqual(opened, ['https://example.org/map'])
+  assert.equal(asked, 0)
+  assert.equal(document.activeElement, ed)
+  assert.equal(ed.selectionEnd, 3)
+  // Anywhere else the click is for the chapter.
+  press(copy.querySelector('.url'))
+  press(copy.querySelector('.dot'))
+  assert.equal(opened.length, 1)
+  assert.equal(asked, 2)
+})
+
+test('a link that was held but not clicked lets go of the caret', t => {
+  const opened: string[] = [], source = 'One two\n> Said [map](https://example.org/map) twice\n# Last', ed = editor(t, source)
+  const proto = Object.getPrototypeOf(document.createElement('a')), before = proto.click
+  proto.click = function (this: HTMLAnchorElement) { opened.push(this.href) }
+  t.after(() => { proto.click = before })
+  const link = ed.querySelector('.link')
+  const send = (type: string) => link?.dispatchEvent(new window.MouseEvent(type, {bubbles:true, cancelable:true, detail:1}))
+  const go = (start: Node, from: number, end = start, to = from) => {
+    document.getSelection()?.setBaseAndExtent(start, from, end, to)
+    document.dispatchEvent(new window.Event('selectionchange'))
+  }
+  const active = () => Array.from(ed.children, line => line.classList.contains('on'))
+  const [first, , last] = ed.children, words = link?.firstChild
+  assert.ok(first?.firstChild && last && words)
+  // Selected words that are dragged away take the mouseup with them.
+  ed.setSelectionRange(0, source.indexOf('twice'))
+  send('mousedown')
+  send('dragstart')
+  go(last, last.childNodes.length)
+  assert.deepEqual(active(), [false, false, true])
+  // A selection that went out and came back has moved the caret.
+  ed.setSelectionRange(3)
+  send('mousedown')
+  go(words, 1, first.firstChild, 2)
+  go(words, 1)
+  send('mouseup')
+  send('click')
+  assert.deepEqual(opened, [])
+  assert.equal(ed.selectionEnd, source.indexOf('ap]'))
+  assert.equal(ed.value, source)
+})
+
+test('the mark of an item stays in the text as typed, under its bullet', t => {
+  const source = '- Rope\n* Oil\n  + Wick\n\t- Lamp\n\n10. Row\n\n- [ ] Ask\n\n> - Said\n\n- - Twice\n\n- \n\n-'
+  const ed = editor(t, source), lines = [...ed.children]
+  assert.deepEqual(Array.from(ed.querySelectorAll('.dot'), el => el.textContent), ['-', '*', '+', '-', '-', '-', '-', '-'])
+  assert.deepEqual(Array.from(ed.querySelectorAll('.nest,.nest-tab'), el => el.textContent), ['  ', '\t'])
+  for (const [i, line] of source.split('\n').entries()) if (!line.includes('[')) assert.equal(lines[i]?.textContent, line)
+  // The mark of the quote is hidden like any other until the caret is there.
+  assert.equal(ed.querySelector('.quote .mk')?.textContent, '> ')
+  assert.equal(ed.value, source)
+  const box = source.indexOf('- [ ]')
+  for (let at = 0; at <= source.length; at++) {
+    // A checkbox stands for its own mark, with a place on either side.
+    if (at > box && at < box + 5) continue
+    ed.setSelectionRange(at)
+    assert.equal(ed.selectionStart, at)
+  }
+  // A hyphen alone may still become a dash.
+  ed.setSelectionRange(source.length)
+  ed.insertText(' ')
+  assert.equal(ed.querySelectorAll('.dot').length, 9)
+  ed.insertText('S')
+  assert.equal(ed.value, source + ' S')
+  assert.equal(ed.lastElementChild?.textContent, '- S')
+  ed.undo()
+  assert.equal(ed.value, source)
+  // Hyphens elsewhere are only hyphens.
+  ed.value = 'A - b\n\n-5 degrees\n\n- a - b\n\n---'
+  assert.equal(ed.querySelectorAll('.dot').length, 1)
 })
 
 test('Enter and deletion keep emphasis balanced on either side of a line break', t => {

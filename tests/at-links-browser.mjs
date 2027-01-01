@@ -17,7 +17,7 @@ const book = (title, more = {}) => ({id:crypto.randomUUID(), kind:'book', title,
 const lighthouse = book('The Lighthouse'), notes = book('Ferry Notes')
 const errors = []
 
-async function open(text, options = {}) {
+async function open(text, {projects = [lighthouse, notes], ...options} = {}) {
   const page = await browser.newPage({reducedMotion:'reduce', viewport:{width:1000, height:700}, locale:'en-US', ...options})
   page.setDefaultTimeout(6000)
   page.on('pageerror', error => errors.push(error.stack))
@@ -31,7 +31,7 @@ async function open(text, options = {}) {
       return route.fulfill({json:draft})
     }
     if (/chapters$/.test(path)) return route.fulfill({json:{chapters:[]}})
-    const api = {'/api/health':{app:'wordhoard', journalId:crypto.randomUUID()}, '/api/projects':{projects:[lighthouse, notes]}, '/api/day-drafts':{dayDrafts:[]},
+    const api = {'/api/health':{app:'wordhoard', journalId:crypto.randomUUID()}, '/api/projects':{projects}, '/api/day-drafts':{dayDrafts:[]},
       '/api/entries':{entries:[{...blankEntry(today), text, revision:1},
         {...blankEntry(past), text:`${filler}\n\nSee @${dateText(shift(today, -4))} there.\n\n${filler}`, revision:1}]}}
     return route.fulfill({json:api[path] ?? {}})
@@ -188,10 +188,7 @@ test('a link opens by click and by key, and the way back is the same line on the
   const page = await open(text)
   await place(page, text.indexOf('See'))
   await page.locator('#editor .link').first().evaluate(link => scrollTo(0, scrollY + link.getBoundingClientRect().top - 300))
-  // A plain click is for the caret.
-  await page.click('#editor .link >> nth=0')
-  assert.equal(await page.locator('#editor').count(), 1)
-  for (const [n, open] of [[0, () => page.click('#editor .link >> nth=0', {modifiers:[mod]})], [1, () => page.click('#editor .link >> nth=1', {modifiers:[mod]})],
+  for (const [n, open] of [[0, () => page.click('#editor .link >> nth=0')], [0, () => page.click('#editor .link >> nth=0', {modifiers:[mod]})], [1, () => page.click('#editor .link >> nth=1', {modifiers:[mod]})],
     [0, () => page.keyboard.press('Alt+Enter')]]) {
     if (n === 0) await place(page, text.indexOf('@') + 4)
     await page.waitForTimeout(150)
@@ -227,6 +224,89 @@ test('a link opens by click and by key, and the way back is the same line on the
   await page.close()
 })
 
+test('a click on an address opens it and leaves the page as it was, and a selection or a click beside it does not', async () => {
+  const text = `First line.\n\n## A title with [a page](https://example.org/a) in it\n\n${filler}\n\nSee [the last](https://example.org/b)`
+  const page = await open(text)
+  await page.evaluate(() => {
+    window.opened = []
+    HTMLAnchorElement.prototype.click = function () { opened.push(this.href) }
+    document.querySelector('.link').scrollIntoView({block:'center'})
+  })
+  await place(page, 5)
+  const state = () => page.evaluate(() => ({caret:[document.querySelector('#editor').selectionStart, document.querySelector('#editor').selectionEnd], y:Math.round(scrollY),
+    on:[...document.querySelectorAll('.ln.on')].map(line => line.textContent), focus:document.activeElement.id, opened:window.opened.splice(0)}))
+  const before = await state(), link = page.locator('#editor .link').first(), {x, y, width, height} = await link.boundingBox()
+  assert.equal(await link.evaluate(link => getComputedStyle(link).cursor), 'pointer')
+  const settled = async () => { await page.waitForTimeout(60); return state() }
+  await link.click()
+  assert.deepEqual(await settled(), {...before, opened:['https://example.org/a']})
+  await link.dblclick()
+  assert.deepEqual(await settled(), {...before, opened:['https://example.org/a']})
+  await page.keyboard.type('X')
+  assert.equal(await value(page), text.slice(0, 5) + 'X' + text.slice(5))
+  await page.keyboard.press('Backspace')
+  // The marks of the title stay away while the button is down.
+  await page.mouse.move(x + 8, y + height / 2)
+  await page.mouse.down()
+  await page.waitForTimeout(60)
+  assert.deepEqual((await state()).on, before.on)
+  await page.mouse.up()
+  assert.equal((await settled()).opened.length, 1)
+  const drag = async (from, to) => {
+    await page.waitForTimeout(600)
+    await page.mouse.move(from, y + height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to, y + height / 2, {steps:5})
+    await page.mouse.up()
+    const now = await settled()
+    assert.deepEqual(now.opened, [])
+    // Now and then Chromium drags a caret along instead of selecting, with or without a link.
+    if (engine === 'webkit') assert.ok(now.caret[1] > now.caret[0], `${from} ${to}`)
+    await place(page, 5)
+  }
+  await drag(x - 80, x + width / 2)
+  await drag(x + width / 2, x - 80)
+  // Right of the last link of a line, on the line itself
+  const last = page.locator('#editor .link').last()
+  await last.evaluate(link => link.scrollIntoView({block:'center'}))
+  const box = await last.boundingBox()
+  await page.mouse.click(box.x + box.width + 40, box.y + box.height / 2)
+  assert.deepEqual((await settled()).opened, [])
+  assert.ok((await state()).caret[0] > text.lastIndexOf('last'))
+  // Without the caret, the page doesn't get it.
+  await page.evaluate(() => document.activeElement.blur())
+  await last.click()
+  const now = await settled()
+  assert.deepEqual([now.opened, now.focus, now.on], [['https://example.org/b'], '', []])
+  await page.close()
+})
+
+test('a click on an address in another chapter keeps the page where it is, with the caret off the screen', async () => {
+  const part = n => `[Map](https://example.org/${n}) of it.\n\n${filler}`
+  const long = book('Long', {chapters:[1, 2].map(n => ({id:crypto.randomUUID(), title:'Part ' + n, text:part(n)}))})
+  const page = await open('Rain.', {projects:[long]})
+  await page.click('[data-go=library]')
+  await page.click(`[data-action=open][data-id="${long.id}"]`)
+  await page.waitForSelector('.chapter-copy .link')
+  await page.evaluate(() => {
+    window.opened = []
+    HTMLAnchorElement.prototype.click = function () { opened.push(this.href) }
+  })
+  await place(page, 4)
+  // The page that just opened goes to its place first.
+  await page.waitForTimeout(300)
+  await page.locator('.chapter-copy .link').evaluate(link => link.scrollIntoView({block:'center'}))
+  await page.waitForTimeout(150)
+  const before = await where(page), live = await value(page)
+  await page.click('.chapter-copy .link')
+  await page.waitForTimeout(100)
+  assert.equal(await page.evaluate(() => opened.length), 1)
+  assert.deepEqual(await where(page), before)
+  await page.keyboard.type('X')
+  assert.equal(await value(page), live.slice(0, 4) + 'X' + live.slice(4))
+  await page.close()
+})
+
 test('VoiceOver presses a link without a pointer', async () => {
   const page = await open(`See @${dateText(past)}.`)
   assert.equal(await page.getByRole('link', {name:'@' + dateText(past)}).count(), 1)
@@ -252,6 +332,17 @@ test('on a phone a tap opens a link while the keyboard is away, and places the c
   await page.waitForSelector('.write>article')
   await page.tap('.go-back button')
   await page.waitForSelector('#editor')
+  // An address is a link like any other.
+  await page.evaluate(() => {
+    window.opened = []
+    HTMLAnchorElement.prototype.click = function () { opened.push(this.href) }
+    document.activeElement.blur()
+    const ed = document.querySelector('#editor')
+    ed.value = 'Rain. ' + ed.value + ' [map](https://example.org/map)'
+  })
+  await page.tap('#editor .link >> nth=1')
+  assert.deepEqual(await page.evaluate(() => opened), ['https://example.org/map'])
+  await page.evaluate(() => { const ed = document.querySelector('#editor'); ed.value = ed.value.slice(6).replace(/ \[map.*/, '') })
   // The list is as wide as a thumb needs and stays in the window.
   await page.evaluate(() => { const ed = document.querySelector('#editor'); ed.focus(); ed.setSelectionRange(5); ed.insertText(' '); ed.insertText('@') })
   const {list, row, choice} = await page.evaluate(() => {
@@ -264,4 +355,48 @@ test('on a phone a tap opens a link while the keyboard is away, and places the c
   await page.tap('.at-list [role=option]')
   assert.ok((await value(page)).startsWith(`Rain. @${dateText(today)} See`))
   await page.close()
+})
+
+test('a click and a tap open links while reading, and the writer’s caret stays where it was', async () => {
+  const part = n => `- [Map](https://example.org/${n}) of it, and then some more words until the line wraps on any screen there is.\n\n${filler}`
+  const long = book('Long', {chapters:[1, 2].map(n => ({id:crypto.randomUUID(), title:'Part ' + n, text:part(n)}))})
+  for (const touch of [false, true]) {
+    const page = await open('Rain.', {projects:[long], ...touch && {viewport:{width:390, height:760}, hasTouch:true, ...(engine === 'webkit' && {isMobile:true}),
+      host:{platform:'ios', idiom:'phone', version:'1.4', can:{}}}})
+    const press = selector => touch ? page.tap(selector) : page.click(selector)
+    await press('[data-go=library]')
+    await press(`[data-action=open][data-id="${long.id}"]`)
+    await page.waitForSelector('.chapter-copy .link')
+    await page.evaluate(() => {
+      window.opened = []
+      HTMLAnchorElement.prototype.click = function () { opened.push(this.href) }
+    })
+    await place(page, 90)
+    await page.waitForTimeout(300)
+    const live = await value(page)
+    await page.keyboard.press(mod + '+Shift+e')
+    await page.waitForSelector('.reading #editor')
+    for (const selector of ['#editor .link', '.chapter-copy .link']) {
+      await page.locator(selector).first().evaluate(link => link.scrollIntoView({block:'center'}))
+      await page.waitForTimeout(150)
+      const before = await where(page)
+      await press(selector)
+      await page.waitForTimeout(100)
+      assert.equal(await page.evaluate(() => opened.splice(0).length), 1, `${touch} ${selector}`)
+      assert.deepEqual(await where(page), before)
+    }
+    // Words next to a link open nothing and change nothing.
+    await page.locator('#editor .ln').first().click({position:{x:touch ? 200 : 400, y:10}})
+    await page.keyboard.type('X')
+    assert.equal(await page.evaluate(() => opened.length), 0)
+    assert.equal(await value(page), live)
+    await press('#edit')
+    await page.waitForSelector('body:not(.reading) #editor')
+    assert.equal((await where(page))[1], 90)
+    if (!touch) {
+      await page.keyboard.type('X')
+      assert.equal(await value(page), live.slice(0, 90) + 'X' + live.slice(90))
+    }
+    await page.close()
+  }
 })

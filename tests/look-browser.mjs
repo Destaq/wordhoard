@@ -68,6 +68,13 @@ async function start(...books) {
   errors.length = 0
   await page.goto(await serve(books))
 }
+// Another window saves the book, which leaves the one from before as a version.
+async function saveElsewhere(book) {
+  const {origin, hash} = new URL(url)
+  const response = await fetch(origin + '/api/projects/' + book.id, {method:'PUT', body:JSON.stringify(book),
+    headers:{'X-Wordhoard-Key':hash.slice(5), 'Content-Type':'application/json', Origin:origin, 'Sec-Fetch-Site':'same-origin'}})
+  assert.equal(response.status, 200)
+}
 async function library(...books) {
   await start(...books)
   await page.click('[data-go=library]')
@@ -171,10 +178,15 @@ test('a mark can hold quotes, tags and backslashes without becoming code', async
     await write({sceneBreak:mark})
     await place(0)
     assert.deepEqual(await drawn(), [mark, mark, mark])
+    await action('reading')
+    await page.waitForSelector('.reading #editor')
+    assert.deepEqual(await drawn(), [mark, mark, mark])
     await action('project-menu')
-    await action('view-book')
-    assert.deepEqual(await page.locator('#modal hr').evaluateAll(list => list.map(hr => hr.dataset.mark)), [mark, mark, mark])
-    assert.equal(await page.locator('#modal .prose b').count(), 0)
+    await action('book-export')
+    await page.evaluate(() => { window.print = () => {} })
+    await page.click('#modal [data-action=print]')
+    assert.deepEqual(await page.locator('#print-copy hr').evaluateAll(list => list.map(hr => hr.dataset.mark)), [mark, mark, mark])
+    assert.equal(await page.locator('#print-copy b').count(), 0)
   }
 })
 
@@ -409,10 +421,8 @@ test('a sheep between the scenes of a story stays a sheep', async () => {
 test('an earlier version is shown and restored with its own look', async () => {
   await write({sceneBreak:'🐑', icon:'cat'})
   // Versions 1.0.6 and 1.0.7 leave both settings out when they save.
-  const {origin, hash} = new URL(url), {sceneBreak, icon, ...plain} = projects[0]
-  const response = await fetch(origin + '/api/projects/' + plain.id, {method:'PUT', body:JSON.stringify(plain),
-    headers:{'X-Wordhoard-Key':hash.slice(5), 'Content-Type':'application/json', Origin:origin, 'Sec-Fetch-Site':'same-origin'}})
-  assert.equal(response.status, 200)
+  const {sceneBreak, icon, ...plain} = projects[0]
+  await saveElsewhere(plain)
   await leave(options => page.goto('about:blank', options))
   await page.goto(url)
   await page.click('[data-go=library]')
@@ -580,11 +590,15 @@ const mixed = ['Before this one.', '', 'A short line on its own.', '', 'A paragr
   'Right below it.', '', '## A heading', '> A short quote.', '- An item', '- [ ] A task', '', '***', '', 'After it all.'].join('\n')
 test('the color of a selection ends at the last word of a paragraph', {skip:engine === 'chromium'}, async () => {
   await library(book({sceneBreak:'* * *', chapters:[1, 2].map(i => ({id:'00000000-0000-4000-8000-00000000000' + (i + 1), title:'Part ' + i, text:mixed}))}))
+  await saveElsewhere({...projects[0], title:'The Loud Flock'})
+  await leave(options => page.goto('about:blank', options))
+  await page.goto(url)
+  await page.click('[data-go=library]')
   await page.click('.book-row [data-action=open]')
   await page.waitForSelector('.chapter-copy .ln')
   for (const [face, size, leading, theme, selector] of [['lora', 18, 2, 'day', '#editor'], ['serif', 21, 1.75, 'night', '.chapter-copy'], ['mono', 19, 1.45, 'cream', '#editor'], ['lora', 18, 2, 'day', '#modal .prose']]) {
     const name = [face, size, leading, theme, selector].join(' ')
-    if (selector.startsWith('#modal')) { await action('project-menu'); await action('view-book'); await page.waitForSelector(selector + ' p') }
+    if (selector.startsWith('#modal')) { await page.locator('[data-action=versions]').first().click(); await page.click(`[data-action=version][data-i="${projects[0].revision}"]`); await page.waitForSelector(selector + ' p') }
     const rows = await page.evaluate(async ([face, size, leading, theme, selector]) => {
       const root = document.documentElement, box = document.querySelector(selector), range = document.createRange()
       Object.assign(root.dataset, {face, theme})
@@ -863,4 +877,20 @@ test('the order fits beside the tabs or below them, and is large enough to tap',
   await page.locator('[data-shelf=archived]').focus()
   await page.keyboard.press('Alt+Tab')
   assert.deepEqual(await look(), [true, true, true])
+})
+
+test('a selection dragged onto the bars while reading stays in the text', async () => {
+  const long = Array.from({length:30}, (_, i) => 'The boats lay still, line ' + i + '.').join('\n\n')
+  await write({chapters:[{id:'00000000-0000-4000-8000-000000000002', title:'One', text:long}, {id:'00000000-0000-4000-8000-000000000003', title:'Two', text:'Later.\n\n---\n\nThe end.'}]})
+  await action('reading')
+  await page.waitForSelector('.reading #editor')
+  await page.evaluate(() => scrollTo(0, 300))
+  const dock = await page.locator('#dock').boundingBox(), {x} = await page.locator('#editor').boundingBox()
+  await page.mouse.move(x + 20, dock.y - 200)
+  await page.mouse.down()
+  await page.mouse.move(x + 200, dock.y + 20, {steps:6})
+  await page.mouse.up()
+  const picked = await page.evaluate(() => getSelection().toString())
+  assert.ok(picked.length > 20 && picked.length < 400, picked)
+  assert.ok(!picked.includes('The end.'))
 })

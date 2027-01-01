@@ -239,6 +239,9 @@ interface Sprint {
 let running: () => boolean = () => false
 /** A sprint is counting words, so nothing else may change the total. */
 export const sprinting = () => running()
+let rest: (on: boolean) => boolean = () => false
+/** Pause a running sprint, or go on with the one this paused. */
+export const restSprint = (on: boolean) => rest(on)
 
 function sprints(getTotal: ToolOptions['getTotal']) {
   const presets = [5, 15, 25, 45]
@@ -363,6 +366,25 @@ function sprints(getTotal: ToolOptions['getTotal']) {
     if (isOpen()) show()
   })
   document.addEventListener('visibilitychange', () => { if (!document.hidden) update() })
+  function turn(sprint: Sprint) {
+    if (sprint.end) {
+      sprint.words = wordCount(sprint)
+      sprint.left = remaining(sprint)
+      sprint.end = 0
+    } else {
+      sprint.day = writingToday(entries)
+      sprint.base = getTotal(sprint.day)
+      sprint.end = Date.now() + sprint.left
+    }
+    save()
+  }
+  let resting = false
+  rest = on => {
+    const due = on ? running() : resting && !!sprint && !sprint.end
+    resting = on && due
+    if (due && sprint) turn(sprint)
+    return due
+  }
   update()
   return {
     timer: show,
@@ -373,16 +395,7 @@ function sprints(getTotal: ToolOptions['getTotal']) {
     },
     toggle() {
       if (!sprint) return
-      if (sprint.end) {
-        sprint.words = wordCount(sprint)
-        sprint.left = remaining(sprint)
-        sprint.end = 0
-      } else {
-        sprint.day = writingToday(entries)
-        sprint.base = getTotal(sprint.day)
-        sprint.end = Date.now() + sprint.left
-      }
-      save()
+      turn(sprint)
       show()
     },
     finish,

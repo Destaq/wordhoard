@@ -104,6 +104,20 @@ h1 button{text-align:left;overflow-wrap:anywhere;line-height:inherit;max-width:1
 #editor{display:block;position:relative;white-space:pre-wrap;caret-color:var(--accent);outline:none;-webkit-user-modify:read-write-plaintext-only}
 #editor[aria-readonly=true]{opacity:.55;caret-color:transparent;-webkit-user-modify:read-only}
 #editor:focus-visible{outline:none;box-shadow:-.55rem 0 0 -.5rem var(--soft)}
+/* The same page to read. Nothing on it asks for words or takes any. */
+.reading #editor{opacity:1;cursor:auto}
+.reading #editor:focus-visible{box-shadow:none}
+.reading .chapter-copy{cursor:auto}
+.reading :is(#editor,.chapter-copy) .link{cursor:pointer}
+.reading :is(#editor,.chapter-copy) input,.reading main :is(h1,h2) button{pointer-events:none}
+.reading main :is(h1,h2) button:disabled{opacity:1}
+/* A selection dragged over the bars would take in the rest of the book. */
+.reading :is(#mast,#dock,.project-top){user-select:none;-webkit-user-select:none}
+#edit{margin-right:.55rem}
+@media(max-width:560px){main [data-action=reading]{display:none}}
+.reading :is(#pinned,.new-chapter){visibility:hidden}
+.reading #tools :is([data-action=tool-warmup],[data-action=tool-timer],#dictate),body:not(.reading) #edit,.reading #find-replace,.reading .find-options #find-toggle{display:none}
+.reading main [data-action=reading]{color:var(--accent)}
 #editor.blank::before{content:attr(data-placeholder);position:absolute;left:.06rem;top:0;pointer-events:none;color:var(--muted)}
 ::placeholder{color:var(--muted);opacity:1}
 /* Room to keep the last line near the middle. As part of the editor's minimum height, it adds no scrolling to a short page. */
@@ -456,6 +470,18 @@ mark{background:var(--mid);color:inherit;border-radius:.16rem}
 :is(#editor,.chapter-copy) .h3{font-size:1.12em}
 :is(#editor,.chapter-copy) .quote{color:var(--muted);font-style:italic;border-left:2px solid var(--mid);padding-left:.9em}
 :is(#editor,.chapter-copy) .bullet{color:var(--accent)}
+/* hanging.ts measures the mark in front of the words. A list nested many times over still leaves them room on a phone. */
+:is(#editor,.chapter-copy) :is(.item,.task){--mark:min(var(--hang,0px),40vw);--nest:min(var(--in,0em),40vw);padding-inline-start:calc(var(--mark) + var(--nest));text-indent:calc(-1*var(--mark))}
+:is(#editor,.chapter-copy) :is(.item,.task).on{--mark:min(var(--hang-on,0px),40vw)}
+:is(#editor,.chapter-copy) .quote:is(.item,.task):dir(ltr){padding-left:calc(.9em + var(--mark) + var(--nest))}
+/* Nested items stand clear of the one above. A tab is as wide everywhere, or it would change with the indent. */
+:is(#editor,.chapter-copy) .nest{letter-spacing:.3em}
+:is(#editor,.chapter-copy) .nest-tab{tab-size:0;letter-spacing:1.25em}
+@supports not (font:-apple-system-body){:is(#editor,.chapter-copy) .nest-tab{margin-inline-end:1.5em}}
+/* The typed hyphen, asterisk or plus stays, unseen, with a round bullet behind it. WebKit would leave a box out of the color of a selection, so the bullet is a background. */
+:is(#editor,.chapter-copy) .dot,:is(#editor,.chapter-copy) .dot::selection{color:transparent}
+:is(#editor,.chapter-copy) .dot{--at:.25em;letter-spacing:.28em;background:radial-gradient(circle at var(--at) calc(50% + .03em),var(--accent) calc(.16em - .5px),transparent calc(.16em + .5px));-webkit-print-color-adjust:exact;print-color-adjust:exact}
+:is(#editor,.chapter-copy) .dot:dir(rtl){--at:calc(100% - .25em)}
 :is(#editor,.chapter-copy) .break{text-align:center;color:var(--muted);letter-spacing:.4em}
 /* The mark chosen for the manuscript covers a break until the cursor is in it. The typed line stays underneath, for find, copying and VoiceOver. */
 .marked :is(#editor,.chapter-copy) .break{position:relative}
@@ -577,7 +603,7 @@ dialog:has(#submission){width:min(40rem,calc(100vw - 2rem))}
  :root[data-theme]{--ink:#222;--paper:white;--muted:#555;--line:#bbb;--accent:#235440;--faint:#f7f7f7;--mid:#d5eedf;color-scheme:light}
  #print-copy{display:block}
  .write:has(#print-copy){padding:0}
- .write :is(#editor,#pinned,.heading-wrap,.book){display:none}
+ main:has(#print-copy)>:not(#print-copy){display:none}
  dialog.wide[open]{width:100%;max-width:none;padding:0}
  .prose mark{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  .prose table{display:table;overflow:visible;width:100%;table-layout:fixed}
@@ -716,6 +742,7 @@ html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
 .book.single>section>h2{display:none}
 .chapter-copy{white-space:pre-wrap;cursor:text}
 .chapter-copy.blank::before{content:'Write something here…';float:left;height:0;color:var(--muted)}
+.reading .chapter-copy.blank::before{content:'Nothing written yet.'}
 /* Sits just after the prose, inside the room left below the last chapter. */
 .new-chapter{display:flex;position:relative;width:fit-content;height:2.4rem;margin-block:calc(2.5rem - var(--below)) calc(var(--below) - 4.9rem);color:var(--muted)}
 .focusing .new-chapter{visibility:hidden}
@@ -733,7 +760,7 @@ html:has(.book){scroll-padding-block:4.5rem calc(var(--dock) + 1rem)}
 }
 
 /* Links to days and manuscripts: the list after an @, and the way back. */
-.prose .link{cursor:pointer}
+:is(#editor,.chapter-copy,.prose) .link{cursor:pointer}
 .prose .link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:.15rem}
 .at-list{position:fixed;z-index:5;width:max-content;min-width:min(17rem,calc(100vw - 16px));max-width:min(26rem,calc(100vw - 16px));padding:.3rem;background:var(--paper);border:1px solid var(--line);border-radius:.6rem;box-shadow:0 .35rem 1.4rem #18271e1c;font-size:.95rem}
 .at-list [role=listbox]{max-height:min(19rem,40vh);overflow-y:auto;overscroll-behavior:contain}

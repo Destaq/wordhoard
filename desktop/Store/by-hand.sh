@@ -65,8 +65,8 @@ stay open. Steps 1 to 7 are about finding the journal.
    click Try Again.
 7. In Settings, under Your journal, click Find the folder…. A panel comes down
    over the page. Press Escape. The page is as it was.
-8. In the writing options (…), choose Read without editing. Click Print, and save
-   as PDF to the Desktop.
+8. In the writing options (…), choose Export this entry. Click Print, and save as
+   PDF to the Desktop.
 9. In Settings, click Import and pick any text file. Don't finish the import.
 10. In Settings, turn on the daily reminder and allow notifications.
 11. In Settings, turn on the lock and lock at once. Go to another app and back.

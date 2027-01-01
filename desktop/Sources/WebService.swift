@@ -154,9 +154,12 @@ struct WebService: Sendable {
     private let mustExist: Bool
     let publicRoot: URL
     let syncs: Bool
-    private let watcher = OSAllocatedUnfairLock<(@Sendable (Request.Write) -> Void)?>(initialState: nil)
+    // A bare closure in the lock gets one more wrapper each time it's read. After
+    // some 7,000 saves, calling it ran out of stack and ended the app.
+    private struct Watcher: Sendable { let call: @Sendable (Request.Write) -> Void }
+    private let watcher = OSAllocatedUnfairLock<Watcher?>(initialState: nil)
     /// Hears of everything the page has stored.
-    func watch(_ action: @escaping @Sendable (Request.Write) -> Void) { watcher.withLock { $0 = action } }
+    func watch(_ action: @escaping @Sendable (Request.Write) -> Void) { watcher.withLock { $0 = Watcher(call: action) } }
 
     init(home: URL? = nil, publicRoot: URL, openImmediately: Bool = true, keepsOriginals: Bool = Journal.keepsOriginalsHere,
          syncs: Bool = false, clock: Clock = .system, mustExist: Bool = false) throws {
@@ -252,12 +255,12 @@ struct WebService: Sendable {
                 case .batch: result = (200, try journal.importEntries(raw))
                 case .merge:
                     let reply = try journal.mergeResponse(body.isEmpty ? JSONSerialization.data(withJSONObject: raw) : body)
-                    if reply.status == 200 { watcher.withLock { $0 }?(write) }
+                    if reply.status == 200 { watcher.withLock { $0 }?.call(write) }
                     throw reply
                 case .note(let id): result = (200, try journal.closeNote(id, raw))
                 }
                 response = try .json(result.0, result.1)
-                if result.0 == 200 { watcher.withLock { $0 }?(write) }
+                if result.0 == 200 { watcher.withLock { $0 }?.call(write) }
             } else {
                 response = .missing
             }

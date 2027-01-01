@@ -147,8 +147,12 @@ final class SpellingTests: XCTestCase {
     // Whatever is on the keys now, letters or numbers.
     private func press(_ keys: String...) {
         for key in keys {
-            let it = app.keyboards.keys[key]
-            for _ in 0..<2 where !it.waitForExistence(timeout: 2) { app.keyboards.keys["more"].firstMatch.tap() }
+            // An iPad calls the space bar " " beside the numbers.
+            let it = app.keyboards.keys.matching(NSPredicate(format: "label == %@ OR identifier == %@ OR (%@ == 'space' AND label == ' ')", key, key, key)).firstMatch
+            for _ in 0..<2 where !it.waitForExistence(timeout: 2) {
+                let more = app.keyboards.keys["more"].firstMatch
+                if more.exists { more.tap() }
+            }
             XCTAssertTrue(it.exists, "No key \(key): \(app.keyboards.firstMatch.debugDescription)")
             it.tap()
         }

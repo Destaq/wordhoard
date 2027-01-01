@@ -39,7 +39,7 @@ function saved(author: string): Preferences {
 
 export const bookChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('book')}Typeset book (.pdf)</button>
   <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
-export const scriptChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('printer')}Screenplay (.pdf)</button>
+export const scriptChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('clapperboard')}Screenplay (.pdf)</button>
   <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
 
 export function manuscriptSource(project: Manuscript & {id?: string}, title: string, author: string, contact: string[], only?: number): Source {
@@ -133,7 +133,7 @@ async function make(format: Format, source: Source, {author, size, large, layout
 
 export interface JournalDay { date: string, title?: string, text: string }
 
-const pdfChoice = `<button type="button" id="export-pages" class="menu-btn" autofocus>${icon('printer')}PDF (.pdf)</button>`
+const pdfChoice = `<button type="button" id="export-pages" class="menu-btn" autofocus>${icon('notebook-text')}PDF (.pdf)</button>`
 
 // An inch and a quarter at the sides, and a little less above and below.
 export const paperMargins = {top:80, bottom:80, inside:90, outside:90}

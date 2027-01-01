@@ -22,7 +22,7 @@ import {
   notAdverbs, filters, hedges, plainTags, otherTags, beForms, participles,
   notNames, pastVerbs, presentVerbs, pastMarkers, presentMarkers, futureMarkers
 } from './lexicon/prose.ts'
-import {positive, negative, feelings} from './lexicon/sentiment.ts'
+import {carriesMood, readMood, type Feeling} from './mood.ts'
 import {bookTab, fillBook, type SaveTarget} from './bookstats-view.ts'
 import {statsLoader} from './stats-loader.ts'
 import {daySittings} from './sessions.ts'
@@ -169,12 +169,17 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
   const lengths: number[]=[], examples=new Map<string,string[]>(), chapters=[]
   const longest: ProseStats['longest']=[], paragraphLengths: ProseStats['paragraphLengths']=[0,0,0,0,0]
   const tense={past:0,present:0}, tone={positive:0,negative:0}
+  const felt: Record<Feeling,Counts>={joy:frequencies(),sadness:frequencies(),anger:frequencies(),fear:frequencies(),surprise:frequencies(),love:frequencies()}
+  const mentions=spoken ?? findNames(parts.map(bodyLines))
+  // The narration measured for Craft has no tone to report.
+  const reads=byChapter || !spoken
   let total=0, quoted=0, paragraphs=0, passages=0, distinctInPassages=0, recurring=0
   for (const [partIndex,part] of parts.entries()) {
     const counts=frequencies()
     // A short tail never spills into another document or counts as a full sample.
     const distinct=new Set<string>()
-    let passageWords=0
+    let passageWords=0, up=0, down=0
+    const known=new Set([...mentions[partIndex]?.values() ?? []].flatMap(list=>list.flatMap(({form})=>plainWords(norm(form)))))
     const startWords=total, startQuoted=quoted, startSentences=lengths.length
     const chapter=chaptersWithOffsets?.[partIndex]
     const quotes=chapter?.script?scriptSpeech(chapter):quotationSpans(part,chapter)
@@ -185,11 +190,13 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
       const spans=quotes.get(index)
       if (spans) quoted+=dialogue(paragraph,spans,speech)
       const segments=sentenceBreaker ? sentenceBreaker.segment(paragraph) : paragraph.split(/(?<=[.!?…])\s+/u)
+      let before=''
       for (const segment of segments) {
         const sentence=(typeof segment==='string' ? segment : segment.segment).trim()
         const raw=plainWords(sentence)
         if (!raw.length) continue
         let offset=0, previous='', earlier=''
+        const moods: number[]=[]
         lengths.push(raw.length)
         if (longest.length<3 || raw.length>(longest.at(-1)?.words ?? 0)) {
           longest.push({words:raw.length, text:sentence.slice(0,480)+(sentence.length>480?'…':''), part:partIndex})
@@ -202,6 +209,7 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
           if (!i) freq(openers,word)
           freq(lexicon,word)
           freq(counts,word)
+          if (reads && carriesMood(word)) moods.push(i)
           countVerb(word,previous,tense,passives)
           // Advance through the original tokens in order. A capital after
           // opening quotes can simply be the first word of a line of dialogue.
@@ -231,6 +239,12 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
           earlier=previous
           previous=word
         }
+        if (moods.length) for (const {word,side,feelings} of readMood(sentence,raw,moods,before,known)) {
+          if (side>0) up++
+          if (side<0) down++
+          for (const name of feelings) freq(felt[name],word)
+        }
+        before=sentence
       }
       const size=total-start
       if (size) {
@@ -238,12 +252,7 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
         paragraphLengths[size<=10?0:size<=25?1:size<=50?2:size<=100?3:4]++
       }
     }
-    let up=0, down=0
-    for (const [word,n] of counts) {
-      if (byChapter) freq(documents,word)
-      if (positive.has(word)) up+=n
-      if (negative.has(word)) down+=n
-    }
+    if (byChapter) for (const word of counts.keys()) freq(documents,word)
     tone.positive+=up
     tone.negative+=down
     if (byChapter) chapters.push({counts,positive:up,negative:down,total:total-startWords,
@@ -256,7 +265,6 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
     const key=norm(name)
     if ((names.get(name) ?? 0)*2>=(lexicon.get(key) ?? 0)) nameKeys.add(key)
   }
-  const mentions=spoken ?? findNames(parts.map(bodyLines))
   const people=castOf(mentions).slice(0,10), cast=people.map(({name,count}): Frequency=>[name,count])
   const size=chapters.filter(c=>c.total).length
   const sections=chapters.map(({counts,...row},i)=>({
@@ -276,7 +284,10 @@ function inspectBody(parts: string[], byChapter: boolean, chaptersWithOffsets?: 
     return [name,sum(matches.map(([,n])=>n))]
   }
   const sensory=Object.entries(senses).map(matchesFor)
-  const emotions=Object.fromEntries(Object.entries(feelings).map(matchesFor))
+  const emotions=Object.fromEntries(Object.entries(felt).map(([name,counts])=>{
+    examples.set(name,ranked(counts,3).map(([word])=>word))
+    return [name,sum([...counts.values()])]
+  }))
   const voice=Object.entries(pronouns).map<Frequency>(([name,set])=>[name,tally(lexicon,set)])
   const variety=passages ? distinctInPassages/passages : null
   return {total, quoted, paragraphs, unique:lexicon.size, lengths, top, repeated, sensory, examples, voice,
@@ -996,11 +1007,10 @@ function emotions({tone,feelings,examples}: ProseAnalysis) {
   const summary=number(tone.positive)+' positive · '+number(tone.negative)+' negative'
   return fold('Tone and feelings',summary,`
     <div class="ins-cols">
-      <section><h3>Emotional tone</h3>${note('Counts of words associated with positive or negative feelings.')}
+      <section><h3>Emotional tone</h3>${note('“Not happy” counts as negative. Irony goes unnoticed.')}
         ${distribution([['Positive',tone.positive],['Negative',tone.negative]])}</section>
       <section><h3>Feelings</h3>${note('Words linked to each feeling. Surprise can go either way.')}${distribution(groups,'',words)}</section>
-    </div>
-    ${note('The English word lists miss context and irony. “Happy” and “never happy” count the same.')}`)
+    </div>`)
 }
 
 function orientation({time,tense}: ProseAnalysis) {

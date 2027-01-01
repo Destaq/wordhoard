@@ -172,7 +172,7 @@ const views = {
   'export-epub': both(exporting, page => tap(page, '#export-epub'), page => page.waitForSelector('#book-export')),
   'export-journal': both(page => tap(page, '.month-title'), page => tap(page, '#modal [data-action=all-text],#modal [data-action=export-month]')),
   versions: both(book(novel.id), menu('versions')),
-  reading: both(book(novel.id), menu('preview')),
+  reading: both(book(novel.id), menu('reading')),
   formatting: both(go('settings'), page => tap(page, '#main [data-action=formatting]')),
   find: both(menu('find'), async page => { await page.fill('#find-query', 'the'); await page.waitForTimeout(400) }),
   'find-typing': both(book(novel.id), menu('find'), async page => { await page.fill('#find-query', 'the') }, raise),
@@ -221,6 +221,8 @@ function small() {
   for (const node of top.querySelectorAll(usable)) {
     if (node.matches('.skip,[type=hidden],.prose input:disabled')) continue
     const el = node.matches('input') && node.closest('label') || node
+    // Headings and checkboxes do nothing while the page is read.
+    if (getComputedStyle(el).pointerEvents === 'none') continue
     if (seen.has(el) || !el.checkVisibility({visibilityProperty:true, contentVisibilityAuto:true}) || !el.getClientRects().length) continue
     seen.add(el)
     el.scrollIntoView({block:'center', inline:'center', behavior:'instant'})

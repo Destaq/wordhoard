@@ -50,7 +50,8 @@ test('no page of the iPhone app mentions a Mac, Touch ID or another tab', async 
   clean('Options')
   await click('[data-action=export-one]')
   await tick()
-  assert.match(get('#modal').textContent ?? '', /Export entry.*PDF.*Word.*Markdown/s)
+  assert.match(get('#modal').textContent ?? '', /Export entry.*PDF.*Word.*Markdown.*Web page/s)
+  assert.ok(!document.querySelector('[data-action=print]'))
   clean('Export entry')
   await click('[data-action=close]')
   await click('[data-go=settings]')
@@ -66,11 +67,10 @@ test('no page of the iPhone app mentions a Mac, Touch ID or another tab', async 
   await click('[data-action=close]')
   await click('[data-go=today]')
   await click('[data-action=more]')
-  await click('[data-action=preview]')
-  assert.ok(!document.querySelector('[data-action=print]'))
-  assert.ok(get('[data-action=html]').onclick)
-  clean('Read without editing')
-  await click('[data-action=close]')
+  await click('#modal [data-action=reading]')
+  assert.ok(document.body.classList.contains('reading'))
+  clean('Reading mode')
+  await click('#edit')
 
   // iOS must not capitalize or correct a search, or what Replace all writes.
   const asTyped = (selector: string) => {

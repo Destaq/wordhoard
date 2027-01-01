@@ -182,6 +182,8 @@ export function bookPage(open: (place: Place) => void) {
     const found = [...sections].find(([, s]) => s.copy?.el === el)
     if (!found?.[1].copy) return
     if (ev.target instanceof HTMLInputElement) ev.preventDefault()
+    // Nobody reading wants a caret in the chapter they touch.
+    if (live?.reading) return
     if (ev.button || ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) return
     // A drag selects text to copy. A click inside that selection still opens.
     const selection = document.getSelection()

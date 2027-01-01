@@ -29,7 +29,7 @@ A writer revising a book can compare chapters in Stats. For example, they can ch
 
 ## Capabilities and Constraints
 
-- The daily goal starts at 750 words. Writers can change it, check their streak on the calendar or set a sprint timer. Prompts and focus mode are optional.
+- The daily goal starts at 750 words. Writers can change it, check their streak on the calendar or set a sprint timer. Prompts and focus mode are optional. Reading mode shows the same page with nothing to change by accident.
 - Each manuscript is one scrolling page. The outline lists chapters and scenes and marks the one on screen. Library search covers journal entries and manuscripts. ⌘ Shift F searches every scene of the open manuscript, or the whole journal from a journal day.
 - The editor shows bold and italics as you type and hides the asterisks. Headings, quotes and scene breaks appear in place.
 - Stats covers the whole library, daily habits and a book’s growth. The Craft report shows sentence rhythm, readability, tone and style flags for a manuscript or chapter.
