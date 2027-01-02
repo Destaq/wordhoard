@@ -1,10 +1,11 @@
+import { formatOf, isWhole } from './articles.ts'
 import { blocks, inlineStyle } from './blocks.ts'
 import { applySplit, plainWords } from './journal.ts'
 import { breakMark, exportMarkdown, formerly, hardBreaks, headingTitle, isSceneBreak, lexMarkdown, orderedMarker, rules, softBreaks } from './markdown.ts'
 import type { Manuscript } from './manuscript.ts'
 import { withoutPlaces } from './places.ts'
 import { bodyText, parsedTokens } from './prose.ts'
-import { bare, scriptRows } from './script.ts'
+import { bare, isActHeading, scriptRows } from './script.ts'
 import { searchText } from './search-text.ts'
 import { beforeAppend, bookDefinitions, manuscriptChapters, splitSections, type Correction, type Definitions } from './references.ts'
 import { isSceneMark, type Chapter, type Entry, type Project } from './types.ts'
@@ -17,11 +18,16 @@ interface Section extends Scene, Span { from: number, to: number, prose: string,
 export { isSceneBreak }
 
 // The pieces a manuscript is kept in. Chapters and acts contain scenes. A
-// short story has only scenes.
-const units = {book:'chapter', story:'scene', script:'act'} as const
-export const formatNames = {book:'Book', story:'Short story', script:'Script'} as const
-export const unitOf = ({kind}: Pick<Project, 'kind'>) => units[kind]
-export const unitTitle = (project: Pick<Project, 'kind'>) => {
+// short story has only scenes, and an article is usually in one piece.
+type Look = Pick<Project, 'kind' | 'icon'>
+const units = {book:'chapter', story:'scene', script:'act', article:'section'} as const
+const formatNames = {book:'Book', story:'Short story', script:'Script', article:'Article'} as const
+export const formatName = (project: Look) => formatNames[formatOf(project)]
+export const unitOf = (project: Look) => units[formatOf(project)]
+export const workOf = (project: Look) => formatOf(project) === 'article' ? 'article' : 'manuscript'
+/** What the menus call the text that is open. */
+export const textName = (project: Parameters<typeof isWhole>[0]) => isWhole(project) ? 'article' : unitOf(project)
+export const unitTitle = (project: Look) => {
   const unit = unitOf(project)
   return unit.charAt(0).toUpperCase() + unit.slice(1)
 }
@@ -42,6 +48,36 @@ export function firstHeading(text: string, definitions?: Definitions) {
     if (title) return title
   }
   return ''
+}
+
+// What a title can hold without losing more than its style.
+const plainInline = new Set(['text', 'escape', 'strong', 'em', 'del', 'codespan', 'highlight', 'compound', 'literal'])
+/**
+ * The heading a page opens with, in the editor's coordinates. `next` is where the
+ * stored text goes on below it. It is missing if the line can't become a title
+ * without losing something, such as a link or a footnote.
+ */
+export function openingHeading(text: string) {
+  const source = text.replace(/\r\n?/g, '\n')
+  let start = 0
+  for (const token of lexMarkdown(source)) {
+    if (!token.raw.trim()) { start += token.raw.length; continue }
+    const title = heading(token)
+    if (!title || token.type !== 'heading') return
+    const end = start + token.raw.trimEnd().length
+    let whole = parsedTokens([token], false).trim().replace(/\s+/g, ' ') === title
+    walkTokens(token.tokens ?? [], part => { whole &&= plainInline.has(part.type) })
+    // The blank lines under it go too, but not the indentation after them.
+    const lines = (/^.*(?:\n|$)/.exec(source.slice(end))?.[0].length ?? 0), rest = source.slice(end + lines)
+    const next = end + lines + (/^(?:[ \t]*\n)+/.exec(rest)?.[0].length ?? (rest.trim() ? 0 : rest.length))
+    return {title, start, end, ...(whole && {next:next < source.length ? lineAt(text, source.slice(0, next).split('\n').length - 1) : text.length})}
+  }
+}
+// Where a line starts in a text with any line endings.
+function lineAt(text: string, line: number) {
+  const ends = /\r\n?|\n/g
+  while (line--) ends.exec(text)
+  return ends.lastIndex
 }
 
 function opening(prose: string) {
@@ -151,7 +187,7 @@ function sections(text: string, definitions?: Definitions) {
   return {result, pending}
 }
 
-// A place line such as INT. KITCHEN - DAY starts a scene in a script.
+// A line such as INT. KITCHEN - DAY or SCENE 2 starts a scene in a script.
 function scriptScenes(text: string, definitions?: Definitions): Scene[] {
   const lines = text.split('\n'), rows = scriptRows(lines), result: Scene[] = []
   let start = 0, at = 0, title = ''
@@ -172,13 +208,13 @@ function scriptScenes(text: string, definitions?: Definitions): Scene[] {
   return result.length ? result : [{start:0, title:'Scene 1', words:0}]
 }
 
-export function scenes(text: string, definitions?: Definitions, script = false): Scene[] {
+export function scenes(text: string, definitions?: Definitions, script = false, unit = 'Scene'): Scene[] {
   if (script) return scriptScenes(text.replace(/\r\n?/g, '\n'), definitions)
   const {result, pending} = sections(text.replace(/\r\n?/g, '\n'), definitions)
   const outline = result.map(({start, title, words}) => ({start, title, words}))
   // Enter on a final break immediately gives the new scene a destination.
   if (!outline.length || pending !== undefined) {
-    outline.push({start:pending ?? 0, title:'Scene ' + (outline.length + 1), words:0})
+    outline.push({start:pending ?? 0, title:unit + ' ' + (outline.length + 1), words:0})
   }
   return outline
 }
@@ -186,7 +222,11 @@ export function scenes(text: string, definitions?: Definitions, script = false):
 // The map skips empty scenes. Craft needs the same boundaries in editor
 // coordinates, even when Markdown has consumed the marker or heading marks.
 export function sceneLengths(text: string, definitions?: Definitions, script = false) {
-  return scenes(text, definitions, script).map(scene => scene.words).filter(Boolean)
+  const list = scenes(text, definitions, script), lengths = list.map(scene => scene.words)
+  // ACT ONE right above SCENE 1 isn't a scene of its own.
+  if (script) for (const [i, {title, words}] of list.slice(0, -1).entries())
+    if (isActHeading(title) && !isActHeading(list[i + 1]!.title) && plainWords(title).length === words) { lengths[i + 1]! += lengths[i]!; lengths[i] = 0 }
+  return lengths.filter(Boolean)
 }
 
 export function chapterProse(text: string, definitions?: Definitions, script = false) {
@@ -329,6 +369,8 @@ export function chapterTitle(project: Manuscript, chapter: Passage) {
 }
 
 export function chapterName(project: Manuscript, chapter: Passage) {
+  // A heading further down an article isn't its name.
+  if (isWhole(project)) return project.title
   return chapterTitle(project, chapter) || unitTitle(project) + ' ' + (project.chapters.indexOf(chapter) + 1)
 }
 

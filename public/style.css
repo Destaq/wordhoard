@@ -258,6 +258,8 @@ input[type=file]::file-selector-button{border:0;padding:.27rem .5rem;border-radi
 .choose legend{margin-bottom:.55rem;padding:0}
 .choose label{border:1px solid var(--line);padding:.85rem .55rem;border-radius:.5rem;display:flex;align-items:center;justify-content:center;gap:.45rem;flex:1 0 calc((25rem - 100%)*999);max-width:100%;white-space:nowrap;cursor:pointer}
 .choose label:has(input:checked){background:var(--soft);border-color:var(--accent);color:var(--accent)}
+/* Two rows of two. In very large text, a row for each. */
+.four label{flex-basis:max(50% - .4rem,8.2rem)}
 .marks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem;min-width:0}
 .marks label{padding-block:.7rem}
 .marks label>span{font:1.05rem/1.4 var(--face)}
@@ -399,7 +401,7 @@ dialog:has(.recovery) #change-status{margin:0}
  .modal-body:has(.sync-table)>.actions{bottom:-1.2rem;margin:0 -1.2rem -1.2rem;padding:.8rem 1.2rem 1.2rem}
  .choose label{font-size:.85rem;gap:.32rem}
  .marks{grid-template-columns:repeat(2,minmax(0,1fr))}
- .choose label .icon{display:none}
+ .choose:not(.four) label .icon{display:none}
 }
 @media(max-width:380px){
  nav button .icon{display:none}

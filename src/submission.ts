@@ -1,5 +1,6 @@
-import { bookChoices, bookForm, entryMenu, journalMenu, manuscriptSource, scriptChoices, wordType, type JournalDay } from './book-export.ts'
-import { entryDocx, prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
+import { isWhole } from './articles.ts'
+import { articleMenu, bookChoices, bookForm, entryMenu, journalMenu, manuscriptSource, scriptChoices, wordType, type JournalDay } from './book-export.ts'
+import { entryDocx, prepareArticle, prepareScript, prepareSubmission, type Manuscript, type SubmissionDetails } from './docx.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
 import { host } from './host.ts'
@@ -86,6 +87,10 @@ export function submissionDetails(work?: Submission) {
 const byline = () => { const d = savedDetails(); return d.byline || d.legalName }
 
 export function exportMenu(source: Manuscript & {id?: string}, only?: number) {
+  if (isWhole(source)) {
+    const work = prepareArticle(source)
+    return articleMenu(manuscriptSource(source, work.title, byline(), []), () => download(work.title + '.md', work.markdown()), work.docx)
+  }
   const book = (title: string) => {
     const d = savedDetails(), contact = complete(d) ? [d.legalName, ...d.address.split(/\r?\n/), d.phone, d.email, d.website].filter(Boolean) : []
     const work = manuscriptSource(source, title, byline(), contact, only)

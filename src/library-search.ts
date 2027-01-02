@@ -3,6 +3,7 @@ import { host } from './host.ts'
 import { hasEntry, plural } from './journal.ts'
 import { libraryIndex, searchYear, type SearchDocument, type SearchResult, type Snippet } from './search.ts'
 import { projectIcon } from './project-look.ts'
+import { workOf } from './scenes.ts'
 import type { Chapter, Entries, Project, Projects } from './types.ts'
 import { $, escape as esc, icon } from './ui.ts'
 
@@ -46,8 +47,8 @@ function result({destination, heading, hits}: SearchResult, projects: Projects) 
   const target = journal ? `data-action="date" data-day="${esc(destination.date)}"` :
     `data-action="open" data-id="${esc(destination.id)}" data-chapter="${esc(destination.chapter)}"`
   const jump = (hit?: {start: number, end: number}) => hit ? `${target} data-pos="${hit.start}" data-end="${hit.end}"` : target
-  const kind = journal ? 'Journal' : destination.archived ? 'Archived manuscript' : 'Manuscript'
-  const project = journal ? undefined : projects.get(destination.id)
+  const project = journal ? undefined : projects.get(destination.id), work = project ? workOf(project) : 'manuscript'
+  const kind = journal ? 'Journal' : destination.archived ? 'Archived ' + work : work === 'article' ? 'Article' : 'Manuscript'
   return `<section class="passages">
     <h2><button type="button" ${jump(hits[0])}>${icon(journal ? 'notebook-text' : project ? projectIcon(project) : 'book')}<span>${highlighted(heading)}</span>
       <small>${kind}</small></button></h2>

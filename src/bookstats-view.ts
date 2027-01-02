@@ -1,6 +1,7 @@
 import { loading as loadingScreen } from './loading.ts'
 import {activity, daysBetween, forecast, type BookAnalysis, type BookDay} from './bookstats.ts'
-import {chapterName, unitTitle} from './scenes.ts'
+import {isArticle, isWhole} from './articles.ts'
+import {chapterName, unitTitle, workOf} from './scenes.ts'
 import {calendarLabel, dateOf, number, plural} from './journal.ts'
 import {isProjectTarget, type Project, type ProjectTarget} from './types.ts'
 import {valueHint} from './chart-values.ts'
@@ -41,7 +42,7 @@ async function editTarget(box: HTMLElement, project: Project, analysis: BookAnal
   if (!box.isConnected) return
   const target=project.target, cutting=target?.mode==='atMost'
   popup('Word target',`<form id="word-target">
-    <fieldset class="choose"><legend>Manuscript length</legend>
+    <fieldset class="choose"><legend>${isArticle(project)?'Article':'Manuscript'} length</legend>
       <label><input type="radio" name="mode" value="atLeast" ${cutting?'':'checked'}>At least</label>
       <label><input type="radio" name="mode" value="atMost" ${cutting?'checked':''}>At most</label>
     </fieldset>
@@ -74,16 +75,16 @@ async function editTarget(box: HTMLElement, project: Project, analysis: BookAnal
   }
 }
 
-function growth({days,size,deleted,chapters,change30,historyUnavailable}: BookAnalysis, unit: string, {note}: Helpers) {
+function growth({days,size,deleted,chapters,change30,historyUnavailable}: BookAnalysis, project: Project, unit: string, {note}: Helpers) {
   const first=days[0], last=days.at(-1)
   const title=plural(size,'word')+' now'
   if (historyUnavailable) return `<h2>${title}</h2>`+note('Couldn’t read the dated drafts. Reopen Book to try again.')
   if (!first || !last) return `<h2>${title}</h2>`+
-    note('No dated drafts yet. Wordhoard saves one when you edit the text. History starts when you import a manuscript.')
+    note('No dated drafts yet. Wordhoard saves one when you edit the text. History starts when you import '+(isArticle(project)?'an article':'a manuscript')+'.')
   const history=chapters.some(c=>c.different)?' The current text differs from the last dated draft.':''
   const scope=deleted?' Earlier totals include '+unit+'s that have since been removed.':''
   const subtitle=title+(change30===null?'':' · '+signed(change30)+' in the last 30 days')
-  const coverage=days.some(d=>d.partial)?'For older drafts without writing counts, you’ll see only the manuscript length. A finish date estimate needs 30 days of complete counts.':''
+  const coverage=days.some(d=>d.partial)?'For older drafts without writing counts, you’ll see only the '+workOf(project)+' length. A finish date estimate needs 30 days of complete counts.':''
   let chart=''
   if (first!==last) {
     // Show the recorded range. Starting every axis at zero hides a revision
@@ -126,12 +127,12 @@ export function changeRows(days: BookDay[]) {
     <td>${number(d.total)}</td></tr>`).join('')
 }
 
-function changes(days: BookDay[], {fold,note}: Helpers) {
+function changes(days: BookDay[], project: Project, {fold,note}: Helpers) {
   const last=days.at(-1)
   if (!last) return ''
   const summary=shortDate(last.date)+' · '+counts(last)+activity(last).toLowerCase()
   return fold('Drafting or revising',summary,
-    note('Each chapter keeps its earlier credit plus the words you wrote today that are still there. Wordhoard compares that credit with the change in manuscript length to estimate cuts. Your pace is credited words minus cuts. Cutting at least one word for every two credited counts as a day of revision.')+
+    note((isWhole(project)?'The article':isArticle(project)?'Each section':'Each chapter')+' keeps its earlier credit plus the words you wrote today that are still there. Wordhoard compares that credit with the change in '+workOf(project)+' length to estimate cuts. Your pace is credited words minus cuts. Cutting at least one word for every two credited counts as a day of revision.')+
     `<div class="ins-table" tabindex="0" role="region" aria-label="Daily changes and recorded size"><table class="book-changes">
       <thead><tr><th>Date</th><th>Credited / cut</th><th>Size</th></tr></thead>
       <tbody></tbody>
@@ -183,10 +184,10 @@ export function bookReport(data: BookAnalysis, project: Project, today: string, 
   const names=project.chapters.map(c=>
     `<button type="button" class="ins-link" data-open-chapter="${esc(c.id)}">${esc(chapterName(project,c))}</button>`)
   return `<div class="book-target">${targetView(project,data,today)}</div>
-    <section class="ins-block">${growth(data,unit.toLowerCase(),helpers)}</section>`+
-    changes(data.days,helpers)+(names.length && !data.historyUnavailable?freshness(data,names,unit,today,helpers):'')+
-    // In a short story every row would be a single scene.
-    (project.kind==='story'?'':sceneMap(data,names,unit.toLowerCase(),helpers))
+    <section class="ins-block">${growth(data,project,unit.toLowerCase(),helpers)}</section>`+
+    changes(data.days,project,helpers)+(names.length && !data.historyUnavailable?freshness(data,names,isWhole(project)?'Article':unit,today,helpers):'')+
+    // In a short story every row would be a single scene. An article has none.
+    (project.kind==='story' || isArticle(project)?'':sceneMap(data,names,unit.toLowerCase(),helpers))
 }
 
 export function bookTab(state: {source:string,sources:{project?:Project}[]},

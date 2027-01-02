@@ -11,7 +11,7 @@ or scene and check the length of a scene. As you scroll, it highlights the
 scene you’re reading. To start a scene, type `***` on its own
 line and press Return. In a book, a heading such as `## The station` also starts
 a scene. A short story has scenes and no chapters. A script has acts, and a line
-such as `INT. KITCHEN - NIGHT` starts a scene.
+such as `INT. KITCHEN - NIGHT` or `SCENE 2` starts a scene.
 
 To give a manuscript its own icon, click the icon beside its title in the
 Library. You can search the icons by name, theme or mood. In a book, **Scene breaks**

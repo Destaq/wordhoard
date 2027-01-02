@@ -183,6 +183,23 @@ test('the list leaves with a click elsewhere, and a click on a row keeps the car
   await page.close()
 })
 
+test('typing goes on behind a link that ends the page, after a click or a tap anywhere below it', async () => {
+  const link = `[The Lighthouse](wordhoard:manuscript/${lighthouse.id})`
+  for (const options of [{}, {viewport:{width:390, height:800}, hasTouch:true, host:{platform:'ios', idiom:'phone', version:'1.4', can:{}}}])
+    for (const text of [link, 'We met on @' + dateText(past)]) for (const down of [12, 60, 200]) {
+      const page = await open(text, options), box = await page.locator('#editor').boundingBox()
+      await (options.hasTouch ? page.touchscreen : page.mouse)[options.hasTouch ? 'tap' : 'click'](box.x + box.width - 30, box.y + down)
+      await page.waitForTimeout(200)
+      await page.keyboard.type(' More')
+      assert.equal(await value(page), text + ' More', `${down} px down`)
+      await page.keyboard.press('Shift+Home')
+      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('Backspace')
+      assert.equal(await value(page), text + ' Mor')
+      await page.close()
+    }
+})
+
 test('a link opens by click and by key, and the way back is the same line on the same spot', async () => {
   const text = `${filler}\n\nSee @${dateText(past)} and [the light](wordhoard:manuscript/${lighthouse.id}).\n\n${filler}`
   const page = await open(text)

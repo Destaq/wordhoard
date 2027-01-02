@@ -330,6 +330,31 @@ test('footnotes in a script become notes that never print', async () => {
   assert.deepEqual(printedRows(text).filter(row => row.kind !== 'blank').map(row => row.text), ['INT. BARN - DAY', 'Rain falls.', 'MARA', 'Hello.'])
 })
 
+test('the headings of a play in a Word file start its acts and scenes', async () => {
+  const read = async (body: string) => (await open(word({body}))).read(true)
+  const scene = p(r('SCENE 1. The garden.'), style('berschrift2')) + p(r('Mara digs.')) + p(r('Scene 2'), style('berschrift2')) + p(r('Rain.'))
+  const play = 'ACT ONE\n\nSCENE 1. The garden.\n\nMara digs.\n\nScene 2\n\nRain.\n'
+  // The only main heading of the file is an act, not the title.
+  assert.deepEqual(await read(p(r('ACT ONE'), style('berschrift1')) + scene), {title:'', text:play})
+  assert.deepEqual(await read(p(r('Six'), style('Titel')) + p(r('ACT ONE', '<w:b/><w:u w:val="single"/>')) + scene), {title:'Six', text:play})
+  assert.equal((await read(p(r('PROLOGUE')) + p(r('Night.')))).text, 'PROLOGUE\n\nNight.\n')
+  // Other headings stay notes for the writer.
+  assert.equal((await read(p(r('Characters'), style('berschrift1')) + p(r('Mara')) + p(r('SCENE 1'), style('berschrift1')) + p(r('INT. HALL'), style('berschrift1')))).text,
+    '# Characters\n\nMara\n\nSCENE 1\n\nINT. HALL\n')
+  // A heading Wordhoard wouldn't see on its own gets the full stop that makes it one.
+  assert.equal((await read(p(r('ACT ONE'), style('berschrift1')) + p(r('SCENE 1, THE GARDEN'), style('berschrift2')) + p(r('Rain.')) + p(r('Scene 2 The kitchen'), style('berschrift2')))).text,
+    'ACT ONE\n\n.SCENE 1, THE GARDEN\n\nRain.\n\n.Scene 2 The kitchen\n')
+  // A heading ends the speech above it, even without an empty line.
+  const gap = p(''), typed = gap + gap + p(r('IVO')) + p(r('No.')) + gap
+  assert.equal((await read(p(r('MARA')) + p(r('Six.')) + p(r('SCENE 2'), style('berschrift2')) + p(r('Rain.')) + typed)).text, 'MARA\nSix.\n\nSCENE 2\nRain.\n\nIVO\nNo.\n')
+  // Inside a speech the words keep their italics. Below an act, SCENE 1 is a heading in bold.
+  const bold = '<w:b/>', italic = '<w:i/>'
+  assert.equal((await read(p(r('ACT ONE', bold)) + p(r('SCENE 1', bold)) + gap + p(r('MARA')) + p(r('Interlude', italic)) + typed)).text, 'ACT ONE\nSCENE 1\n\nMARA\n*Interlude*\n\nIVO\nNo.\n')
+  // A script can have the name Interlude.
+  assert.deepEqual(await read(p(r('Interlude'), style('Titel')) + p(r('INT. BAR - DAY'))), {title:'Interlude', text:'INT. BAR - DAY\n'})
+  assert.deepEqual(await read(p(r('Six'), style('Titel')) + p(r('ACT ONE'), style('Titel')) + p(r('Rain.'))), {title:'Six', text:'ACT ONE\n\nRain.\n'})
+})
+
 test('invisible hyphens inside words stay behind', async () => {
   const soft = 'An extra\u00adordinary har\u00adbour.', plain = 'An extraordinary harbour.'
   assert.equal((await open(soft, 'draft.txt')).read(false).text, plain)

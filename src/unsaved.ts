@@ -2,7 +2,8 @@ import type { Entry, Project } from './types.ts'
 import type { Recovery } from './store.ts'
 import { fullDate } from './journal.ts'
 import { markdown } from './markdown.ts'
-import { chapterName } from './scenes.ts'
+import { isWhole } from './articles.ts'
+import { chapterName, workOf } from './scenes.ts'
 import { saves } from './host.ts'
 import { btn, escape } from './ui.ts'
 
@@ -45,11 +46,11 @@ export function differences({project, entry, loose, changed, used}: Omit<Recover
   if (!project) return found
   const before = new Map(saved.project?.chapters.map(c => [c.id, c]))
   if (saved.project && project.title !== saved.project.title && lost('title'))
-    found.push({name: 'Manuscript title', unsaved: project.title, saved: saved.project.title})
+    found.push({name: workOf(project) === 'article' ? 'Article title' : 'Manuscript title', unsaved: project.title, saved: saved.project.title})
   for (const chapter of project.chapters) {
     const old = before.get(chapter.id), part = chapter.id
     if (used?.includes(part)) continue
-    const name = project.title + ' · ' + chapterName(project, chapter)
+    const name = isWhole(project) ? project.title : project.title + ' · ' + chapterName(project, chapter)
     if (old?.text !== chapter.text) {
       if (lost(part) && !kept(chapter.text, old?.text ?? ''))
         found.push({name, unsaved: chapter.text, saved: old?.text ?? '', part, missing: !old, adds: extended(chapter.text, old?.text ?? '')})

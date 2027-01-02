@@ -1,4 +1,5 @@
 import {number} from './journal.ts'
+import {isArticle} from './articles.ts'
 import {chapterName} from './scenes.ts'
 import type {CraftStats} from './craftstats.ts'
 import type {Project} from './types.ts'
@@ -109,5 +110,6 @@ export function craftReport(stats: CraftStats, project: Project, chapter: string
     return {...row,index,title:helpers.esc(current?chapterName(project,current):unit+' '+index),id:current?.id ?? '',
       text:current?.text.replace(/\r\n?/g,'\n') ?? ''}
   })
+  if (isArticle(project)) return echoes(rows,stats.worst,helpers)
   return (project.kind==='script'?'':pointOfView(rows,unit,helpers))+lines(rows,helpers,project.kind==='script')+echoes(rows,stats.worst,helpers)
 }

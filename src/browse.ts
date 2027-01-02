@@ -1,5 +1,6 @@
 import type { Entry, Entries, Project } from './types.ts'
 import { dailyCount, metGoal, shift, hasEntry, monthTitle, fullDate, plural, number } from './journal.ts'
+import { otherWords } from './places.ts'
 import { bodyText } from './prose.ts'
 import { escape as esc, icon, btn } from './ui.ts'
 
@@ -66,7 +67,7 @@ export function entryRows(days: Entry[], today: string) {
     // Chinese and Japanese have no spaces between words, so don't go back far.
     const excerpt = text.length > 155 ? text.slice(0, 156).replace(/\s+\S{0,30}$|.$/su, '') + '…' : text
     // The row is cut off at the end, so say first that there's more than the page.
-    const books = excerpt && e.projectWords ? plural(e.projectWords, 'word') + ' in manuscripts · ' : ''
+    const others = otherWords(e), books = excerpt && others ? plural(others, 'word') + ' in manuscripts · ' : ''
     return `<button class="row" data-action="date" data-day="${e.date}">
       ${icon(met ? 'circle-check' : 'notebook-text')}<span><strong>${esc(e.title || date)}</strong>
       <small>${e.title ? esc(date) + ' · ' : ''}${books}${esc(excerpt) || (e.projectWords ? 'Manuscript writing' : 'Revision day')}</small></span>

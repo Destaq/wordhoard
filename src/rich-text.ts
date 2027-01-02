@@ -1,4 +1,5 @@
 import { decodeProse, isSceneBreak, lexMarkdown, safeLink } from './markdown.ts'
+import { isNumbered, isStageHeading, numberWords } from './script.ts'
 import type { Token } from './vendor/marked.esm.ts'
 
 // Writing from another app on its way to Markdown. The Word, OpenDocument,
@@ -223,8 +224,7 @@ const flat = (runs: Run[]) => runs.map(run => ({...run, text:run.text.replace(/\
 const inline = (runs: Run[], mark = '') => line(splitLines(flat(runs))[0] ?? [], mark)
 
 // The names writers give their chapters when they don't use heading styles.
-const number = '(?:\\d{1,3}|[ivxlc]{1,7}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|' +
-  'sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)'
+const number = '(?:\\d{1,3}|[ivxlc]{1,7}|' + numberWords + ')'
 const chapterLine = new RegExp('^(?:(?:chapter|part) ' + number + '(?:\\s*[:.–—-]\\s*[^\\n]{1,80}|[.:]?)|prologue|epilogue|interlude)$', 'i')
 export const isChapterLine = (text: string) => chapterLine.test(text.trim().replace(/\s+/g, ' '))
 
@@ -434,23 +434,29 @@ export function toFountain(document: RichText): ImportedText {
   const gaps = blocks.filter(blank).length
   // Some scripts are typed with empty lines, others rely on their styles.
   const typed = gaps * 5 > blocks.length
-  let out = '', previous: Block | undefined, empty = false
+  let out = '', previous: Block | undefined, empty = true, staged = false
   const title: string[] = []
   for (const block of blocks) {
     if (blank(block)) { empty = true; continue }
-    if (block.kind === 'title' && !out) { title.push(plain(block.runs).trim()); continue }
-    const text = block.kind === 'break' ? '***' : block.kind === 'table'
-      ? (block.rows ?? []).map(row => row.map(cell => plain(noted(cell)).trim()).join(' ')).join('\n')
-      : splitLines(noted(block.runs)).map(runs => write(tidy(runs), false)).filter(Boolean).join('\n')
+    const whole = block.kind === 'table' ? '' : plain(noted(block.runs)).trim(), known = isStageHeading(whole)
+    const headed = block.kind === 'heading' && (known || isNumbered(whole))
+    if (block.kind === 'title' && !out && !(known && title.length)) { title.push(plain(block.runs).trim()); continue }
     const speech = (block.indent ?? 0) >= 700 && (previous?.indent ?? 0) >= 700
     const cue = !!previous && /^[^\p{Ll}]{1,40}(?:\(.*\))?$/u.test(plain(previous.runs).trim())
     const newCue = speech && (block.indent ?? 0) > (previous?.indent ?? 0) && /^[^\p{Ll}(]{1,40}(?:\(.*\))?$/u.test(plain(block.runs).trim())
-    const joined = typed ? !empty : speech && !newCue && (cue || (previous?.indent ?? 0) >= 700)
-    const heading = block.kind === 'heading' && !/^(?:INT|EXT|EST|I\/E)\b/i.test(text)
+    const joined = !headed && (typed ? !empty : speech && !newCue && (cue || (previous?.indent ?? 0) >= 700))
+    // Plays often have their headings in bold or underlined. Inside a speech
+    // such a line is just one of the lines.
+    const stage: boolean = headed || known && (!joined || staged)
+    const text = stage ? (known ? '' : '.') + whole : block.kind === 'break' ? '***' : block.kind === 'table'
+      ? (block.rows ?? []).map(row => row.map(cell => plain(noted(cell)).trim()).join(' ')).join('\n')
+      : splitLines(noted(block.runs)).map(runs => write(tidy(runs), false)).filter(Boolean).join('\n')
+    const heading = block.kind === 'heading' && !stage && !/^(?:INT|EXT|EST|I\/E)\b/i.test(text)
     out += (out ? joined ? '\n' : '\n\n' : '') + (heading ? '# ' : '') + text
     if (out.length > maxText) throw new RangeError('Too much text')
     previous = block
     empty = false
+    staged = stage && known
   }
   return {title:title.join(' ').replace(/\s+/g, ' ').trim(), text:out ? out + '\n' : ''}
 }

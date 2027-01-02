@@ -3,6 +3,7 @@ import { $, escape as esc, icon, popup, modal, read, remember } from './ui.ts'
 import { iso, dateOf, fullDate, hasEntry, shift } from './journal.ts'
 import { chapterName } from './scenes.ts'
 import { asTyped } from './glass.ts'
+import { isWhole } from './articles.ts'
 import { projectIcon } from './project-look.ts'
 import { straighten } from './quotes.ts'
 
@@ -35,7 +36,7 @@ export function destinations(entries: Entries, projects: Projects, today: string
   for (const project of projects.values()) {
     for (const chapter of project.chapters) {
       rows.push({project:project.id, chapter:chapter.id, label:chapterName(project, chapter),
-        context:project.title + (project.archived ? ' · Archived' : ''), icon:projectIcon(project), updated:project.updatedAt})
+        context:(isWhole(project) ? 'Article' : project.title) + (project.archived ? ' · Archived' : ''), icon:projectIcon(project), updated:project.updatedAt})
     }
   }
   const history = recent()

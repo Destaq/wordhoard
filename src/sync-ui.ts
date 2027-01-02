@@ -5,7 +5,8 @@ import { device, fromDevice, onDevice, readHost, saves, syncsWith, wording } fro
 import { fullDate, iso, number, plural } from './journal.ts'
 import { linesOf, type Note } from './merge.ts'
 import { nameOf, type DeviceKind, type Pair } from './records.ts'
-import { chapterName } from './scenes.ts'
+import { isArticle, isWhole } from './articles.ts'
+import { chapterName, textName } from './scenes.ts'
 import { entries, pairsOf, projects, syncAnswer, syncClose, syncRead } from './store.ts'
 import type { Choice } from './sync-work.ts'
 import { isRecord, type Chapter, type Entry, type Project } from './types.ts'
@@ -193,7 +194,7 @@ export function named(name: string, title = ''): string {
   }
   if (kind === 'chapter') {
     const found = chapterAt(key)
-    if (found) return found.project.kind === 'story' && found.project.chapters.length === 1 ? quoted(found.project.title) :
+    if (found) return isWhole(found.project) || found.project.kind === 'story' && found.project.chapters.length === 1 ? quoted(found.project.title) :
       `${quoted(chapterName(found.project, found.chapter))} in ${quoted(found.project.title)}`
     return title ? quoted(title) : 'a chapter'
   }
@@ -399,7 +400,7 @@ export function pageLine(s: SyncStatus, open: ReturnType<SyncPage['open']>, time
   for (const doc of docs) {
     const name = 'date' in doc ? nameOf.day(doc) : nameOf.chapter(doc), [pair] = pairsOf(name)
     if (pair) return { key: 'pair' + pair.a + pair.b, button: { action: 'sync-pair', label: 'Compare', data: { of: name, a: pair.a, b: pair.b } },
-      text: `A paragraph ${doc === chapter ? 'in this chapter' : 'date' in doc ? 'on this page' : `in ${quoted(chapterName(project!, doc))}`} was changed on two devices. Both versions are here.` }
+      text: `A paragraph ${doc === chapter ? `in this ${project && isArticle(project) ? textName(project) : 'chapter'}` : 'date' in doc ? 'on this page' : `in ${quoted(chapterName(project!, doc))}`} was changed on two devices. Both versions are here.` }
   }
   // A day of waiting, not counting the time without a connection.
   const since = Math.max(read('sync-waiting', 0), waiting ? s.lastSent ?? 0 : 0)

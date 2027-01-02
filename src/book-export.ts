@@ -1,5 +1,6 @@
 import type { Book } from './book-content.ts'
 import type { Manuscript } from './manuscript.ts'
+import { isWhole } from './articles.ts'
 import type { PageLayout, SizeName } from './pdf-pages.ts'
 import { ChapterExportError } from './references.ts'
 import { isRecord } from './types.ts'
@@ -37,14 +38,15 @@ function saved(author: string): Preferences {
   return {author:text('author') ?? author, size:text('size'), paper:text('paper'), large:get('large') === true, layout:get('layout')}
 }
 
+const bookChoice = () => `<button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
 export const bookChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('book')}Typeset book (.pdf)</button>
-  <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
+  ${bookChoice()}`
 export const scriptChoices = () => `<button type="button" id="export-pdf" class="menu-btn">${icon('clapperboard')}Screenplay (.pdf)</button>
-  <button type="button" id="export-epub" class="menu-btn">${icon('book-open')}E-book (.epub)</button>`
+  ${bookChoice()}`
 
 export function manuscriptSource(project: Manuscript & {id?: string}, title: string, author: string, contact: string[], only?: number): Source {
   // Snapshot the writing when the menu opens, as the Word export does.
-  const copy: Manuscript = {title:project.title, kind:project.kind, sceneBreak:project.sceneBreak, chapters:project.chapters.map(({title, text}) => ({title, text}))}
+  const copy: Manuscript = {title:project.title, kind:project.kind, icon:project.icon, sceneBreak:project.sceneBreak, chapters:project.chapters.map(({title, text}) => ({title, text}))}
   return {
     title, author, contact, script:project.kind === 'script', manuscript:{project:copy, only},
     id:project.id && (only === undefined ? project.id : project.id + '/' + only),
@@ -126,7 +128,7 @@ async function make(format: Format, source: Source, {author, size, large, layout
     return scriptPdf(script, {author, contact:source.contact, size:size === 'a4' ? 'a4' : 'letter', load, draw:canvasDraw()})
   }
   const book = await source.book()
-  if (format === 'epub') return {file:await (await import('./epub.ts')).bookEpub(book, {author, id:source.id})}
+  if (format === 'epub') return {file:await (await import('./epub.ts')).bookEpub(book, {author, id:source.id, article:!!source.manuscript && isWhole(source.manuscript.project)})}
   const [{bookPdf}, {canvasDraw}] = await Promise.all([import('./book-pdf.ts'), import('./pdf.ts')])
   return bookPdf(book, {author, size, large, layout, load, draw:canvasDraw(), progress})
 }
@@ -179,8 +181,14 @@ export function entryMenu({date, title = '', text}: JournalDay, day: string, sav
     </div>
     <p class="hint">Choose PDF to read, print or send the entry, or Word to edit it in another app. To import it into Wordhoard again, choose Markdown.</p>
     <p class="export-error" role="alert"></p>`)
-  const name = 'Journal ' + date, owner = dialogId
+  const name = 'Journal ' + date
   pagesPdf(name, async () => (await import('./book-content.ts')).readEntry(day, title, text, regions()), 'Markdown')
+  pagesDocx(name, word)
+  $('#export-md').onclick = () => { saveMarkdown(); modal.close() }
+}
+
+function pagesDocx(name: string, word: (paper: 'US Letter' | 'A4') => Uint8Array<ArrayBuffer>) {
+  const owner = dialogId
   $('#export-docx').onclick = async () => {
     try {
       const {paperFor} = await import('./pdf-pages.ts')
@@ -191,6 +199,21 @@ export function entryMenu({date, title = '', text}: JournalDay, day: string, sav
       if (owner === dialogId) $('.export-error', modal).textContent = 'Couldn’t create the Word document. Try Markdown instead.'
     }
   }
+}
+
+// An article goes on ordinary pages, like an entry.
+export function articleMenu(source: Source, saveMarkdown: () => void, word: (paper: 'US Letter' | 'A4') => Uint8Array<ArrayBuffer>) {
+  popup('Export', `<p class="export-title">${esc(source.title)}</p>
+    <div class="menu-list">
+      ${pdfChoice}
+      <button type="button" id="export-docx" class="menu-btn">${icon('file-text')}Word (.docx)</button>
+      ${bookChoice()}
+      <button type="button" id="export-md" class="menu-btn">${icon('download')}Markdown (.md)</button>
+    </div>
+    <p class="export-error" role="alert"></p>`)
+  pagesPdf(source.title, source.book, 'Markdown')
+  pagesDocx(source.title, word)
+  $('#export-epub').onclick = () => void bookForm('epub', source)
   $('#export-md').onclick = () => { saveMarkdown(); modal.close() }
 }
 

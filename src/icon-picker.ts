@@ -1,7 +1,7 @@
 import { asTyped } from './glass.ts'
 import { choices, combine, findIcons, meant, nearIcons, vocabulary } from './icon-search.ts'
 import { closeness } from './native.ts'
-import { knownIcon, standardIcon } from './project-look.ts'
+import { chosenIcon, standardIcon } from './project-look.ts'
 import type { Project } from './types.ts'
 import { $, escape as esc, icon, modal, popup } from './ui.ts'
 
@@ -10,7 +10,7 @@ const pause = 250
 const most = 30
 
 export function chooseIcon(project: Project) {
-  const current = project.icon !== undefined && knownIcon(project.icon) ? project.icon : '', standard = standardIcon(project)
+  const current = chosenIcon(project) ?? '', standard = standardIcon(project)
   const labels = new Map(choices.map(c => [c.name, c.label]))
   const tile = (name: string) => {
     const label = esc(name ? labels.get(name) : 'Standard')

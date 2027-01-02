@@ -339,8 +339,14 @@ export function manuscriptDocx(work: Manuscript, details: SubmissionDetails) {
   return prepareSubmission(work).docx(details)
 }
 
-// A journal entry is an ordinary document. It has none of the contact details,
-// headers and double spacing of a manuscript.
+/** The files of an article in one piece. */
+export function prepareArticle(project: Manuscript) {
+  const text = project.chapters[0]?.text ?? '', title = titleText(headingTitle(project.title), bookDefinitions([text])) || 'Untitled'
+  return {title, markdown:() => manuscript(project), docx:(paper: SubmissionDetails['paper']) => entryDocx({title, date:'', text}, paper)}
+}
+
+// A journal entry or an article is an ordinary document. It has none of the
+// contact details, headers and double spacing of a manuscript.
 export function entryDocx({date, ...own}: {title: string, date: string, text: string}, paper: SubmissionDetails['paper']) {
   const printed = printedQuotes({title:own.title, kind:'story', chapters:[{title:'', text:own.text}]})
   const title = printed.title, text = printed.chapters[0]?.text ?? ''
@@ -349,7 +355,7 @@ export function entryDocx({date, ...own}: {title: string, date: string, text: st
     prose(runs, `<w:pStyle w:val="Heading${level}"/>${keep}${after}`)
   const line = (p: Paragraph) => p.kind === 'body' ? prose(p.runs, after) : p.kind === 'heading' ? heading(p.runs, 2) :
     p.kind === 'break' ? centered('* * *', after) : bodyParagraph(p)
-  const body = [...(title ? [prose([{text:date}], keep)] : []), heading([{text:title || date, bold:true}], 1),
+  const body = [...(title && date ? [prose([{text:date}], keep)] : []), heading([{text:title || date, bold:true}], 1),
     ...(entry?.blocks ?? []).map(p => p.kind === 'table' ? table(p, width - 2 * inch) + paragraph('', '') : line(p)),
     ...(notes.length ? [heading([{text:namesFor(bookLanguage([text])).notes, bold:true}], 2)] : []), ...notes.map(line)]
   return zipDocx(title || date, '', styles('Times New Roman', 276), '', `<w:document xmlns:w="${w}" xmlns:r="${r}"><w:body>${body.join('')}

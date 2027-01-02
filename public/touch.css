@@ -339,7 +339,7 @@ main:is(.settings,:has(#document-find))~.earned-card{display:none}
  .book-row .row .meta{grid-area:auto/1/auto/-1;text-align:left}
 }
 /* A row of three choices, or one under the other in larger text. */
-.choose:not(.marks) label{flex-basis:calc((18.5rem - 100%)*999)}
+.choose:not(.marks,.four) label{flex-basis:calc((18.5rem - 100%)*999)}
 
 /* iPad on its side: the outline is a sidebar and the page moves over. */
 @media(min-width:66rem){

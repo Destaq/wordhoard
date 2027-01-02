@@ -5,10 +5,12 @@
 // name or a time, behaves as if there were no list.
 import { dateChoices, dateLinks, dateText, fold, startsWord, weekdayText } from './at-dates.ts'
 import type { Editor } from './editor.ts'
+import { isArticle } from './articles.ts'
 import { manuscriptLink } from './places.ts'
+import type { Project } from './types.ts'
 import { escape as esc } from './ui.ts'
 
-export interface Titled { id: string, title: string, archived: boolean, updatedAt: number }
+export interface Titled extends Partial<Pick<Project, 'kind' | 'icon'>> { id: string, title: string, archived: boolean, updatedAt: number }
 interface Row { label: string, detail: string, text: string, sure?: boolean }
 interface Sources { today: () => string, manuscripts: () => Iterable<Titled> }
 
@@ -25,10 +27,10 @@ export function atRows(typed: string, today: string, manuscripts: Iterable<Title
     return {label:name ?? words, detail:name ? words : weekdayText(day), text:'@' + words, sure:!whole && (exact || several || letters && !!name)}
   }).filter(row => row.text !== '@' + typed)
   if (/^\s/.test(typed)) return rows
-  const titles = [...manuscripts].flatMap(({id, title, archived, updatedAt}) => {
+  const titles = [...manuscripts].flatMap(({id, title, archived, updatedAt, kind, icon}) => {
     const text = manuscriptLink(title, id), name = fold(title).trim().replace(/\s+/g, ' ')
     if (!text || (q ? !(' ' + name).includes(' ' + q) : archived)) return []
-    return [{label:title.trim(), detail:archived ? 'Archived' : 'Manuscript', text, exact:name === q, archived, updatedAt, first:name.startsWith(q)}]
+    return [{label:title.trim(), detail:archived ? 'Archived' : kind && isArticle({kind, icon}) ? 'Article' : 'Manuscript', text, exact:name === q, archived, updatedAt, first:name.startsWith(q)}]
   }).sort((a, b) => Number(b.exact) - Number(a.exact) || Number(a.archived) - Number(b.archived) || Number(b.first) - Number(a.first) || b.updatedAt - a.updatedAt).slice(0, q ? 6 : 4)
   // Two with one title are told apart by when they were last changed.
   const twin = (label: string) => titles.filter(row => row.label === label).length > 1

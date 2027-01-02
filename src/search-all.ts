@@ -2,7 +2,8 @@ import { findMatches, type FindOptions, type Match } from './find-text.ts'
 import { host } from './host.ts'
 import { fullDate, hasEntry, number, plural } from './journal.ts'
 import { bookDefinitions, type Definitions } from './references.ts'
-import { chapterName, scenes, type Scene } from './scenes.ts'
+import { isArticle } from './articles.ts'
+import { chapterName, scenes, workOf, type Scene } from './scenes.ts'
 import { asTyped } from './glass.ts'
 import { searchText } from './search-text.ts'
 import { appleKeyboard, shortcutModifier } from './shortcuts.ts'
@@ -51,7 +52,7 @@ export function searcher(scope: string, project?: Project) {
     add(passage: Passage, query: string, options: FindOptions, hits: Hit[], groups: Group[]) {
       const item = read(passage), matches = findMatches(item.view, query, options)
       if (!matches.length) return
-      const list = project ? item.scenes ??= scenes(passage.text, definitions, project.kind === 'script') : []
+      const list = project ? item.scenes ??= scenes(passage.text, definitions, project.kind === 'script', isArticle(project) ? 'Section' : 'Scene') : []
       let at = -1, group: Group | undefined
       for (const match of matches) {
         let scene = Math.max(0, at)
@@ -101,7 +102,7 @@ export function openSearch({entries, project, find, open, replace}: Library) {
   places.set(scope, place)
   if (find?.query && (find.query !== place.query || !!find.caseSensitive !== !!place.caseSensitive || !!find.wholeWord !== !!place.wholeWord))
     Object.assign(place, {caseSensitive:false, wholeWord:false}, find, {id:'', start:0, scroll:0, limit:60})
-  const what = book ? 'manuscript' : 'journal', keys = appleKeyboard() ? '⌘' : 'Ctrl'
+  const what = book ? workOf(book) : 'journal', keys = appleKeyboard() ? '⌘' : 'Ctrl'
   popup('Search ' + what, `<div id="search-all" role="search">
     <input id="all-query" autofocus role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="all-results"
       aria-label="Search ${escape(book?.title ?? 'your journal')}" placeholder="Search ${escape(book?.title ?? 'your journal')}"
@@ -205,7 +206,7 @@ export function openSearch({entries, project, find, open, replace}: Library) {
       } else if (!returning && drawn < Math.min(place.limit, hits.length) || finished && !hits.length) draw()
       if (finished) returning = false
       status.textContent = !finished ? 'Searching…' : !hits.length ? 'No matches' :
-        matched(hits.length) + ' in ' + plural(groups.length, book ? 'scene' : 'day')
+        matched(hits.length) + ' in ' + plural(groups.length, book ? isArticle(book) ? 'section' : 'scene' : 'day')
       if (!finished) timer = window.setTimeout(step)
     }
     step()

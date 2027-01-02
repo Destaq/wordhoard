@@ -8,7 +8,8 @@ import {
 } from './journal.ts'
 import { focusControl } from './host.ts'
 import { loading as loadingScreen } from './loading.ts'
-import { chapterTitle, formatNames, unitOf, unitTitle } from './scenes.ts'
+import { isArticle, isWhole, readingMinutes } from './articles.ts'
+import { chapterTitle, formatName, textName, unitOf, unitTitle, workOf } from './scenes.ts'
 import { bodyText } from './prose.ts'
 import type {EchoSelection} from './editor.ts'
 import { chapterProse, type ChapterProse } from './scenes.ts'
@@ -794,7 +795,7 @@ function overview(state: InsightsState) {
   if (!sources.length) return empty('Write or import an entry or manuscript to see your stats here. '+action('write','Write today'))+history
   const works=sources.map(({source,project,parts})=>{
     const days=summaries.get(source)?.journalDays
-    const label=project ? formatNames[project.kind]+' · '+plural(parts.length,unitOf(project))+
+    const label=project ? formatName(project)+(isWhole(project)?'':' · '+plural(parts.length,unitOf(project)))+
       (project.archived?' · Archived':'') : days===undefined?'':plural(days,'day')
     return `<button type="button" class="ins-work" data-ins-source="${esc(source)}">
       <span class="ins-title"><strong>${project?esc(project.title):'Journal'}</strong><span>${label}</span></span>
@@ -867,7 +868,7 @@ export function takeaway(a: ProseAnalysis, {unit,project}: Pick<AnalysisRequest,
       const label=project.chapters[index]?.title ? `${unit} ${index+1}, “${link}”,` : link
       const {quoted,total}=leader
       const sample=total===1?'Its only word is':`${number(quoted)} of its ${plural(total,'word')} ${quoted===1?'is':'are'}`
-      return `${label} ${tied?'ties for':'has'} the highest share of dialogue. ${sample} ${a.script?'spoken':'in quotes'} (${pct(quoted,total)}), compared with ${pct(a.quoted,a.total)} across the manuscript.`
+      return `${label} ${tied?'ties for':'has'} the highest share of dialogue. ${sample} ${a.script?'spoken':'in quotes'} (${pct(quoted,total)}), compared with ${pct(a.quoted,a.total)} across the ${workOf(project)}.`
     }
   }
   const [first,n]=a.openers[0] ?? ['',0]
@@ -982,7 +983,7 @@ function speechDetails({tags,quoted,total}: ProseAnalysis) {
 function styleFlags(flags: ProseStats['flags']) {
   const groups: [keyof typeof flags, string, string][]=[
     ['adverbs','Adverbs in -ly','Words ending in -ly, excluding common exceptions like “only” and “family”.'],
-    ['filters','Filter words','Verbs like “saw” and “thought” that tell us what a character notices or thinks.'],
+    ['filters','Filter words','Verbs like “saw” and “thought” that tell us what someone notices or thinks.'],
     ['hedges','Hedges and intensifiers','Words like “almost” or “very” that soften or strengthen a statement.'],
     ['passive','Possible passives','A form of “be” followed by a past participle. This also catches some descriptions.']
   ]
@@ -1028,7 +1029,8 @@ function orientation({time,tense}: ProseAnalysis) {
 const briefEntry=50
 function report(a: ProseAnalysis, {source,parts,project,unit,chapter}: AnalysisRequest, today=iso(), panel=fold) {
   if (!a.total || !a.readability) return empty('There’s no text to analyze here yet.')
-  const entry=source==='day'
+  // What belongs to fiction is left out of an article.
+  const entry=source==='day', article=!!project && isArticle(project)
   if (entry && a.total<briefEntry) return note(plural(a.total,'word')+', '+number(a.unique)+' distinct. Entries of '+briefEntry+' words or more also show sentence rhythm, tone and word choice.')
   const multiple=project!==undefined && !chapter && a.sections.length>1
   const current=chapter ? project?.chapters.find(c=>c.id===chapter) : project?.chapters.length===1 ? project.chapters[0] : undefined
@@ -1043,7 +1045,7 @@ function report(a: ProseAnalysis, {source,parts,project,unit,chapter}: AnalysisR
       <section><h3>Frequent words</h3>${note('Excludes common English words')}${a.top.length?terms(a.top):empty('No matches yet.')}</section>
       <section><h3>Repeated phrases</h3>${note('Three consecutive words in a sentence')}${a.repeated.length?terms(a.repeated):empty('No repeated phrases in this selection.')}</section>
     </div>`)
-  const voice=fold('Senses and point of view', 'Sensory language and pronouns',`
+  const voice=fold(article?'Senses and pronouns':'Senses and point of view', 'Sensory language and pronouns',`
     <div class="ins-cols">
       <section><h3>The five senses</h3>${note('A word can count toward more than one sense.')}${distribution(a.sensory,'',a.examples)}</section>
       <section><h3>Pronoun families</h3>${note('Includes possessives and contractions.')}${distribution(a.voice)}</section>
@@ -1051,17 +1053,17 @@ function report(a: ProseAnalysis, {source,parts,project,unit,chapter}: AnalysisR
     ${note('Wordhoard checks words against English word lists. Context doesn’t affect these counts.')}`)
   return metrics([
     ['Words', number(a.total)], ['Distinct words',number(a.unique)], [a.script?'Dialogue':'In quotes',pct(a.quoted,a.total)],
-    ['Reading time','≈ '+number(Math.ceil(a.total/220))+' min']
-  ])+(current?note(plural(writtenToday(current,today),'word')+' written in this '+unit.toLowerCase()+' today.'):'')+
+    ['Reading time','≈ '+number(article?readingMinutes(a.total):Math.ceil(a.total/220))+' min']
+  ])+(current?note(plural(writtenToday(current,today),'word')+' written in this '+(project?textName(project):unit.toLowerCase())+' today.'):'')+
     (insight?`<p class="ins-insight">${insight}</p>`:'')+
     (showTone?toneChart(a,project,unit):cadence(a.rhythm))+
-    (project && !chapter && a.craft?densityChart(a.craft.density,project,unit,{esc,note}):'')+
+    (project && !article && !chapter && a.craft?densityChart(a.craft.density,project,unit,{esc,note}):'')+
     (multiple?chapters(a.sections,project,unit,today,panel):'')+
     (project && a.craft?craftReport(a.craft,project,chapter,unit,{fold:panel,esc,note,decimal}):'')+
     (entry && a.craft?entryEchoes(a.craft,parts[0] ?? '',{fold:panel,esc,note,decimal}):'')+
-    (entry && !a.cast.length?'':castList(a,project,unit,i=>project?chapterLink(project,i,unit):'',{fold:panel,esc,note}))+emotions(a)+rhythmDetails(a,showTone)+
-    (a.script || entry && !a.quoted?'':speechDetails(a))+styleFlags(a.flags)+(entry && a.total<100?'':reading(a.readability))+diction+voice+orientation(a)+excerpts+
-    note((a.script?'Dialogue leaves out names and directions.':'Wordhoard estimates dialogue by counting words in quotes.')+' Reading time assumes 220 words per minute.')
+    (article || entry && !a.cast.length?'':castList(a,project,unit,i=>project?chapterLink(project,i,unit):'',{fold:panel,esc,note}))+emotions(a)+rhythmDetails(a,showTone)+
+    (a.script || (entry || article) && !a.quoted?'':speechDetails(a))+styleFlags(a.flags)+(entry && a.total<100?'':reading(a.readability))+diction+voice+orientation(a)+excerpts+
+    note((a.script?'Dialogue leaves out names and directions.':'Wordhoard estimates dialogue by counting words in quotes.')+` Reading time assumes ${article?230:220} words per minute.`)
 }
 
 const foldTitle=(details: Element)=>details.querySelector('summary strong')?.textContent ?? ''
@@ -1079,7 +1081,7 @@ function fillReport(target: HTMLElement, analysis: ProseAnalysis, request: Analy
       fill()
     } else details?.addEventListener('toggle',fill,{once:true})
   }
-  if (analysis.craft && request.project && !request.chapter)
+  if (analysis.craft && request.project && !isArticle(request.project) && !request.chapter)
     bindDensity(target,analysis.craft.density,request.unit,request.project.kind)
 }
 
@@ -1245,7 +1247,7 @@ export function renderInsights(root: HTMLElement, {entries,projects,today,day,pr
       if (!chapter || !echo || !length || !snapshot || !current || current.length!==snapshot.length ||
           snapshot.some((c,i)=>c.id!==current[i]?.id || c.text!==current[i]?.text)) {
         button.disabled=true
-        button.insertAdjacentHTML('afterend','<span role="alert">The manuscript changed. Reopen Craft to refresh this echo.</span>')
+        button.insertAdjacentHTML('afterend',`<span role="alert">The ${state.request?.project?workOf(state.request.project):'manuscript'} changed. Reopen Craft to refresh this echo.</span>`)
         return
       }
       const start=Number(offset)

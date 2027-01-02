@@ -346,6 +346,15 @@ export async function bookPdf(book: Book, options: PdfOptions) {
     }
   }
 
+  // The notes of an article, a single entry or a month follow it on the same page.
+  function notesBelow(flow: Flow) {
+    if (!book.notes.length) return
+    const notes = new Flow(setter, size * .92, measure, rtl)
+    addNotes(notes)
+    flow.blocks([{kind:'heading', level:2, spans:[{text:names.notes}]}])
+    for (const row of notes.rows) flow.rows.push(row)
+  }
+
   const outline: {title: string, target: string}[] = []
   const named = book.chapters.filter(c => plain(c.title))
   const listed = (book.kind === 'book' || book.kind === 'journal') && named.length > 1 &&
@@ -372,7 +381,7 @@ export async function bookPdf(book: Book, options: PdfOptions) {
   const number = (index: number) => String(index - front + 1)
   if (book.kind === 'story') {
     const flow = new Flow(setter, size, measure, rtl)
-    open(flow, book.cover, 'chapter0', '', author, .16)
+    open(flow, book.cover, 'chapter0', '', author, options.plain ? 0 : .16)
     let begun = false, separated = false
     for (const chapter of book.chapters) {
       if (!chapter.blocks.length) continue
@@ -385,6 +394,7 @@ export async function bookPdf(book: Book, options: PdfOptions) {
       await pause()
     }
     trim(flow)
+    if (options.plain) notesBelow(flow)
     place(flow, true, [author || book.title, book.title], number)
     outline.push({title:book.title, target:'chapter0'})
   } else for (const [i, chapter] of book.chapters.entries()) {
@@ -395,13 +405,7 @@ export async function bookPdf(book: Book, options: PdfOptions) {
     open(flow, title, target, match ? match[1]! : above, story ? author : '', options.plain ? 0 : story ? .16 : .2)
     flow.blocks(chapter.blocks, 0, 0, {opening:book.kind !== 'journal' && !rtl})
     trim(flow)
-    // The notes of a single entry or month follow it on the same page.
-    if (options.plain && book.notes.length && book.chapters.length === 1) {
-      const notes = new Flow(setter, size * .92, measure, rtl)
-      addNotes(notes)
-      flow.blocks([{kind:'heading', level:2, spans:[{text:names.notes}]}])
-      for (const row of notes.rows) flow.rows.push(row)
-    }
+    if (options.plain && book.chapters.length === 1) notesBelow(flow)
     place(flow, true, options.plain ? Array(2).fill(book.source ? book.title : name) as [string, string] : book.kind === 'excerpt' ? [author || book.source || name, name] : [book.title, name || book.title], number)
     outline.push({title:name || book.title, target})
     options.progress?.((i + 1) / total)

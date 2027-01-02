@@ -1,5 +1,7 @@
 import {badgeCredit,chapterCredit,manuscriptGrowth,credit,dateOf,iso,shift,vocabularyWords,countWords} from './journal.ts';
+import {isArticle} from './articles.ts';
 import {draftDays} from './drafts.ts';
+import {movedTo} from './places.ts';
 import {bookDefinitions,type Definitions} from './references.ts';
 import type {DayDraft,Entry,Project,WordSet} from './types.ts';
 
@@ -46,8 +48,10 @@ interface BookDay {chapters:Map<string,ChapterDay>, words?:number}
 export function manuscriptHistory(books:Project[],drafts:DayDraft[],today:string,measure:Measure,closedToday=false){
   const openDate=closedToday?undefined:today;
   const dates=new Map<string,Map<string,BookDay>>();
-  const stories=new Set<string>();
+  const stories=new Set<string>(), articles=new Set<string>();
   const latest=new Map<string,string>();
+  // Chapters by the days their words were written on.
+  const origin=new Map<string,Map<Page,{id:string,refs:Definitions}>>();
   function bookOn(date:string,id:string){
     let day=dates.get(date);
     if(!day)dates.set(date,day=new Map());
@@ -82,6 +86,7 @@ export function manuscriptHistory(books:Project[],drafts:DayDraft[],today:string
   }
   const manuscripts=books.map(p=>{
     if(p.kind==='story')stories.add(p.id);
+    if(isArticle(p))articles.add(p.id);
     const refs=bookDefinitions(p.chapters);
     if(p.credit && p.credit.date<=today){
       const book=bookOn(p.credit.date,p.id);
@@ -98,6 +103,12 @@ export function manuscriptHistory(books:Project[],drafts:DayDraft[],today:string
       const tracked=c.written || p.chapters.length===1 && (p.written || p.credit?.words || p.credit?.entered);
       const origins=Array.isArray(c.origins)?c.origins:undefined;
       size+=measure({text:c.text},refs).size;
+      const page={text:c.text,ids:c.ids,origins};
+      for(const [,,,date] of c.ids && origins || [])if(date){
+        let written=origin.get(date);
+        if(!written)origin.set(date,written=new Map());
+        written.set(page,{id:p.id,refs});
+      }
       const last=latest.get(p.id+'/'+c.id);
       if(last && (!c.credit || last>c.credit.date))continue;
       const date=c.credit?.date??p.credit?.date??iso(new Date(p.updatedAt));
@@ -140,12 +151,18 @@ export function manuscriptHistory(books:Project[],drafts:DayDraft[],today:string
     function additions(text:TextStats){
       for(const word of text.vocabulary)if(!seen.has(word))introduced.add(word);
     }
-    const budget=Math.min(count,entry?manuscriptGrowth(entry):0);
     additions(page);
+    const left=entry && movedTo(entry.text);
     // Only main's undivided legacy share needs the manuscript totals in
     // drafts. Modern entries name the accepted manuscripts directly.
     const modern=entry?.origins && entry.manuscripts?.legacy===undefined;
     const writing=new Map(modern?Object.entries(entry.manuscripts??{}):[]);
+    // A page can be moved after its day. Devices that hear of it by sync count
+    // its words in the manuscript, which has no draft from that day.
+    const late=modern && left && ![...dates.get(date)?.get(left)?.chapters.values()??[]].some(c=>c.words)?writing.get(left)??0:0;
+    if(left && late)writing.delete(left);
+    const budget=Math.min(count,entry?Math.max(0,manuscriptGrowth(entry)-late):0);
+    const measured=new Set<string>();
     let hummingbird=0,salmon=0;
     for(const [id,book] of dates.get(date)??[]){
       const limit=modern?writing.get(id)??0:undefined;
@@ -157,15 +174,28 @@ export function manuscriptHistory(books:Project[],drafts:DayDraft[],today:string
         chapterTotal+=chapter.words??0;
         if(!chapter.kind && previous && shift(previous,30)<=date)
           salmon=Math.max(salmon,Math.min(limit??budget,chapter.activity??chapter.words??0));
-        if(limit!==0 && chapter.words)additions(measure(chapter,chapter.liveRefs??refs,date,entry?.survivors));
+        if(limit!==0 && chapter.words){
+          measured.add(id);
+          additions(measure(chapter,chapter.liveRefs??refs,date,entry?.survivors));
+        }
       }
       const amount=book.words??chapterTotal;
       if(!modern && amount)writing.set(id,amount);
     }
+    // A page turned into an article takes the words of its day along. They
+    // were new that day, and they were written on the page.
+    const typed=new Set(page.vocabulary);
+    for(const [chapter,{id,refs}] of entry && origin.get(date)||[]){
+      const own=id===left && articles.has(id);
+      if(!own && (!entry?.survivors || measured.has(id)))continue;
+      const text=measure(chapter,refs,date,entry?.survivors);
+      if(!measured.has(id))additions(text);
+      if(own)for(const word of text.vocabulary)typed.add(word);
+    }
     for(const amount of writing.values())if(amount>=100)hummingbird++;
     for(const word of introduced)seen.add(word);
     const fresh=introduced.size;
-    return {fresh,budget,salmon:Math.min(salmon,budget),
+    return {fresh,budget,typed,salmon:Math.min(salmon,budget),
       hummingbird:Math.min(hummingbird,Math.floor(budget/100)),weaverbird:storyWeeks(date,writing,budget,weekStart)};
   }
   return {dates,manuscripts,day};

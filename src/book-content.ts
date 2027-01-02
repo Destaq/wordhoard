@@ -1,3 +1,4 @@
+import { isWhole } from './articles.ts'
 import { bookLanguage, typeset } from './language.ts'
 import { printedQuotes } from './own-quotes.ts'
 import { chapterName, chapterTexts, type Manuscript } from './manuscript.ts'
@@ -176,8 +177,8 @@ export function readBook(manuscript: Manuscript, only?: number, locale?: string)
   const bodies = project.chapters.map(c => c.text), language = bookLanguage(bodies, locale)
   const cover = '# ' + headingTitle(project.title), chapter = only === undefined ? undefined : project.chapters[only]
   if (only !== undefined && !chapter) throw Error('This chapter is missing.')
-  const excerpt = !!chapter && (project.kind === 'book' || bodies.length > 1)
-  const kind = excerpt ? 'excerpt' : project.kind === 'book' && !chapter ? 'book' : 'story'
+  const whole = isWhole(project), excerpt = !whole && !!chapter && (project.kind === 'book' || bodies.length > 1)
+  const kind = excerpt ? 'excerpt' : project.kind === 'book' && !whole && !chapter ? 'book' : 'story'
   const texts = kind === 'story' ? bodies : chapterTexts(project, true)
   const rendered = renderChapters([cover, ...(only === undefined ? texts : [chapterMarkdown(texts, only, cover)])], project)
   const front = element(rendered.bodies[0] ?? '').querySelector('h1')

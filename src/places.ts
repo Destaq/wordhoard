@@ -8,6 +8,7 @@
 // never becomes the href of a page or a book, and copies for other apps leave
 // it out.
 import { dateLinks } from './at-dates.ts'
+import type { Entry } from './types.ts'
 
 export type Place = {day: string} | {manuscript: string}
 const scheme = 'wordhoard:manuscript/'
@@ -21,8 +22,19 @@ export function manuscriptLink(title: string, id: string) {
   return '[' + plain + '](' + scheme + id + ')'
 }
 // The words without the address, for text that leaves the app.
-const link = /\[((?:\\[^\n]|\[[^[\]\n]*\]|[^[\]\\])*)\]\(wordhoard:manuscript\/[\w-]{1,64}\)/g
+const link = /\[((?:\\[^\n]|\[[^[\]\n]*\]|[^[\]\\])*)\]\(wordhoard:manuscript\/([\w-]{1,64})\)/g
 export const withoutPlaces = (text: string) => text.includes('](' + scheme) ? text.replace(link, '$1') : text
+const alone = RegExp('^' + link.source + '$')
+/** The manuscript a page was moved to, if the link to it is all that is left there. */
+export const movedTo = (text: string) => alone.exec(text.trim())?.[2]
+/**
+ * A day's words from other manuscripts. After a sync, the words of a page that
+ * was moved count as words of the manuscript they went to.
+ */
+export function otherWords({text, projectWords, manuscripts}: Pick<Entry, 'text' | 'projectWords' | 'manuscripts'>) {
+  const id = movedTo(text)
+  return Math.max(0, projectWords - (id ? manuscripts?.[id] ?? 0 : 0))
+}
 // How long a link is that has no word of its title left.
 export const emptied = (text: string) => /^\[\]\(wordhoard:manuscript\/[\w-]{1,64}\)/.exec(text)?.[0].length
 

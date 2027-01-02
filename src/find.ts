@@ -1,4 +1,5 @@
-import { unitOf } from './scenes.ts'
+import { isWhole } from './articles.ts'
+import { unitOf, workOf } from './scenes.ts'
 import type { Editor } from './editor.ts'
 import type { Chapter, Project } from './types.ts'
 import { $, escape, icon, modal, popup, tell } from './ui.ts'
@@ -25,7 +26,7 @@ type Reveal = (start?: number, end?: number, draft?: ReaderDraft) => void
 
 export function previewReplacement(project: Project, actions: Actions, query: string, replacement: string, options: FindOptions) {
   const changes = manuscriptChanges(project, query, replacement, options)
-  if (!changes.length) return popup('Replace in manuscript', '<p>No changes in this manuscript.</p>')
+  if (!changes.length) return popup('Replace in ' + workOf(project), `<p>No changes in this ${workOf(project)}.</p>`)
   preview(actions, changes, project, replacement)
 }
 
@@ -34,8 +35,8 @@ function preview(actions: Actions, changes: ChapterChanges[], project: Project, 
   const drafts = project.chapters.map(({id, text}) => ({id, text}))
   const size = 50
   let start = 0
-  popup('Replace in manuscript', `
-    <p>${plural(count, 'change')} in ${plural(changes.length, unitOf(project))} of “${escape(project.title)}”. You can undo this in Version history.</p>
+  popup('Replace in ' + workOf(project), `
+    <p>${plural(count, 'change')} in ${isWhole(project) ? '' : plural(changes.length, unitOf(project)) + ' of '}“${escape(project.title)}”. You can undo this in Version history.</p>
     <div class="actions" ${count <= size ? 'hidden' : ''}>
       <button type="button" class="btn" id="changes-prev">Previous</button>
       <span id="changes-count" role="status"></span>
@@ -74,7 +75,7 @@ function preview(actions: Actions, changes: ChapterChanges[], project: Project, 
   function current() {
     if (!modal.open || !list.isConnected) return false
     if (project.chapters.length !== drafts.length || project.chapters.some((c, i) => c.id !== drafts[i]?.id || c.text !== drafts[i]?.text)) {
-      $('#change-status').textContent = 'The manuscript changed. Close this preview and open a new one.'
+      $('#change-status').textContent = `The ${workOf(project)} changed. Close this preview and open a new one.`
       return false
     }
     return true
@@ -124,7 +125,7 @@ export function findEdge() {
 function show(source: string, reveal: Reveal, replacing: boolean, writer?: Writer, drafts?: () => ReaderDraft[]) {
   // A word can still be in another scene of the same page.
   const none = writer?.project && writer.project.chapters.length > 1 ? 'None in this ' + unitOf(writer.project) : 'No matches'
-  const editor = writer?.editor, whole = writer?.project ? 'manuscript' : 'journal'
+  const editor = writer?.editor, whole = writer?.project ? workOf(writer.project) : 'journal'
   leaveWriting()
   const bar = document.createElement('section')
   bar.id = 'document-find'
@@ -150,7 +151,7 @@ function show(source: string, reveal: Reveal, replacing: boolean, writer?: Write
       <input id="find-with" aria-label="Replace with" placeholder="Replace with" autocomplete="off" spellcheck="false"${asTyped}>
       <button type="button" class="btn" id="replace-one">Replace</button>
       <button type="button" class="btn" id="replace-all">Replace all</button>
-      <button type="button" class="text-btn" id="replace-book" ${writer?.project ? '' : 'hidden'}>Preview in manuscript…</button>
+      <button type="button" class="text-btn" id="replace-book" ${writer?.project ? '' : 'hidden'}>Preview in ${whole}…</button>
     </div>`
   const target = editor ?? $('#main > .prose')
   target.before(bar)

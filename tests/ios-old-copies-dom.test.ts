@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {files, installHost, written} from './ios-host.ts'
-import {blankEntry, iso, recordEdit, recordManuscriptEdit, shift} from '../src/journal.ts'
+import {lookOf} from '../src/articles.ts'
+import {blankEntry, iso, movePage, recordEdit, recordManuscriptEdit, shift} from '../src/journal.ts'
+import {manuscriptLink} from '../src/places.ts'
 import type {Project} from '../src/types.ts'
 import {click, editor, get, openApp, tick} from './app-dom.ts'
 
@@ -32,10 +34,18 @@ test('the copy written last wins, whatever the clock said', async t => {
   window.localStorage.setItem('ink:draft-saved', JSON.stringify({entry:draft.page, project:draft.book, editedChapter:ids[0], changed:[ids[0]], copy:2, when:now}))
   Object.assign(book, {revision:7})
   book.chapters[0]!.text = 'Base. One. Two. Three.'
+  // Today's page was open in another window when it became an article.
+  const left = {...blankEntry(today), revision:1}, article: Project = {...structuredClone(book), id:crypto.randomUUID(), title:'Rain', ...lookOf('article'), chapters:[{id:crypto.randomUUID(), title:'', text:''}]}
+  recordEdit(left, 'Rain came in and stayed.', now - 6e5, 0, 'insertText')
+  const open = structuredClone(left)
+  recordEdit(open, open.text + ' All week.', now - 3e5, 0, 'insertText')
+  window.localStorage.setItem('ink:draft-moved', JSON.stringify({entry:open, project:null, editedChapter:null, copy:6, when:now}))
+  movePage(left, article, manuscriptLink('Rain', article.id) ?? '')
+  left.revision = 2
   // Half of a file, as a failing disk could leave it.
   files.set('', {when:0, json:'{"key":"draft-x","json":"{\\"entry\\":{\\"text\\":\\"The last wo'})
   window.localStorage.setItem('ink:opened', JSON.stringify(today))
-  const {days, books} = await openApp(t, [page(today, 'Rain.', 1), page(clock, 'Base. Saved.', 2), page(older, 'Base.', 1), page(more, '', 5)], [book])
+  const {days, books} = await openApp(t, [left, page(clock, 'Base. Saved.', 2), page(older, 'Base.', 1), page(more, '', 5)], [book, article])
 
   await t.test('newer words are offered, not deleted with an older copy', async () => {
     assert.ok(files.has('draft-silent'))
@@ -51,6 +61,14 @@ test('the copy written last wins, whatever the clock said', async t => {
     await tick(8)
     assert.equal(days.get(clock)?.text, 'Base. Saved. New words.')
     assert.deepEqual([...files.keys()], [''])
+  })
+  await t.test('words that are in an article by now aren’t charted twice', async () => {
+    await click('[data-action=show-drafts]')
+    await click('[data-action=use-draft][data-key="ink:draft-moved"]')
+    await tick(8)
+    const day = days.get(today)
+    assert.equal(day?.text, 'Rain came in and stayed. All week.')
+    assert.equal(day.timeline.at(-1)?.[1], 7)
   })
   await t.test('words that were saved since are not called unsaved', () => {
     assert.equal(document.querySelector('#unsaved'), null)
@@ -89,7 +107,7 @@ test('the copy written last wins, whatever the clock said', async t => {
     release()
     await tick(4)
     const after = latest()
-    assert.equal(after?.entry.text, 'Rain. Wind. Hail.')
+    assert.equal(after?.entry.text, 'Rain came in and stayed. All week. Wind. Hail.')
     assert.equal(after?.entry.revision, days.get(today)?.revision)
     assert.ok(after && after.copy > before.copy)
     void saving

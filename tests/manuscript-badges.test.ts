@@ -185,3 +185,19 @@ test('Weaverbird rejects repeated stories, books, gaps and weeks split across tw
     assert.equal(badge(61,days,[...first,...last]).earned,false)
   }
 })
+
+test('an article’s words count, but it is never a short story or a book with chapters',()=>{
+  const day=date(0), text=Array.from({length:1200},(_,i)=>'word'+i%400).join(' ')
+  const written=(id:string,icon?:string,kind:'book'|'story'='book',parts=1):Project=>({id,title:id,kind,...(icon && {icon}),archived:false,revision:1,updatedAt:0,written:1200*parts,
+    chapters:Array.from({length:parts},(_,i)=>({id:'c'+i,title:'',text,origins:uniform(text,'typed',day),written:1200}))})
+  const value=(books:Project[])=>{
+    const {badges}=badgeStats([{...blankEntry(day),projectWords:1200*books.length}],books,day,[])
+    return Object.fromEntries(['anthology','storyteller','swan','cartographer','small-library'].map(key=>[key,badges.find(b=>b.key===key)?.value]))
+  }
+  const five=Array.from('abcde')
+  const stories=value(five.map(id=>written(id,undefined,'story'))), articles=value(five.map(id=>written(id,'article-feather')))
+  assert.deepEqual([stories.anthology,stories.storyteller],[5,1200])
+  assert.deepEqual(articles,{anthology:0,storyteller:0,swan:0,cartographer:0,'small-library':stories['small-library']})
+  assert.equal(value([written('a',undefined,'book',12)]).swan,12)
+  assert.equal(value([written('a','article','book',12)]).swan,0)
+})

@@ -99,7 +99,7 @@ Click anywhere and write. The outline takes you to any chapter or scene. To star
 
 Say you rewrote a chapter last week and now you miss the old one. Open the calendar, find the last day you worked on it before that, and there it is, the way you left it. Wordhoard keeps those copies for good.
 
-You can bring in the draft you already have in Word. If it’s a Google Doc, download it as Microsoft Word first. Wordhoard is also for short stories, and for film and stage scripts, which it lays out as you type.
+You can bring in the draft you already have in Word. If it’s a Google Doc, download it as Microsoft Word first. Wordhoard is also for short stories and articles, and for film and stage scripts, which it lays out as you type.
 
 ## A journal page for every day
 
@@ -151,7 +151,7 @@ There are six page sizes. Wordhoard hyphenates and justifies the lines, and the 
 
 | | Opens | Saves |
 |---|---|---|
-| Book or story | Word, OpenDocument, RTF, Markdown, plain text, HTML | PDF, ePub, Word, Markdown, HTML |
+| Book, story or article | Word, OpenDocument, RTF, Markdown, plain text, HTML | PDF, ePub, Word, Markdown, HTML |
 | Script | Fountain, and everything above | Screenplay PDF, ePub, Word, Fountain, HTML |
 | Journal | Plain text with `ENTRY` separators | PDF, ePub, plain text |
 | One journal page | Everything a book opens | PDF, Word, Markdown, HTML |

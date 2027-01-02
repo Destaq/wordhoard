@@ -1,5 +1,6 @@
 import { loading as loadingScreen } from './loading.ts';
 import {number,plural,calendarLabel,dateOf,shift,daysInMonth,badgeCount,badgeDuration,badgeWritten,metGoal,streaks} from './journal.ts';
+import {formatOf} from './articles.ts';
 import {manuscriptHistory,TextCache,type Measure} from './badge-history.ts';
 import {createSessions} from './sessions.ts';
 import {Vocabulary,type JournalVocabulary} from './vocabulary.ts';
@@ -29,9 +30,9 @@ function measureDays(rows:Entries,today:string,books:ReturnType<typeof manuscrip
     const count=e?badgeCount(e,page.size):0;
     // Even a date with no credit introduces words and can reset a
     // chapter's inactivity period.
-    const {fresh,budget,salmon,weaverbird,hummingbird}=books.day(date,e,page,count,weekStart);
+    const {fresh,budget,typed,salmon,weaverbird,hummingbird}=books.day(date,e,page,count,weekStart);
     if(!e)continue;
-    vocabulary.record(date,page);
+    vocabulary.record(date,{size:page.size,vocabulary:typed});
     const reached=metGoal(e,count);
     if(reached)goals.push(date);
     if(count || reached)daily.set(date,count);
@@ -113,7 +114,7 @@ function measureManuscripts(projects:Project[]){
     const written=badgeWritten(p);
     biggest=Math.max(biggest,written);
     if(written>=100)library++;
-    if(p.kind==='book')chapters=Math.max(chapters,p.chapters.filter(c=>badgeWritten(c)>=100).length);
+    if(formatOf(p)==='book')chapters=Math.max(chapters,p.chapters.filter(c=>badgeWritten(c)>=100).length);
     if(p.kind==='story'){
       story=Math.max(story,written);
       if(written>=1000)anthology++;

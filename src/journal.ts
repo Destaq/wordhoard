@@ -1,5 +1,5 @@
 import type { Chapter, Credit, EditSelection, Entry, OriginKind, OriginRun, Project, RemovedChapter, TimelinePoint, WordSet, WritingCounts } from './types.ts';
-import { reclaim, takeDropped, uniqueSource, type Claim, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
+import { copiedSource, reclaim, sliceDocument, takeDropped, uniqueSource, type Claim, joinTyping, splitTyping, splitSceneTyping, legacyOrigins, projected, setOrigins, spliceRange, transform, uniform, wordPattern } from './origins.ts';
 export {wordConnector, vocabularyWords} from './origins.ts';
 import { bodyText } from './prose.ts';
 import type { BookBody, ChapterBody, DayBody, Provenance } from './records.ts';
@@ -873,13 +873,39 @@ export function handOver(entry:Entry,project:Project|null,doc:Entry|Chapter,sour
   }else settlePage(entry);
   recordBalance(entry,entry.timeline.at(-1)?.[0]??Date.now());
 }
+/**
+ * Moves a page into the only chapter of a new article, as if it had been cut there
+ * and pasted. Every word keeps its day, kind and address, and the day its count.
+ * `link` is what stays on the page. If the page opens with its title, that line
+ * doesn't go into the article. Its words are the words of the link then.
+ */
+export function movePage(entry:Entry,project:Project,link:string,heading?:{title:string,start:number,end:number,next?:number},now=Date.now()){
+  const [chapter]=project.chapters;
+  if(!chapter)return;
+  prepare(entry,project);
+  forgetProgress(entry);
+  const title=heading?.next!==undefined && heading.title===project.title.trim().replace(/\s+/g,' ')?heading:undefined;
+  const moved=sliceDocument(entry,title?.next??0,entry.text.length);
+  const left=title?copiedSource(entry,title.start,title.end,link):{text:link,origins:uniform(link,'pasted')};
+  chapter.text=moved.text;
+  setOrigins(chapter,moved);
+  entry.text=link;
+  setOrigins(entry,left);
+  settlePage(entry);
+  inheritBank(entry,project,chapter);
+  summarize(entry,project,project.chapters,undefined,[chapter]);
+  // A copy made on the page is in the article now. It can still take over there.
+  copies=[...copies,...copies.filter(copy=>copy.key===entry.date).map(({claim})=>({key:chapter.id,claim:{...claim}}))].slice(-2000);
+  // The pace chart of an earlier day has no place for today.
+  if(iso(new Date(now))<=entry.date)recordBalance(entry,now);
+}
 /** A page whose saved version was replaced has no unfinished sentence. */
 export function forgetProgress(entry:Entry){
   pending.delete(entry);
   typing.delete(entry);
 }
 
-export function restoreEntry(entry:Entry,text:string,now=Date.now(),origins?:OriginRun[],ids?:Entry['ids']){
+export function restoreEntry(entry:Entry,text:string,now=Date.now(),origins?:OriginRun[],ids?:Entry['ids'],books:Iterable<Project>=[]){
   migrateCredit(entry,[]);
   pending.delete(entry);
   typing.delete(entry);
@@ -888,7 +914,11 @@ export function restoreEntry(entry:Entry,text:string,now=Date.now(),origins?:Ori
   if(ids)entry.ids=ids;else delete entry.ids;
   uniqueSource(entry,otherDocuments(entry));
   settlePage(entry);
-  recordBalance(entry,now);
+  // Some of these words may be in a manuscript by now. The store leaves them
+  // there when it saves. Until then, don't chart them twice.
+  const own={...entry};
+  uniqueSource(own,[...books].flatMap(p=>p.chapters));
+  recordBalance(entry,now,dailyCount(entry)-pageWords(entry)+projected(own,entry.date).live);
 }
 export function importProject(entry:Entry,project:Project){
   delete project.bank;
@@ -932,8 +962,7 @@ function sessionSamples(timeline:TimelinePoint[]):TimelinePoint[]{
 }
 // A restore or replacement changes the pace chart, but isn't a writing
 // sample. Keep it out of hourly gains, writing runs and break timing.
-function recordBalance(entry:Entry,now:number){
-  const count=dailyCount(entry);
+function recordBalance(entry:Entry,now:number,count=dailyCount(entry)){
   if(entry.survivors || count===(entry.timeline.at(-1)?.[1]??0))return;
   entry.sessionTimeline??=sessionSamples(entry.timeline);
   sample(entry.timeline,now,count);

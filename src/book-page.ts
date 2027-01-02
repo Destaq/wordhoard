@@ -1,6 +1,7 @@
 import { chapterCopy, type ChapterCopy, type Editor } from './editor.ts'
 import { bookDefinitions } from './references.ts'
 import { glass } from './glass.ts'
+import { isWhole } from './articles.ts'
 import { unitOf, unitTitle } from './scenes.ts'
 import { breakMark } from './markdown.ts'
 import type { Chapter, Project } from './types.ts'
@@ -48,7 +49,7 @@ export function bookPage(open: (place: Place) => void) {
   let definitions = bookDefinitions([]), signature = ''
 
   const label = (chapter: Chapter, i: number) =>
-    chapter.title || (project ? unitTitle(project) : 'Chapter') + ' ' + (i + 1)
+    chapter.title || (project ? isWhole(project) ? project.title : unitTitle(project) + ' ' + (i + 1) : 'Chapter ' + (i + 1))
 
   // WebKit doesn't anchor scrolling. Hold the line being written in place
   // while the page changes above it.
@@ -158,7 +159,8 @@ export function bookPage(open: (place: Place) => void) {
     root.style.setProperty('--scene', '"' + (mark ?? '').replace(/["\\]/g, '\\$&') + '"')
     root.classList.toggle('single', next.chapters.length === 1 && !chapter.title)
     more.textContent = 'New ' + unitOf(next)
-    root.append(more)
+    if (isWhole(next)) more.remove()
+    else root.append(more)
     waiting = next.chapters.filter(c => c !== chapter)
       .sort((a, b) => Math.abs(next.chapters.indexOf(a) - at) - Math.abs(next.chapters.indexOf(b) - at))
     if (left) fill(left)

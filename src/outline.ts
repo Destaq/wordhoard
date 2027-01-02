@@ -2,6 +2,7 @@ import type { Chapter, Project } from './types.ts'
 import type { BookPage } from './book-page.ts'
 import type { Editor } from './editor.ts'
 import { bookDefinitions, type Definitions } from './references.ts'
+import { isArticle, isWhole } from './articles.ts'
 import { chapterName, scenes, unitTitle, type Scene } from './scenes.ts'
 import { $, escape, ib, tell } from './ui.ts'
 import { leaveWriting, returnToWriting } from './glass.ts'
@@ -32,7 +33,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
   const wide = matchMedia(touch ? '(min-width: 66rem)' : '(min-width: 87rem)')
   const move = (change: () => void) => touch && wide.matches ? keepPlace(change) : change()
   let panel: HTMLDialogElement | undefined, timer: number | undefined, sizes: ResizeObserver | undefined
-  const story = project.kind === 'story'
+  const story = project.kind === 'story', part = isArticle(project) ? 'Section' : 'Scene', whole = isWhole(project)
   const links = bookDefinitions(project.chapters), definitions = links.size ? links : undefined
   let source: string | undefined, drawn: Scene[] = []
   let shownName = chapterName(project, chapter)
@@ -49,7 +50,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     if (known?.text === text && (known.definitions === refs || !text.includes('['))) return known
     // Scenes start at positions in the text with plain line endings, which is
     // also how the page draws it.
-    const list = scenes(text, refs, project.kind === 'script'), plain = text.replace(/\r\n?/g, '\n'), lines: number[] = []
+    const list = scenes(text, refs, project.kind === 'script', part), plain = text.replace(/\r\n?/g, '\n'), lines: number[] = []
     let line = 0, at = 0
     for (const {start} of list) {
       for (; at < start; at++) if (plain[at] === '\n') line++
@@ -242,10 +243,10 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
     panel.tabIndex = -1
     panel.setAttribute('aria-labelledby', 'outline-title')
     panel.innerHTML = `<header><h2 id="outline-title">Outline</h2>${ib('outline', 'x', 'Close outline')}</header>
-      ${story ? '' : '<h3>Scenes <span>Words</span></h3><div class="scene-list"></div>'}
-      <h3>${unitTitle(project)}s${story ? ' <span>Words</span>' : ''}</h3><div class="outline-chapters">${project.chapters.map(c =>
+      ${story ? '' : `<h3>${part === 'Scene' || whole ? part + 's' : 'In this section'} <span>Words</span></h3><div class="scene-list"></div>`}
+      ${whole ? '' : `<h3>${unitTitle(project)}s${story ? ' <span>Words</span>' : ''}</h3><div class="outline-chapters">${project.chapters.map(c =>
         `<button type="button" data-action="open" data-id="${project.id}" data-chapter="${c.id}">
-          <span>${escape(chapterName(project, c))}</span>${story ? `<small>${number(chapterSize(c, definitions))}</small>` : ''}</button>`).join('')}</div>`
+          <span>${escape(chapterName(project, c))}</span>${story ? `<small>${number(chapterSize(c, definitions))}</small>` : ''}</button>`).join('')}</div>`}`
     panel.addEventListener('click', ev => {
       const button = ev.target instanceof Element && ev.target.closest('button')
       // The first click of a double-click has already opened this row, and
@@ -337,7 +338,7 @@ export function setupOutline(ed: Editor, project: Project, chapter: Chapter, boo
       const {chapter:here, scene:at} = from(), scene = at + delta
       if (outlined(here).list[scene]) return jump({chapter:here, scene})
       const next = project.chapters[project.chapters.indexOf(here) + delta]
-      if (!next) return tell(delta < 0 ? 'At the first scene.' : 'At the last scene.')
+      if (!next) return tell(`At the ${delta < 0 ? 'first' : 'last'} ${part.toLowerCase()}.`)
       jump({chapter:next, scene:delta < 0 ? outlined(next).list.length - 1 : 0})
     },
     // The next or previous chapter, for the keys.

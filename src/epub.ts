@@ -5,7 +5,8 @@ import { namesFor, rightToLeft } from './language.ts'
 import type { Script } from './script-pdf.ts'
 import { zip } from './zip.ts'
 
-export interface EpubOptions { author?: string, id?: string, modified?: Date }
+// An article has no title page and no contents.
+export interface EpubOptions { author?: string, id?: string, modified?: Date, article?: boolean }
 
 // The reader chooses the typeface, size, colors and margins. This only says
 // how paragraphs, breaks and titles relate to one another.
@@ -214,7 +215,7 @@ async function pack(title: string, heading: string, author: string, language: st
   const id = 'urn:uuid:' + await identifier(options.id ?? title + '\0' + author)
   const modified = (options.modified ?? new Date()).toISOString().replace(/\.\d+Z$/, 'Z')
   const front = page(title, language, `<section class="title-page" epub:type="titlepage">\n<h1>${heading || xml(title)}</h1>\n${author ? `<p class="author">${xml(author)}</p>\n` : ''}</section>`)
-  const listed = parts.filter(p => p.listed), start = parts[0]!, {contents} = namesFor(language)
+  const listed = parts.filter(p => p.listed), start = parts[0]!, {contents} = namesFor(language), {article} = options, toc = listed.length > 1 && !article
   const nav = page(title, language, `<nav epub:type="toc" role="doc-toc" id="toc">
 <h1>${contents}</h1>
 <ol>
@@ -223,8 +224,7 @@ ${listed.map(p => `<li><a href="${p.file}">${xml(p.title)}</a></li>`).join('\n')
 </nav>
 <nav epub:type="landmarks" hidden="hidden">
 <ol>
-<li><a epub:type="titlepage" href="title.xhtml">Title page</a></li>
-${listed.length > 1 ? `<li><a epub:type="toc" href="nav.xhtml">${contents}</a></li>\n` : ''}<li><a epub:type="bodymatter" href="${start.file}">Start</a></li>
+${article ? '' : '<li><a epub:type="titlepage" href="title.xhtml">Title page</a></li>\n'}${toc ? `<li><a epub:type="toc" href="nav.xhtml">${contents}</a></li>\n` : ''}<li><a epub:type="bodymatter" href="${start.file}">Start</a></li>
 </ol>
 </nav>`)
   const item = (id: string, file: string, type = 'application/xhtml+xml', more = '') => `<item id="${id}" href="${file}" media-type="${type}"${more}/>`
@@ -249,12 +249,11 @@ ${author ? `<dc:creator id="author">${xml(author)}</dc:creator>\n<meta refines="
 <meta property="schema:accessibilityHazard">none</meta>
 </metadata>
 <manifest>
-${[item('nav', 'nav.xhtml', undefined, ' properties="nav"'), item('ncx', 'toc.ncx', 'application/x-dtbncx+xml'), item('style', 'style.css', 'text/css'), item('title', 'title.xhtml'),
+${[item('nav', 'nav.xhtml', undefined, ' properties="nav"'), item('ncx', 'toc.ncx', 'application/x-dtbncx+xml'), item('style', 'style.css', 'text/css'), ...(article ? [] : [item('title', 'title.xhtml')]),
     ...parts.map(p => item(key(p.file), p.file))].join('\n')}
 </manifest>
 <spine toc="ncx"${rightToLeft(language) ? ' page-progression-direction="rtl"' : ''}>
-<itemref idref="title"/>
-${listed.length > 1 ? '<itemref idref="nav"/>\n' : ''}${parts.map(p => `<itemref idref="${key(p.file)}"/>`).join('\n')}
+${article ? '' : '<itemref idref="title"/>\n'}${toc ? '<itemref idref="nav"/>\n' : ''}${parts.map(p => `<itemref idref="${key(p.file)}"/>`).join('\n')}
 </spine>
 </package>
 `,
@@ -269,7 +268,7 @@ ${listed.map((p, i) => `<navPoint id="nav${i + 1}" playOrder="${i + 1}"><navLabe
 </ncx>
 `,
     'OEBPS/style.css':sheet,
-    'OEBPS/title.xhtml':front,
+    ...(!article && {'OEBPS/title.xhtml':front}),
     ...Object.fromEntries(parts.map(p => ['OEBPS/' + p.file, page(p.title, language, p.body, p.attributes)])),
   })
 }

@@ -259,3 +259,21 @@ test('scripts follow the standard page: 54 lines, continued speeches and numbers
   const scene = body[0]!.lines.find(l => l.text.startsWith('INT.'))!, dialogue = body[0]!.lines.find(l => l.text.startsWith('The orchard'))!, name = body[0]!.lines.find(l => l.text === 'MARTA')!
   assert.deepEqual([scene.x, dialogue.x, name.x].map(x => Math.round(x / 7.2) / 10), [1.5, 2.5, 3.7])
 })
+
+test('an act heading goes to the next page with the first scene below it', async () => {
+  for (const gap of [44, 45, 46, 47, 48, 49, 50, 51]) {
+    const text = Array.from({length:gap}, () => 'Rain.').join('\n') + '\n\nACT TWO\n\nSCENE 1\n\nNight falls.'
+    const {pages} = readPdf((await scriptPdf(readScript({kind:'script', title:'Glass', chapters:[{title:'', text}]}), {size:'letter', load})).file)
+    const at = (words: string) => pages.findIndex(p => p.lines.some(l => l.text === words))
+    assert.deepEqual([at('ACT TWO'), at('SCENE 1')], [at('Night falls.'), at('Night falls.')], String(gap))
+  }
+})
+
+test('a plan with nothing but scene headings fills its pages', async () => {
+  const pages = async (heading: (n: number) => string) => {
+    const text = Array.from({length:60}, (_, i) => heading(i + 1)).join('\n\n')
+    return (await scriptPdf(readScript({kind:'script', title:'Glass', chapters:[{title:'', text}]}), {size:'letter', load})).pages
+  }
+  const film = await pages(n => `INT. ROOM ${n} - DAY`)
+  assert.deepEqual([await pages(n => 'SCENE ' + n), await pages(n => 'ACT ' + n), await pages(n => n % 2 ? 'ACT ' + n : 'SCENE 1')], [film, film, film])
+})

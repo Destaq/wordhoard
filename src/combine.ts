@@ -196,7 +196,7 @@ function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T,
 function shownName(library: ReadonlyMap<string, SyncBody>, chapter: ChapterBody) {
   const book = library.get('book.' + chapter.book) as BookBody | undefined
   const chapters = (book?.order ?? []).map(id => id === chapter.id ? chapter : library.get('chapter.' + id) as ChapterBody)
-  return book && chapters.includes(chapter) ? chapterName({ kind: book.kind, title: book.title, chapters }, chapter) : 'Chapter'
+  return book && chapters.includes(chapter) ? chapterName({ kind: book.kind, icon: book.icon, title: book.title, chapters }, chapter) : 'Chapter'
 }
 
 // Books from before word addresses hold one total for all their chapters.

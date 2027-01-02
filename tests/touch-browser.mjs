@@ -123,6 +123,9 @@ const raise = async page => {
 }
 const keyboard = async page => { await page.focus('#editor'); await raise(page) }
 const both = (...steps) => async page => { for (const step of steps) await step(page) }
+// The month before, because this one can have fewer than three days so far.
+const pastDay = both(page => tap(page, '.month-title'), page => tap(page, '[data-action=month-prev]'),
+  async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) })
 const stats = (tab, more) => async page => {
   await go('stats')(page)
   await tap(page, `.ins-tabs [data-do=${tab}]`)
@@ -154,8 +157,8 @@ const views = {
   options: page => tap(page, '#dock [data-action=more]'),
   'options-manuscript': both(book(novel.id), page => tap(page, '#dock [data-action=more]')),
   'export-entry': menu('export-one'),
-  'past-day': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }),
-  'past-find': both(page => tap(page, '.month-title'), async page => { await tap(page, '.month-list .row:nth-child(3)'); await page.waitForTimeout(500) }, menu('find')),
+  'past-day': pastDay,
+  'past-find': both(pastDay, menu('find')),
   manuscript: book(novel.id),
   'manuscript-typing': both(book(novel.id), keyboard),
   script: book(play.id),

@@ -4,7 +4,7 @@ import { chapterName, type Manuscript } from './manuscript.ts'
 import { headingTitle } from './markdown.ts'
 import type { Draw } from './pdf.ts'
 import { loadSetter, Sheets, sizes } from './pdf-pages.ts'
-import { bare, printedRows, type PrintedRow } from './script.ts'
+import { bare, isActHeading, printedRows, type PrintedRow } from './script.ts'
 import { printedQuotes } from './own-quotes.ts'
 import type { Line } from './typeset.ts'
 
@@ -115,9 +115,12 @@ export async function scriptPdf(script: Script, options: {
         }
         i = end
       } else {
-        const {lines, kind} = block, following = blocks[i + 1]
+        const {lines, kind} = block, below = blocks[i + 1]
+        // ACT ONE goes to the next page together with the SCENE 1 below it.
+        const scene = kind === 'slug' && below?.kind === 'slug' && isActHeading(plain(block.spans)) ? below : undefined
+        const following = scene ? blocks[i + 2] : below
         // A scene heading needs some of its scene below it.
-        const needed = kind === 'slug' ? lines.length + (following ? 1 + Math.min(2, following.lines.length) + (following.kind === 'cue' ? 1 : 0) : 0) :
+        const needed = kind === 'slug' ? lines.length + (scene ? 1 + scene.lines.length : 0) + (following ? 1 + Math.min(2, following.lines.length) + (following.kind === 'cue' ? 1 : 0) : 0) :
           lines.length <= 3 ? lines.length : 2
         if (row && space + needed > room()) turn()
         if (row && !block.joined) row++

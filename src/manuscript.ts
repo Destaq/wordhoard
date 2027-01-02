@@ -1,12 +1,14 @@
+import { isWhole } from './articles.ts'
 import { blocks } from './blocks.ts'
 import { exportMarkdown, headingTitle } from './markdown.ts'
 import { combineChapters } from './references.ts'
-import { exportChapters, unitTitle } from './scenes.ts'
+import { exportChapters, exportDay, unitTitle } from './scenes.ts'
 import type { Chapter, Project } from './types.ts'
 
 export interface Manuscript {
   title: string
   kind: Project['kind']
+  icon?: string
   chapters: Pick<Chapter, 'title' | 'text'>[]
   sceneBreak?: string
 }
@@ -16,6 +18,7 @@ export { chapterName } from './scenes.ts'
 // A submission has its own title line on each chapter's first page.
 // The reader and Markdown can reuse a heading already in the prose.
 export function chapterTexts(book: Manuscript, submission = false) {
+  if (isWhole(book)) return book.chapters.map(c => c.text)
   const chapters = book.chapters.map(({title, text}) => ({title:headingTitle(title), text}))
   if (!submission) return exportChapters({...book, chapters}, false)
   const unit = unitTitle(book) + ' '
@@ -23,6 +26,7 @@ export function chapterTexts(book: Manuscript, submission = false) {
 }
 
 export function manuscript(book: Manuscript) {
+  if (isWhole(book)) return exportDay({title:book.title, text:book.chapters[0]?.text ?? ''})
   const cover = '# ' + headingTitle(book.title)
   if (book.kind !== 'script') return [exportMarkdown(cover), ...exportChapters(book)].join('\n\n')
   return exportMarkdown(combineChapters([cover, ...chapterTexts(book)]))

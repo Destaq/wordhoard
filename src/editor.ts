@@ -36,6 +36,8 @@ import { curl, foreign, curlText, inWord, marksFor, ownQuotes, quoteKind, quoteS
 import { dateLinks } from './at-dates.ts'
 import { emptied, follow, manuscriptOf, placeOf } from './places.ts'
 import type { Token } from './vendor/marked.esm.ts'
+/** What a link at the cursor shows for its address. The app knows the projects. */
+export const placeNames = {of:(_id: string) => 'manuscript'}
 export { plainText }
 
 export interface Editor extends HTMLDivElement {
@@ -293,7 +295,7 @@ function htmlRuns(runs: Run[], places = true) {
     for (const d of prev.slice(n).reverse()) {
       html += '</' + tag(d) + '>'
       if (typeof d === 'string' && d.startsWith(']') && d.length > 1)
-        html += '<span class="mk url">' + (places && manuscriptOf(d.slice(2, -1)) ? `<span contenteditable="false" data-source="${attribute(d.slice(1))}">(manuscript)</span>`
+        html += '<span class="mk url">' + (places && manuscriptOf(d.slice(2, -1)) ? `<span contenteditable="false" data-source="${attribute(d.slice(1))}">(${placeNames.of(manuscriptOf(d.slice(2, -1))!)})</span>`
           : escapeText(d.slice(1))) + '</span>'
     }
     for (const d of styles.slice(n)) {
@@ -2808,6 +2810,10 @@ export function createEditor(askLink?: (accept: (url: string) => void, linked: b
     const sel = readSelection()
     if (holding && (!sel || sel.start === sel.end)) return
     holding = false
+    // A click below a link can leave WebKit's caret inside the name it shows,
+    // where typing does nothing.
+    const at = document.getSelection()?.anchorNode
+    if (sel && sel.start === sel.end && !readOnly() && (at instanceof Element ? at : at?.parentElement)?.closest('[contenteditable=false]')) select(sel.start)
     if (sel) {
       saved = sel
       // Showing or hiding markers would move the text under a selection handle.
