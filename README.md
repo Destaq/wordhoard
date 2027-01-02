@@ -159,6 +159,18 @@ There are six page sizes. Wordhoard hyphenates and justifies the lines, and the 
 
 </details>
 
+## On your iPhone and iPad
+
+<img src="docs/readme/widgets.webp" width="330" align="right" alt="Four Wordhoard widgets on a Home Screen: a moon at 586 of 750 words, the cover of The Glass Orchard, a shelf with twelve books and a writing idea.">
+
+The iPhone and iPad app has the same journal, manuscripts, stats and badges. You can lock it with Face ID, and a reminder can nudge you if you haven’t reached your goal yet.
+
+It also has eight widgets. The moon fills up as you write, and it’s full when you reach your goal. There’s a shelf with a book for every month of the past year, your latest badge, the cover of your manuscript and a new writing idea every day. Four of the eight fit on the Lock Screen too.
+
+Get it from the [App Store](https://apps.apple.com/app/id6851901481). You need iOS 18 or iPadOS 18, or later.
+
+<br clear="both">
+
 ## Privacy and backups
 
 There’s no Wordhoard account, and there are no ads or tracking. You can write offline. Your writing is on your Mac, and I can’t see it.
